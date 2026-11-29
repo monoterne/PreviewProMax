@@ -2,7 +2,6 @@
 
 ## Workflow
 
-- Commit to `main` and push directly. Create branches or pull requests only on request. Report the commit after pushing.
 - Write short, lowercase commit subjects as `type: summary`, such as `fix: restore document tabs`. Common types are `feat`, `fix`, `docs`, `refactor`, `perf`, `test`, `build`, `ci`, and `chore`.
 - Use short, lowercase, type-prefixed workflow run names. Check Actions runs or artifacts only when asked.
 - Keep the CI token read-only. Test production builds on pushes and pull requests to `main`, including Dependabot. Use Node 24 actions and Bun for web tooling.
