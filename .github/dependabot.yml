@@ -3,8 +3,8 @@ updates:
   - package-ecosystem: bun
     directory: /
     schedule:
-      interval: cron
-      cronjob: "0 0 * * *"
+      interval: quarterly
+      time: "00:00"
       timezone: Europe/Prague
     open-pull-requests-limit: 3
     commit-message:
@@ -17,8 +17,8 @@ updates:
   - package-ecosystem: cargo
     directory: /src-tauri
     schedule:
-      interval: cron
-      cronjob: "0 0 * * *"
+      interval: quarterly
+      time: "00:00"
       timezone: Europe/Prague
     open-pull-requests-limit: 3
     commit-message:
@@ -31,8 +31,8 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: cron
-      cronjob: "0 0 * * *"
+      interval: quarterly
+      time: "00:00"
       timezone: Europe/Prague
     open-pull-requests-limit: 3
     commit-message:
