@@ -1,4 +1,5 @@
 import { isTauri } from '@tauri-apps/api/core';
+import { annotationColors } from './annotation-colors';
 import { language, ui } from './i18n';
 
 const paths: Record<string, string> = {
@@ -8,6 +9,7 @@ const paths: Record<string, string> = {
   pencil: '<path d="m15 4 5 5M4 20l5-1L20 8a2 2 0 0 0-5-5L4 14v6Z"/>',
   rectangle: '<rect x="4" y="5" width="16" height="14" rx="2"/>',
   circle: '<circle cx="12" cy="12" r="8"/>',
+  noColor: '<path d="M2 22 22 2"/>',
   eraser: '<path d="m7 21-4.3-4.3a2.4 2.4 0 0 1 0-3.4L13.3 2.7a2.4 2.4 0 0 1 3.4 0l4.6 4.6a2.4 2.4 0 0 1 0 3.4L11 21H7ZM6.5 9.5l8 8M11 21h10"/>',
   highlight: '<path d="m9 11 7-7 5 5-7 7M9 11l5 5-3 3-5-5 3-3ZM3 21h8M6 14l-3 6 6-3"/>',
   file: '<path d="M7 2.75h6l4.25 4.25V20a1.25 1.25 0 0 1-1.25 1.25H7A1.25 1.25 0 0 1 5.75 20V4A1.25 1.25 0 0 1 7 2.75Z"/><path d="M13 3v4.5h4.25M8.5 12h6M8.5 15.5h6"/>',
@@ -54,42 +56,36 @@ export function mountApp(app: HTMLDivElement) {
     </div>
     <div class="toolbar-right">
       <div class="drawing-control document-tool" id="drawing-control" hidden>
+        <span id="drawing-color-preview" role="img" aria-label="${ui.toolColor}" data-tauri-drag-region="false">${icon('noColor', 24)}</span>
         <button class="icon-button" id="drawing-toggle" aria-label="${ui.drawingTools}" aria-expanded="false" aria-controls="drawing-menu" title="${ui.drawingTools}">${icon('pencil')}</button>
         <div class="drawing-menu" id="drawing-menu" data-tauri-drag-region="false" hidden>
           <div class="drawing-tools" role="group" aria-label="${ui.drawingTool}">
             <button type="button" data-draw-tool="pencil" aria-label="${ui.pencil}" title="${ui.pencil}">${icon('pencil')}</button>
             <button type="button" data-draw-tool="rectangle" aria-label="${ui.rectangle}" title="${ui.rectangle}">${icon('rectangle')}</button>
             <button type="button" data-draw-tool="circle" aria-label="${ui.circle}" title="${ui.circle}">${icon('circle')}</button>
+            <button type="button" id="markup-toggle" aria-label="${ui.highlighter}" aria-expanded="false" aria-controls="markup-menu" title="${ui.highlighter}">${icon('highlight')}</button>
             <button type="button" data-draw-tool="eraser" aria-label="${ui.eraser}" title="${ui.eraser}">${icon('eraser')}</button>
           </div>
           <div class="drawing-options">
-            <span>${ui.color}</span>
-            <div class="drawing-colors" aria-label="${ui.drawingColor}">
-              <button type="button" data-draw-color="#e24b46" aria-label="${ui.red}" title="${ui.red}"></button>
-              <button type="button" data-draw-color="#2672d9" aria-label="${ui.blue}" title="${ui.blue}"></button>
-              <button type="button" data-draw-color="#23834b" aria-label="${ui.green}" title="${ui.green}"></button>
-              <button type="button" data-draw-color="#252525" aria-label="${ui.black}" title="${ui.black}"></button>
-              <button type="button" data-draw-color="#ffffff" aria-label="${ui.white}" title="${ui.white}"></button>
+            <span id="drawing-color-label">${ui.color}</span>
+            <div class="drawing-colors" role="group" aria-labelledby="drawing-color-label">
+              ${annotationColors.map(({ name, hex }) =>
+                `<button type="button" data-draw-color="${hex}" aria-label="${ui[name]}" title="${ui[name]}"></button>`).join('')}
+              <button type="button" id="reset-annotation-color" aria-label="${ui.resetColor}" title="${ui.resetColor}">${icon('noColor', 18)}</button>
             </div>
-            <label for="drawing-width">${ui.lineWidth}</label>
-            <select id="drawing-width" aria-label="${ui.drawingLineWidth}"><option value="2">${ui.thin}</option><option value="4" selected>${ui.medium}</option><option value="8">${ui.thick}</option></select>
           </div>
-          <button type="button" id="drawing-done" class="drawing-done">${ui.doneDrawing}</button>
-        </div>
-      </div>
-      <div class="markup-control document-tool" id="markup-control" hidden>
-        <button class="icon-button" id="markup-toggle" aria-label="${ui.markupSelectedText}" aria-expanded="false" aria-controls="markup-menu" title="${ui.markupSelectedText}">${icon('highlight')}</button>
-        <div class="markup-menu" id="markup-menu" data-tauri-drag-region="false" hidden>
-          <span class="markup-heading">${ui.selectedText}</span>
-          <div class="markup-colors" aria-label="${ui.highlightColor}">
-            <button type="button" class="markup-choice markup-yellow" data-markup="yellow" aria-label="${ui.highlightYellow}" title="${ui.highlightYellow}"></button>
-            <button type="button" class="markup-choice markup-green" data-markup="green" aria-label="${ui.highlightGreen}" title="${ui.highlightGreen}"></button>
-            <button type="button" class="markup-choice markup-blue" data-markup="blue" aria-label="${ui.highlightBlue}" title="${ui.highlightBlue}"></button>
-            <button type="button" class="markup-choice markup-pink" data-markup="pink" aria-label="${ui.highlightPink}" title="${ui.highlightPink}"></button>
+          <div id="drawing-options">
+            <div class="drawing-options drawing-width-options">
+              <label for="drawing-width">${ui.lineWidth}</label>
+              <select id="drawing-width" aria-label="${ui.drawingLineWidth}"><option value="2">${ui.thin}</option><option value="4" selected>${ui.medium}</option><option value="8">${ui.thick}</option></select>
+            </div>
+            <button type="button" id="drawing-done" class="drawing-done">${ui.doneDrawing}</button>
           </div>
-          <button type="button" class="markup-menu-item" data-markup="underline">${ui.underline}</button>
-          <button type="button" class="markup-menu-item" data-markup="strike">${ui.strikethrough}</button>
-          <button type="button" class="markup-menu-item" data-markup="remove">${ui.removeMarkup}</button>
+          <div id="markup-menu" hidden>
+            <button type="button" class="markup-menu-item" data-markup="underline">${ui.underline}</button>
+            <button type="button" class="markup-menu-item" data-markup="strike">${ui.strikethrough}</button>
+            <button type="button" class="markup-menu-item" data-markup="remove">${ui.removeMarkup}</button>
+          </div>
         </div>
       </div>
       <button class="icon-button document-tool" id="search-toggle" aria-label="${ui.findInDocument}" title="${ui.findInDocument}" hidden>${icon('search')}</button>

@@ -14,7 +14,7 @@ export function shortcutHint(element: HTMLElement, keys: string[]) {
   element.title = `${label} (${keys.map(displayKey).join(' / ')})`;
   element.setAttribute('aria-keyshortcuts', keys.map(key => key.replace('Mod+', `${primary}+`)
     .replace('Ctrl+', 'Control+').replace('Equals', '=').replace('Minus', '-')).join(' '));
-  if (element.matches('button') && element.closest('.drawing-menu, .markup-menu')) {
+  if (element.matches('button:not(.icon-button)') && element.closest('.drawing-menu')) {
     const hint = document.createElement('kbd');
     hint.className = 'shortcut-key';
     hint.setAttribute('aria-hidden', 'true');
@@ -53,7 +53,7 @@ export function mountShortcuts() {
     else if (key === '-') key = 'Minus';
     else if (key.length === 1) {
       if (/^[a-z0-9]$/i.test(key)) key = key.toUpperCase();
-      else if (/^Digit[1-8]$/.test(event.code)) key = event.code.slice(5);
+      else if (/^Digit[0-9]$/.test(event.code)) key = event.code.slice(5);
       else if (/^Key[A-Z]$/.test(event.code)) key = event.code.slice(3);
     }
 

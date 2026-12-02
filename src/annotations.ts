@@ -1,6 +1,7 @@
 import { format, ui } from './i18n';
+import { isAnnotationColor } from './annotation-colors';
 import { mountDropdown } from './dropdown';
-import { selectedMarkup, paintMarkup, overlaps, type Markup, type MarkupKind } from './markup';
+import { selectedMarkup, paintMarkup, overlaps, type Markup, type MarkupRange, type MarkupStyle } from './markup';
 import { circleEnd, paintDrawings, pointOnPage, updateDrawing, validDrawing, type Drawing, type DrawingTool } from './drawings';
 type AnnotationOptions = {
   pages: HTMLElement;
@@ -14,13 +15,13 @@ const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>
 
 export function mountAnnotations(options: AnnotationOptions) {
   const { pages, viewer, renderedText, enabled, getRotation, toast } = options;
-  let selectedText: Omit<Markup, 'kind'>[] = [];
+  let selectedText: MarkupRange[] = [];
   let annotations: Markup[] = [];
   let annotationKey = '';
   let drawings: Drawing[] = [];
   let drawingKey = '';
   let drawingTool: DrawingTool = null;
-  let drawingColor = '#e24b46';
+  let drawingColor: string | null = null;
   let drawingWidth = 4;
   let activeDrawing: { drawing: Drawing; layer: SVGSVGElement; group: SVGGElement; pointerId: number } | null = null;
 
@@ -32,7 +33,8 @@ export function mountAnnotations(options: AnnotationOptions) {
         item && typeof item.page === 'number' && Number.isInteger(item.startItem) &&
         Number.isInteger(item.endItem) && typeof item.startOffset === 'number' &&
         typeof item.endOffset === 'number' &&
-        ['yellow', 'green', 'blue', 'pink', 'underline', 'strike'].includes(item.kind)) : [];
+        (item.kind === 'highlight' ? isAnnotationColor(item.color) :
+          ['yellow', 'green', 'blue', 'pink', 'underline', 'strike'].includes(item.kind))) : [];
     } catch { return []; }
   }
   function repaintAnnotations() {
@@ -61,7 +63,7 @@ export function mountAnnotations(options: AnnotationOptions) {
     const selection = window.getSelection();
     if (!enabled() || !selection || selection.isCollapsed || !selection.rangeCount) return;
     const range = selection.getRangeAt(0);
-    const captured: Omit<Markup, 'kind'>[] = [];
+    const captured: MarkupRange[] = [];
     pages.querySelectorAll<HTMLElement>('.page-shell[data-rendered="true"]').forEach(shell => {
       if (!range.intersectsNode(shell)) return;
       const text = renderedText.get(shell);
@@ -74,37 +76,76 @@ export function mountAnnotations(options: AnnotationOptions) {
   viewer.addEventListener('pointerup', captureSelectedText);
   viewer.addEventListener('keyup', captureSelectedText);
   viewer.addEventListener('pointerdown', () => { selectedText = []; });
+  const drawingControl = $('#drawing-control');
+  const drawingToggle = $<HTMLButtonElement>('#drawing-toggle');
+  const colorPreview = $('#drawing-color-preview');
+  const drawingPanel = $('#drawing-menu');
+  const drawingOptions = $('#drawing-options');
   const markupToggle = $<HTMLButtonElement>('#markup-toggle');
-  markupToggle.addEventListener('pointerdown', captureSelectedText);
-  const markupMenu = mountDropdown(markupToggle, $('#markup-menu'));
-  $('#markup-menu').addEventListener('click', event => {
-    const button = (event.target as Element).closest<HTMLButtonElement>('[data-markup]');
-    if (!button) return;
-    const kind = button.dataset.markup as MarkupKind | 'remove';
-    if (button.classList.contains('markup-choice')) {
-      markupToggle.dataset.highlight = kind;
-      markupToggle.setAttribute('aria-description', button.getAttribute('aria-label')!);
+  const markupPanel = $('#markup-menu');
+  const drawingColors = [...drawingPanel.querySelectorAll<HTMLButtonElement>('[data-draw-color]')];
+  function showMarkup(show: boolean) {
+    markupPanel.hidden = !show;
+    drawingOptions.hidden = show;
+    markupToggle.setAttribute('aria-expanded', String(show));
+  }
+  const drawingMenu = mountDropdown(drawingToggle, drawingPanel, () => showMarkup(false));
+  drawingToggle.addEventListener('pointerdown', captureSelectedText);
+  markupToggle.addEventListener('click', event => {
+    if (!markupPanel.hidden) {
+      showMarkup(false);
+      markupToggle.focus({ preventScroll: true });
+      return;
     }
     captureSelectedText();
+    if (drawingTool) setDrawingTool(null);
+    drawingMenu.open();
+    showMarkup(true);
+    if (event.detail === 0) {
+      const current = drawingColors.find(swatch => swatch.dataset.drawColor === drawingColor);
+      (current ?? drawingColors[0]).focus({ preventScroll: true });
+    }
+  });
+  function applyMarkup(style: MarkupStyle | 'remove') {
+    captureSelectedText();
     if (!selectedText.length) { toast(ui.selectTextFirst); return; }
-    if (kind === 'remove') annotations = annotations.filter(mark => !selectedText.some(item => overlaps(mark, item)));
-    else annotations.push(...selectedText.map(item => ({ ...item, kind })));
+    annotations = style === 'remove' ? annotations.filter(mark => !selectedText.some(item => overlaps(mark, item))) :
+      [...annotations, ...selectedText.map(item => ({ ...item, ...style }))];
     try { localStorage.setItem(annotationKey, JSON.stringify(annotations)); }
     catch { toast(ui.unableToSaveMarkup); }
     repaintAnnotations();
     window.getSelection()?.removeAllRanges();
     selectedText = [];
-    markupMenu.close(true);
+    drawingMenu.close(true);
+  }
+  markupPanel.addEventListener('click', event => {
+    const button = (event.target as Element).closest<HTMLButtonElement>('[data-markup]');
+    if (!button) return;
+    const kind = button.dataset.markup as 'underline' | 'strike' | 'remove';
+    applyMarkup(kind === 'remove' ? kind : { kind });
   });
-  const drawingToggle = $<HTMLButtonElement>('#drawing-toggle');
   const defaultDrawingIcon = drawingToggle.querySelector('svg')!;
   const drawingButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-draw-tool]')];
-  function setDrawingTool(tool: DrawingTool) {
-    if (activeDrawing) {
-      activeDrawing.group.remove();
-      if (activeDrawing.layer.hasPointerCapture(activeDrawing.pointerId)) activeDrawing.layer.releasePointerCapture(activeDrawing.pointerId);
-    }
+  function setDrawingColor(swatch: HTMLButtonElement | null) {
+    drawingColor = swatch?.dataset.drawColor ?? null;
+    drawingControl.style.setProperty('--drawing-color', drawingColor);
+    drawingControl.classList.toggle('has-drawing-color', drawingColor !== null);
+    colorPreview.setAttribute('aria-description', swatch?.getAttribute('aria-label') ?? ui.noColor);
+    drawingColors.forEach(button => button.setAttribute('aria-pressed', String(button === swatch)));
+  }
+  function highlight(swatch: HTMLButtonElement) {
+    setDrawingColor(swatch);
+    applyMarkup({ kind: 'highlight', color: swatch.dataset.drawColor! });
+  }
+  function cancelActiveDrawing() {
+    const active = activeDrawing;
+    if (!active) return;
     activeDrawing = null;
+    active.group.remove();
+    if (active.layer.hasPointerCapture(active.pointerId)) active.layer.releasePointerCapture(active.pointerId);
+  }
+  function setDrawingTool(tool: DrawingTool) {
+    cancelActiveDrawing();
     drawingTool = tool;
     drawingToggle.classList.toggle('selected', !!tool);
     drawingToggle.setAttribute('aria-label', tool ? format(ui.activeDrawingTool, { tool: ui[tool] }) : ui.drawingTools);
@@ -115,17 +156,19 @@ export function mountAnnotations(options: AnnotationOptions) {
     });
     repaintDrawings();
   }
-  const drawingMenu = mountDropdown(drawingToggle, $('#drawing-menu'));
-  $('#drawing-menu').addEventListener('click', event => {
-    const button = (event.target as Element).closest<HTMLButtonElement>('[data-draw-tool], [data-draw-color], #drawing-done');
+  drawingPanel.addEventListener('click', event => {
+    const button = (event.target as Element).closest<HTMLButtonElement>('[data-draw-tool], [data-draw-color], #reset-annotation-color, #drawing-done');
     if (!button) return;
     if (button.dataset.drawTool) {
       setDrawingTool(button.dataset.drawTool === drawingTool ? null : button.dataset.drawTool as DrawingTool);
       drawingMenu.close(true);
+    } else if (button.id === 'reset-annotation-color') {
+      setDrawingColor(null);
+      drawingMenu.close(true);
+    } else if (button.dataset.drawColor && !markupPanel.hidden) {
+      highlight(button);
     } else if (button.dataset.drawColor) {
-      drawingColor = button.dataset.drawColor;
-      document.querySelectorAll<HTMLButtonElement>('[data-draw-color]').forEach(color =>
-        color.setAttribute('aria-pressed', String(color.dataset.drawColor === drawingColor)));
+      setDrawingColor(button);
     } else {
       setDrawingTool(null);
       drawingMenu.close(true);
@@ -134,10 +177,10 @@ export function mountAnnotations(options: AnnotationOptions) {
   $<HTMLSelectElement>('#drawing-width').addEventListener('change', event => {
     drawingWidth = Number((event.target as HTMLSelectElement).value);
   });
-  document.querySelectorAll<HTMLButtonElement>('[data-draw-color]').forEach(button => {
+  drawingColors.forEach(button => {
     button.style.backgroundColor = button.dataset.drawColor!;
-    button.setAttribute('aria-pressed', String(button.dataset.drawColor === drawingColor));
   });
+  setDrawingColor(null);
   pages.addEventListener('pointerdown', event => {
     if (!drawingTool || (event.button !== 0 && event.pointerType !== 'touch')) return;
     const layer = (event.target as Element).closest<SVGSVGElement>('.drawing-layer');
@@ -148,6 +191,7 @@ export function mountAnnotations(options: AnnotationOptions) {
       if (id) { drawings = drawings.filter(drawing => drawing.id !== id); saveDrawings(); }
       return;
     }
+    if (!drawingColor) { toast(ui.chooseDrawingColor); return; }
     const shell = layer.closest<HTMLElement>('.page-shell')!;
     const start = pointOnPage(event, layer);
     const drawing: Drawing = { id: crypto.randomUUID(), page: Number(shell.dataset.page), kind: drawingTool,
@@ -179,9 +223,7 @@ export function mountAnnotations(options: AnnotationOptions) {
   function finishDrawing(event: PointerEvent, cancel = false) {
     const active = activeDrawing;
     if (!active || active.pointerId !== event.pointerId) return;
-    activeDrawing = null;
-    if (active.layer.hasPointerCapture(event.pointerId)) active.layer.releasePointerCapture(event.pointerId);
-    active.group.remove();
+    cancelActiveDrawing();
     if (cancel) return;
     const [start, end = start] = active.drawing.points;
     if (active.drawing.kind !== 'pencil' && Math.hypot(end[0] - start[0], end[1] - start[1]) < 0.002) return;
@@ -194,7 +236,6 @@ export function mountAnnotations(options: AnnotationOptions) {
     selectedText = [];
     setDrawingTool(null);
     drawingMenu.close();
-    markupMenu.close();
     annotationKey = key;
     annotations = readAnnotations(annotationKey);
     drawingKey = annotationKey.replace(/^pdf-markup:/, 'pdf-drawings:');
@@ -206,6 +247,7 @@ export function mountAnnotations(options: AnnotationOptions) {
   });
   return {
     activate,
+    highlight,
     paintText: (shell: HTMLElement) => { const text = renderedText.get(shell); if (text) paintMarkup(shell, text, annotations); },
     paintDrawings: (shell: HTMLElement) => paintDrawings(shell, drawings, getRotation(), drawingTool),
     dismissDrawing: () => { if (!drawingTool) return false; setDrawingTool(null); return true; },

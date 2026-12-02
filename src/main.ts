@@ -16,6 +16,7 @@ import { type SearchHit } from './search';
 import { searchPdf } from './pdf-search';
 import { renderOutline } from './outline';
 import { mountAnnotations } from './annotations';
+import { annotationColors } from './annotation-colors';
 import { mountShortcuts, shortcutHint } from './shortcuts';
 import type { SidebarTab } from './controls';
 
@@ -990,7 +991,6 @@ for (const [selector, keys] of Object.entries({
   '#light-pages-toggle': ['L'],
   '#invert-images-toggle': ['I'],
   '#drawing-toggle': ['A'],
-  '#markup-toggle': ['M'],
 })) shortcuts.button(selector, keys);
 
 for (const [selector, key] of Object.entries({
@@ -998,30 +998,34 @@ for (const [selector, key] of Object.entries({
   '[data-draw-tool="rectangle"]': 'R',
   '[data-draw-tool="circle"]': 'C',
   '[data-draw-tool="eraser"]': 'E',
-  '[data-markup="yellow"]': 'Shift+Y',
-  '[data-markup="green"]': 'Shift+G',
-  '[data-markup="blue"]': 'Shift+B',
-  '[data-markup="pink"]': 'Shift+P',
+  '#markup-toggle': 'M',
   '[data-markup="underline"]': 'U',
   '[data-markup="strike"]': 'S',
   '[data-markup="remove"]': 'Shift+Backspace',
 })) shortcuts.button(selector, [key], () => !!pdf);
 
 const drawingOptionsAvailable = () => !!pdf &&
-  (!$('#drawing-menu').hidden || $('#drawing-toggle').classList.contains('selected'));
+  ((!$('#drawing-options').hidden && $('#drawing-toggle').getAttribute('aria-expanded') === 'true') || $('#drawing-toggle').classList.contains('selected'));
 shortcuts.button('#drawing-done', ['X'], drawingOptionsAvailable);
-document.querySelectorAll<HTMLButtonElement>('[data-draw-color]').forEach((button, index) => {
-  const keys = [String(index + 1)];
-  shortcutHint(button, keys);
-  shortcuts.add(keys, () => {
-    if (!drawingOptionsAvailable()) return false;
+for (const [index, color] of annotationColors.entries()) {
+  const button = $<HTMLButtonElement>(`[data-draw-color="${color.hex}"]`);
+  const key = String(index + 1);
+  const highlightKey = 'highlightKey' in color ? color.highlightKey : undefined;
+  shortcutHint(button, highlightKey ? [key, highlightKey] : [key]);
+  shortcuts.add([key], () => {
+    if ($('#drawing-menu').hidden && !drawingOptionsAvailable()) return false;
     button.click();
   });
-});
+  if (highlightKey) shortcuts.add([highlightKey], () => {
+    if (!pdf) return false;
+    annotationTools.highlight(button);
+  });
+}
 const drawingWidth = $<HTMLSelectElement>('#drawing-width');
-shortcutHint(drawingWidth, ['6', '7', '8']);
+const drawingWidthKeys = ['8', '9', '0'];
+shortcutHint(drawingWidth, drawingWidthKeys);
 Array.from(drawingWidth.options).forEach((option, index) => {
-  const key = String(index + 6);
+  const key = drawingWidthKeys[index];
   option.textContent += ` (${key})`;
   shortcuts.add([key], () => {
     if (!drawingOptionsAvailable()) return false;
