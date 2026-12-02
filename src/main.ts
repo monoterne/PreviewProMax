@@ -10,7 +10,7 @@ import { format, plural, ui } from './i18n';
 import { mountApp } from './app-shell';
 import { releaseCanvas, releaseCanvases, renderLinks, renderRaster, renderText, type PdfDestination } from './pdf-rendering';
 import { mountZoom, type ZoomPoint } from './zoom';
-import { mountSidebarTabs, mountThemeSwitch } from './controls';
+import { mountSidebarTabs } from './controls';
 import { mountDocumentTabs } from './document-tabs';
 import { type SearchHit } from './search';
 import { searchPdf } from './pdf-search';
@@ -27,7 +27,7 @@ const activePageOffset = 0.32;
 const pagePreloadMargin = 700;
 
 function escapeHtml(text: string) { return text.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!); }
-const { systemTheme, savedInvertImages } = mountApp(document.querySelector<HTMLDivElement>('#app')!);
+const { systemTheme, appearance: initialAppearance } = mountApp(document.querySelector<HTMLDivElement>('#app')!);
 
 const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const viewer = $<HTMLElement>('#viewer');
@@ -59,8 +59,7 @@ let activeSearchQuery = '';
 type SearchState = 'idle' | 'searching' | 'failed';
 let searchState: SearchState = 'idle';
 let selectedHitIndex = -1;
-let darkMode = systemTheme.matches;
-let invertImages = savedInvertImages;
+let appearance = initialAppearance;
 let manualTheme = false;
 let toastTimer: number | undefined;
 let pageObserver: IntersectionObserver | null = null;
@@ -98,6 +97,10 @@ let restoringSession = false;
 let sessionSaveTimer: number | undefined;
 let sessionWrite = Promise.resolve();
 const desktopWindow = isTauri() ? getCurrentWindow() : null;
+
+function shouldDarkenOutsideImages() {
+  return appearance.dark && !appearance.lightPages && !appearance.invertImages;
+}
 
 function renderRecentWindows() {
   const section = $('#recent-windows');
@@ -463,7 +466,7 @@ async function renderPageContent(shell: HTMLElement, signal: AbortSignal) {
       shell.style.height = `${d.height * zoom}px`;
     }
     const viewport = page.getViewport({ scale: zoom, rotation: (page.rotate + rotation) % 360 });
-    const canvas = await renderRaster(page, viewport, Math.min(window.devicePixelRatio || 1, 2), darkMode && !invertImages, signal);
+    const canvas = await renderRaster(page, viewport, Math.min(window.devicePixelRatio || 1, 2), shouldDarkenOutsideImages(), signal);
     if (signal.aborted) { releaseCanvas(canvas); return; }
     const content = document.createElement('div');
     content.className = 'page-content';
@@ -685,7 +688,7 @@ async function renderThumbnail(button: HTMLElement, signal: AbortSignal) {
     const natural = page.getViewport({ scale: 1, rotation: (page.rotate + rotation) % 360 });
     const size = setThumbnailSize(button, { width: natural.width, height: natural.height });
     const viewport = page.getViewport({ scale: size.width / natural.width, rotation: (page.rotate + rotation) % 360 });
-    const canvas = await renderRaster(page, viewport, 1.5, darkMode && !invertImages, signal);
+    const canvas = await renderRaster(page, viewport, 1.5, shouldDarkenOutsideImages(), signal);
     if (signal.aborted || button.dataset.visible !== 'true') {
       releaseCanvas(canvas);
       return;
@@ -850,35 +853,57 @@ $('#zoom-in').addEventListener('click', () => { commitZoomPreview(); setZoom(zoo
 $('#zoom-out').addEventListener('click', () => { commitZoomPreview(); setZoom(zoom - 0.15); });
 $('#fit-width').addEventListener('click', () => { commitZoomPreview(); setZoom(scaleForFit(), true); });
 $('#rotate').addEventListener('click', () => { commitZoomPreview(); rotation = (rotation + 90) % 360; if (fitWidth) zoom = scaleForFit(); rebuildPages(); makeThumbnails(); zoomLabel.textContent = `${Math.round(zoom * 100)}%`; queueSessionSave(); });
-function applyDarkMode(dark: boolean) {
+const darkModeToggle = $<HTMLButtonElement>('#dark-mode-toggle');
+const lightPagesToggle = $<HTMLButtonElement>('#light-pages-toggle');
+const invertImagesToggle = $<HTMLButtonElement>('#invert-images-toggle');
+function applyAppearance({ dark = appearance.dark, lightPages = appearance.lightPages, invertImages = appearance.invertImages }: Partial<typeof appearance>) {
+  if (dark === appearance.dark && lightPages === appearance.lightPages && invertImages === appearance.invertImages) return;
+  const wasDarkeningOutsideImages = shouldDarkenOutsideImages();
   commitZoomPreview();
-  const wasPreservingImages = darkMode && !invertImages;
-  darkMode = dark;
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  if (pdf && (wasPreservingImages || (dark && !invertImages))) { rebuildPages(); makeThumbnails(); }
+  appearance = { dark, lightPages, invertImages };
+  const darkPages = dark && !lightPages;
+  const { dataset } = document.documentElement;
+  dataset.theme = dark ? 'dark' : 'light';
+  dataset.pageTheme = darkPages ? 'dark' : 'light';
+  dataset.invertImages = String(invertImages);
+  darkModeToggle.setAttribute('aria-pressed', String(dark));
+  lightPagesToggle.setAttribute('aria-pressed', String(lightPages));
+  lightPagesToggle.disabled = !dark;
+  invertImagesToggle.setAttribute('aria-pressed', String(invertImages));
+  invertImagesToggle.disabled = !darkPages;
+  if (pdf && wasDarkeningOutsideImages !== shouldDarkenOutsideImages()) { rebuildPages(); makeThumbnails(); }
 }
-function applyInvertImages(invert: boolean) {
-  commitZoomPreview();
-  if (invert === invertImages) return;
-  invertImages = invert;
-  document.documentElement.dataset.invertImages = String(invert);
-  if (pdf && darkMode) { rebuildPages(); makeThumbnails(); }
-}
-const themeControls = mountThemeSwitch($('#theme-control'), { dark: darkMode, invertImages }, dark => {
+darkModeToggle.addEventListener('click', () => {
   manualTheme = true;
-  applyDarkMode(dark);
-}, invert => {
-  localStorage.setItem('invert-images', String(invert));
-  applyInvertImages(invert);
+  applyAppearance({ dark: !appearance.dark });
 });
-systemTheme.addEventListener('change', event => {
-  if (!manualTheme) { applyDarkMode(event.matches); themeControls.setDark(event.matches); }
+lightPagesToggle.addEventListener('click', () => {
+  const lightPages = !appearance.lightPages;
+  localStorage.setItem('light-pages', String(lightPages));
+  applyAppearance({ lightPages });
 });
+invertImagesToggle.addEventListener('click', () => {
+  const invertImages = !appearance.invertImages;
+  localStorage.setItem('invert-images', String(invertImages));
+  applyAppearance({ invertImages });
+});
+let systemThemeChanged = false;
+function followSystemTheme(dark: boolean) {
+  systemThemeChanged = true;
+  if (!manualTheme) applyAppearance({ dark });
+}
+systemTheme.addEventListener('change', event => followSystemTheme(event.matches));
+async function initializeSystemTheme() {
+  if (!desktopWindow) return;
+  await desktopWindow.onThemeChanged(({ payload }) => followSystemTheme(payload === 'dark'))
+    .catch(error => console.error('Unable to listen for native theme changes:', error));
+  const theme = await desktopWindow.theme();
+  // GTK's webview can detect a dark GTK theme when the desktop portal has no preference.
+  if (!systemThemeChanged && !manualTheme) applyAppearance({ dark: theme === 'dark' || systemTheme.matches });
+}
 window.addEventListener('storage', event => {
-  if (event.key === 'invert-images') {
-    const invert = event.newValue !== 'false';
-    applyInvertImages(invert); themeControls.setInvert(invert);
-  }
+  if (event.key === 'light-pages') applyAppearance({ lightPages: event.newValue === 'true' });
+  if (event.key === 'invert-images') applyAppearance({ invertImages: event.newValue !== 'false' });
 });
 tabBar = mountDocumentTabs($('#document-tabs-root'), activateDocumentTab, id => { void closeDocumentTab(id); }, newDocumentTab);
 tabBar.update(documentTabs, activeDocumentId);
@@ -998,8 +1023,8 @@ const dropListenerReady = getCurrentWebview().onDragDropEvent(event => {
 // Reserve the first turn in this window's open queue before native events arrive.
 // Show the themed window before restoring PDFs, which may prompt for a password.
 void queueOpen(async () => {
-  await dropListenerReady;
-  await windowReady(darkMode).catch(console.error);
+  await Promise.all([dropListenerReady, initializeSystemTheme().catch(error => console.error('Unable to read the native theme:', error))]);
+  await windowReady(appearance.dark).catch(console.error);
   const info = await getSessions();
   recentWindows = info.recent;
   renderRecentWindows();
