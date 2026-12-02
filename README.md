@@ -52,15 +52,17 @@ Install [Bun](https://bun.sh/) and the [Tauri 2 prerequisites](https://v2.tauri.
 ```sh
 bun install
 bun run dev
+bun run dev --config src-tauri/tauri.macos.legacy.conf.json # for macOS for legacy build
 ```
 
 ## Build
 
 ```sh
 bun run typecheck
-bun run dist:linux # on Linux: .deb and .rpm packages
-bun run dist:mac # on macOS: .app
-bun run dist:win # on Windows: NSIS installer and portable .exe
+bun run dist:mac # on macOS, .app
+bun run dist:mac --config src-tauri/tauri.macos.legacy.conf.json --target aarch64-apple-darwin # on macOS for legacy build
+bun run dist:linux # on Linux, .deb and .rpm packages
+bun run dist:win # on Windows, NSIS installer and portable .exe
 ```
 
 The native outputs are in `src-tauri/target/release/bundle/`. On Windows, `src-tauri/target/release/preview-pro-max.exe` is the portable executable and requires the system WebView2 runtime. The NSIS installer can download WebView2 if it is missing. The GitHub Actions desktop workflow publishes downloads for each platform.

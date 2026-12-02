@@ -351,6 +351,9 @@ async fn read_document(path: String) -> Result<Response, String> {
 }
 
 pub fn run() {
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "macos")]
+    let context = macos::align_traffic_lights(context);
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let language = objc2::rc::autoreleasepool(|_| macos_menu::language());
@@ -464,7 +467,7 @@ pub fn run() {
                 }
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building Preview Pro Max")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
