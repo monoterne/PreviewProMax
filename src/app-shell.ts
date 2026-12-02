@@ -1,9 +1,10 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { language, ui } from './i18n';
-import { mountDropdown } from './dropdown';
 
 const paths: Record<string, string> = {
-  settings: '<path d="M4 7h10m4 0h2M4 17h2m4 0h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
+  moon: '<path d="M20.5 14.4A9 9 0 0 1 9.6 3.5a9 9 0 1 0 10.9 10.9Z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
+  invert: '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16Z" fill="currentColor" stroke="none"/>',
   pencil: '<path d="m15 4 5 5M4 20l5-1L20 8a2 2 0 0 0-5-5L4 14v6Z"/>',
   rectangle: '<rect x="4" y="5" width="16" height="14" rx="2"/>',
   circle: '<circle cx="12" cy="12" r="8"/>',
@@ -24,11 +25,17 @@ const paths: Record<string, string> = {
 function icon(name: string, size = 18) { return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]}</svg>`; }
 export function mountApp(app: HTMLDivElement) {
   const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
-  const savedInvertImages = localStorage.getItem('invert-images') !== 'false';
+  const appearance = {
+    dark: systemTheme.matches,
+    lightPages: localStorage.getItem('light-pages') === 'true',
+    invertImages: localStorage.getItem('invert-images') !== 'false',
+  };
+  const darkPages = appearance.dark && !appearance.lightPages;
   const macHeader = isTauri() && navigator.platform.startsWith('Mac');
   document.documentElement.lang = language;
-  document.documentElement.dataset.theme = systemTheme.matches ? 'dark' : 'light';
-  document.documentElement.dataset.invertImages = String(savedInvertImages);
+  document.documentElement.dataset.theme = appearance.dark ? 'dark' : 'light';
+  document.documentElement.dataset.pageTheme = darkPages ? 'dark' : 'light';
+  document.documentElement.dataset.invertImages = String(appearance.invertImages);
   app.innerHTML = `
   <header class="toolbar"${macHeader ? ' data-window-controls="macos" data-tauri-drag-region="deep"' : ''}>
     <div class="toolbar-left">
@@ -86,14 +93,10 @@ export function mountApp(app: HTMLDivElement) {
         </div>
       </div>
       <button class="icon-button document-tool" id="search-toggle" aria-label="${ui.findInDocument}" title="${ui.findInDocument}" hidden>${icon('search')}</button>
-      <div class="view-control">
-        <button class="icon-button" id="view-toggle" aria-label="${ui.viewOptions}" aria-expanded="false" aria-controls="view-menu" title="${ui.viewOptions}">${icon('settings')}</button>
-        <div class="view-menu" id="view-menu" role="group" aria-label="${ui.viewOptions}" data-tauri-drag-region="false" hidden>
-          <button class="menu-item document-tool" id="rotate" aria-label="${ui.rotatePages}" hidden>${icon('rotate', 16)}<span>${ui.rotateClockwise}</span></button>
-          <div class="menu-heading">${ui.appearance}</div>
-          <div id="theme-control"></div>
-        </div>
-      </div>
+      <button class="icon-button document-tool" id="rotate" aria-label="${ui.rotatePages}" title="${ui.rotateClockwise}" hidden>${icon('rotate')}</button>
+      <button class="icon-button" id="dark-mode-toggle" aria-label="${ui.darkMode}" aria-pressed="${appearance.dark}" title="${ui.darkMode}">${icon('moon')}</button>
+      <button class="icon-button" id="light-pages-toggle" aria-label="${ui.lightPages}" aria-pressed="${appearance.lightPages}" title="${ui.lightPages}"${appearance.dark ? '' : ' disabled'}>${icon('sun')}</button>
+      <button class="icon-button" id="invert-images-toggle" aria-label="${ui.invertImages}" aria-pressed="${appearance.invertImages}" title="${ui.invertImages}"${darkPages ? '' : ' disabled'}>${icon('invert')}</button>
       <button id="open-button" class="open-button" aria-label="${ui.openPdf}">${icon('folder', 16)}<span>${ui.open}</span></button>
     </div>
   </header>
@@ -130,7 +133,5 @@ export function mountApp(app: HTMLDivElement) {
   <div id="toast" class="toast" role="status" hidden></div>
   `;
 
-  const view = mountDropdown(app.querySelector<HTMLButtonElement>('#view-toggle')!, app.querySelector<HTMLElement>('#view-menu')!);
-  app.querySelector('#rotate')!.addEventListener('click', () => view.close(true));
-  return { systemTheme, savedInvertImages };
+  return { systemTheme, appearance };
 }

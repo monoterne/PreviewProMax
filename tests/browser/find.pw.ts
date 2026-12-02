@@ -1,14 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { fixture } from '../fixtures/pdf';
 
-
-async function useViewOption(page: Page, selector: string) {
-  const panel = page.locator('#view-menu');
-  if (!await panel.isVisible()) await page.getByRole('button', { name: 'View options', exact: true }).click();
-  await page.locator(selector).click();
-  if (await panel.isVisible()) await page.locator('#view-toggle').click();
-}
-
 async function screenshotColors(page: Page, screenshot: Buffer) {
   return page.evaluate(async encoded => {
     const image = new Image();
@@ -77,6 +69,8 @@ test.beforeEach(async ({ page }) => {
         },
         invoke: async (command: string, args?: any) => {
           if (command === 'plugin:event|listen') { listeners.set(args.event, args.handler); return args.handler; }
+          if (command === 'plugin:window|theme') return localStorage.getItem('__nativeTheme');
+          if (command === 'window_ready') { (window as any).__readyDark = args.dark; return null; }
           if (command === 'take_pending_document') {
             if (consumed || localStorage.getItem('__skipPending')) return pendingPaths.shift() ?? null;
             consumed = true;
@@ -511,7 +505,7 @@ for (const { width, height, macHeader } of [
     });
     await page.emulateMedia({ colorScheme: 'light' });
     await page.setViewportSize({ width, height });
-    const name = 'Research notes with a very long document title and appendix.pdf';
+    const name = 'Research notes with a very long document title, appendix, and supporting figures and tables.pdf';
     await page.evaluate(path => {
       localStorage.setItem('__skipPending', 'true');
       localStorage.setItem('__testSessions', JSON.stringify({ restore: {
@@ -527,7 +521,7 @@ for (const { width, height, macHeader } of [
     if (macHeader) await expect(page.locator('.toolbar')).toHaveAttribute('data-tauri-drag-region', 'deep');
     await page.getByRole('tab', { name, exact: true }).focus();
     for (const theme of ['light', 'dark']) {
-      if (theme === 'dark') await useViewOption(page, '#dark-mode-switch');
+      if (theme === 'dark') await page.locator('#dark-mode-toggle').click();
       const geometry = await page.evaluate(() => {
         const header = document.querySelector('.toolbar')!.getBoundingClientRect();
         const tabs = document.querySelector('.document-bar')!.getBoundingClientRect();
@@ -546,7 +540,8 @@ for (const { width, height, macHeader } of [
         const titleOverflows = title.scrollWidth > title.clientWidth;
         const navFits = nav.top >= Math.max(left.bottom, right.bottom) ||
           (left.right <= nav.left && nav.right <= right.left);
-        return { buttons, headerBottom: header.bottom, tabsTop: tabs.top, navBottom: nav.bottom, navFits, sidesFit: left.right <= right.left, titleFits, titleOverflows };
+        const titleCenter = titleBounds.top + titleBounds.height / 2 - header.top;
+        return { buttons, headerBottom: header.bottom, tabsTop: tabs.top, navBottom: nav.bottom, navFits, sidesFit: left.right <= right.left, titleFits, titleOverflows, titleCenter };
       });
       for (const control of geometry.buttons) {
         expect(control.left, control.name!).toBeGreaterThanOrEqual(macHeader && control.name === 'Toggle sidebar' ? 92 : 0);
@@ -558,6 +553,7 @@ for (const { width, height, macHeader } of [
       expect(geometry.sidesFit).toBe(true);
       expect(geometry.titleFits).toBe(true);
       expect(geometry.titleOverflows).toBe(true);
+      if (macHeader) expect(geometry.titleCenter).toBeCloseTo(24, 1);
       await page.screenshot({ path: `test-results/compact-${frame}-${width}-${theme}.png` });
     }
     await page.getByRole('button', { name: 'Next page', exact: true }).click();
@@ -565,23 +561,32 @@ for (const { width, height, macHeader } of [
   });
 }
 
-test('view options support keyboard dismissal and keep navigation clear', async ({ page }) => {
-  const toggle = page.getByRole('button', { name: 'View options', exact: true });
-  await toggle.focus();
-  await toggle.press('ArrowDown');
-  await expect(page.locator('#rotate')).toBeFocused();
-  await page.locator('#rotate').press('Escape');
-  await expect(page.locator('#view-menu')).toBeHidden();
-  await expect(toggle).toBeFocused();
-  await toggle.press('Enter');
-  await page.locator('#rotate').press('Tab');
-  await expect(page.locator('#dark-mode-switch')).toBeFocused();
-  await page.locator('#dark-mode-switch').press('Tab');
-  await expect(page.locator('#view-menu')).toBeHidden();
+test('appearance buttons support direct keyboard toggles and keep navigation clear', async ({ page, browserName }) => {
+  const dark = page.getByRole('button', { name: 'Dark mode', exact: true });
+  const lightPages = page.getByRole('button', { name: 'Light PDF pages', exact: true });
+  const invert = page.getByRole('button', { name: 'Invert images', exact: true });
+  const tabKey = browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
+  await expect(dark).toHaveAttribute('aria-pressed', 'false');
+  await expect(lightPages).toBeDisabled();
+  await expect(invert).toBeVisible();
+  await expect(invert).toBeDisabled();
+  await dark.press(tabKey);
   await expect(page.locator('#open-button')).toBeFocused();
-  await toggle.click();
+  await dark.press('Enter');
+  await expect(dark).toHaveAttribute('aria-pressed', 'true');
+  await dark.press(tabKey);
+  await expect(lightPages).toBeFocused();
+  await lightPages.press('Space');
+  await expect(lightPages).toHaveAttribute('aria-pressed', 'true');
+  await expect(invert).toBeDisabled();
+  await lightPages.press('Space');
+  await lightPages.press(tabKey);
+  await expect(invert).toBeFocused();
+  await invert.press('Space');
+  await expect(invert).toHaveAttribute('aria-pressed', 'false');
+  await invert.press(tabKey);
+  await expect(page.locator('#open-button')).toBeFocused();
   await page.getByRole('button', { name: 'Drawing tools', exact: true }).click();
-  await expect(page.locator('#view-menu')).toBeHidden();
   await expect(page.locator('#drawing-menu')).toBeVisible();
   await page.getByRole('button', { name: 'Pencil', exact: true }).press('Escape');
   await expect(page.locator('#drawing-menu')).toBeHidden();
@@ -605,7 +610,7 @@ test('open tabs are saved and listed on an empty tab', async ({ page }) => {
   await expect(page.locator('#recent-windows')).toBeVisible();
   await expect(page.locator('.recent-window')).toContainText('find-fixture.pdf');
   await page.screenshot({ path: 'test-results/recent-light.png' });
-  await useViewOption(page, '#dark-mode-switch');
+  await page.locator('#dark-mode-toggle').click();
   await page.screenshot({ path: 'test-results/recent-dark.png' });
 });
 
@@ -653,7 +658,7 @@ test('find lists all matches and highlights the actual PDF glyphs at the correct
   await page.locator('#search-input').press('Enter');
   await expect(page.locator('.search-result.active')).toHaveAttribute('data-index', '62');
   await page.screenshot({ path: 'test-results/find-light.png' });
-  await useViewOption(page, '#dark-mode-switch');
+  await page.locator('#dark-mode-toggle').click();
   await page.screenshot({ path: 'test-results/find-dark.png' });
 });
 
@@ -691,21 +696,73 @@ test('tabs restore page and find state while releasing inactive page canvases', 
 });
 
 test('system theme is the default and image inversion survives a new launch', async ({ page }) => {
+  const dark = page.locator('#dark-mode-toggle');
+  const invert = page.locator('#invert-images-toggle');
   await page.emulateMedia({ colorScheme: 'dark' });
-  await expect(page.locator('#dark-mode-switch')).toHaveAttribute('data-state', 'checked');
-  await useViewOption(page, '#invert-images-switch');
+  await expect(dark).toHaveAttribute('aria-pressed', 'true');
+  await invert.click();
   await expect(page.locator('html')).toHaveAttribute('data-invert-images', 'false');
   await page.reload();
-  await expect(page.locator('#dark-mode-switch')).toHaveAttribute('data-state', 'checked');
-  await expect(page.locator('#invert-images-switch')).toHaveAttribute('data-state', 'unchecked');
+  await expect(dark).toHaveAttribute('aria-pressed', 'true');
+  await expect(invert).toHaveAttribute('aria-pressed', 'false');
   await page.emulateMedia({ colorScheme: 'light' });
-  await expect(page.locator('#dark-mode-switch')).toHaveAttribute('data-state', 'unchecked');
-  await expect(page.locator('#invert-images-switch')).toHaveCount(0);
+  await expect(dark).toHaveAttribute('aria-pressed', 'false');
+  await expect(invert).toBeDisabled();
+});
+
+test('native theme is applied before the window is shown and follows native changes', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.addInitScript(() => Object.assign(window, { isTauri: true }));
+  await page.evaluate(() => localStorage.setItem('__nativeTheme', 'dark'));
+  await page.reload();
+  const dark = page.locator('#dark-mode-toggle');
+  const html = page.locator('html');
+  await expect.poll(() => page.evaluate(() => (window as any).__readyDark)).toBe(true);
+  await expect(html).toHaveAttribute('data-theme', 'dark');
+  await page.evaluate(() => (window as any).__emitDesktopEvent('tauri://theme-changed', 'light'));
+  await expect(html).toHaveAttribute('data-theme', 'light');
+  await page.evaluate(() => (window as any).__emitDesktopEvent('tauri://theme-changed', 'dark'));
+  await expect(dark).toHaveAttribute('aria-pressed', 'true');
+  await dark.click();
+  await page.evaluate(() => (window as any).__emitDesktopEvent('tauri://theme-changed', 'dark'));
+  await expect(html).toHaveAttribute('data-theme', 'light');
+});
+
+test('light PDF pages preserve original page and thumbnail colors in the dark app', async ({ page }) => {
+  const html = page.locator('html');
+  const lightPages = page.getByRole('button', { name: 'Light PDF pages', exact: true });
+  const invert = page.getByRole('button', { name: 'Invert images', exact: true });
+  const raster = page.locator('.page-shell').first().locator('canvas');
+  const thumbnail = page.locator('.thumbnail-paper').first().locator('canvas');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  for (const invertImages of [true, false]) {
+    if (!invertImages) await invert.click();
+    await expect(raster).toBeVisible();
+    await expect.poll(() => pageFill(page)).toEqual([35, 36, 40]);
+    await lightPages.click();
+    await expect(html).toHaveCSS('color-scheme', 'dark');
+    await expect(lightPages).toHaveAttribute('aria-pressed', 'true');
+    await expect(invert).toBeDisabled();
+    await expect(raster).toHaveCSS('filter', 'none');
+    expect(await pageFill(page)).toEqual([255, 255, 255]);
+    await expect(thumbnail).toHaveCSS('filter', 'none');
+    expect(await thumbnail.evaluate((canvas: HTMLCanvasElement) =>
+      Array.from(canvas.getContext('2d')!.getImageData(0, 0, 1, 1).data))).toEqual([255, 255, 255, 255]);
+    await lightPages.click();
+    await expect(invert).toHaveAttribute('aria-pressed', String(invertImages));
+  }
+  await lightPages.click();
+  await page.reload();
+  await expect(lightPages).toHaveAttribute('aria-pressed', 'true');
+  await expect(raster).toBeVisible();
+  await expect(thumbnail).toBeVisible();
+  expect(await pageFill(page)).toEqual([255, 255, 255]);
+  await page.screenshot({ path: 'test-results/light-pages-dark-app.png' });
 });
 
 test('dark pages and thumbnails use the ui tint and white text', async ({ page }) => {
-  await useViewOption(page, '#dark-mode-switch');
-  await useViewOption(page, '#invert-images-switch');
+  await page.locator('#dark-mode-toggle').click();
+  await page.locator('#invert-images-toggle').click();
   await expect(page.locator('html')).toHaveAttribute('data-invert-images', 'false');
   await expect(page.locator('.page-shell').first()).toHaveAttribute('data-rendered', 'true');
   await expect(page.locator('.thumbnail-paper canvas').first()).toBeVisible();
@@ -730,9 +787,9 @@ test('dark pages and thumbnails use the ui tint and white text', async ({ page }
 });
 
 test('dark page fill stays consistent across zoom compositing and raster replacement', async ({ page }) => {
-  await useViewOption(page, '#dark-mode-switch');
+  await page.locator('#dark-mode-toggle').click();
   for (const preserveImages of [false, true]) {
-    if (preserveImages) await useViewOption(page, '#invert-images-switch');
+    if (preserveImages) await page.locator('#invert-images-toggle').click();
     const shell = page.locator('.page-shell').first();
     await expect(shell).toHaveAttribute('data-rendered', 'true');
     const baseline = await pageFill(page);
@@ -816,7 +873,7 @@ test('a distant Find result keeps its page until the text layer is ready', async
 });
 
 test('find highlights remain inside the PDF after rotation and zoom', async ({ page }) => {
-  await useViewOption(page, '#rotate');
+  await page.locator('#rotate').click();
   await page.locator('#zoom-in').click();
   await page.locator('#search-toggle').click();
   await page.locator('#search-input').fill('beta');
@@ -927,7 +984,7 @@ test('pencil and shapes persist and the eraser removes a drawing', async ({ page
   await choose('Circle');
   await draw(250, 50, 330, 130);
   await expect(page.locator('.page-shell[data-page="1"] .drawing-layer [data-drawing-id]')).toHaveCount(3);
-  await useViewOption(page, '#rotate');
+  await page.locator('#rotate').click();
   await expect(page.locator('.page-shell[data-page="1"] .drawing-layer [data-drawing-id]')).toHaveCount(3);
   await page.reload();
   await expect(page.locator('.page-shell[data-page="1"] .drawing-layer [data-drawing-id]')).toHaveCount(3);

@@ -13,8 +13,8 @@ export function mountSidebarTabs(node: HTMLElement, onTabChange: (tab: SidebarTa
       <label class="search-label" for="search-input">${ui.findInDocument}</label>
       <input id="search-input" class="search-input" type="search" placeholder="${ui.searchText}" autocomplete="off">
       <div class="search-navigation"><div id="search-status" class="search-status" role="status" aria-live="polite">${ui.enterSearchText}</div>
-        <button id="previous-match" class="icon-button" aria-label="${ui.previousMatch}" title="${ui.previousMatch} (Shift+Enter)" disabled>↑</button>
-        <button id="next-match" class="icon-button" aria-label="${ui.nextMatch}" title="${ui.nextMatch} (Enter)" disabled>↓</button></div>
+        <button id="previous-match" class="icon-button" aria-label="${ui.previousMatch}" disabled>↑</button>
+        <button id="next-match" class="icon-button" aria-label="${ui.nextMatch}" disabled>↓</button></div>
       <div id="search-results" class="search-results"></div>
     </section>
     <section id="pane-contents" class="sidebar-pane" role="tabpanel" aria-labelledby="sidebar-contents"><div id="outline" class="outline">${ui.openToSeeContents}</div></section>
@@ -41,26 +41,4 @@ export function mountSidebarTabs(node: HTMLElement, onTabChange: (tab: SidebarTa
   }
   setTab('pages');
   return { setTab };
-}
-
-export function mountThemeSwitch(node: HTMLElement, initial: { dark: boolean; invertImages: boolean }, onDarkChange: (dark: boolean) => void, onInvertImagesChange: (invert: boolean) => void) {
-  node.className = 'theme-controls';
-  function control(id: string, label: string, checked: boolean, change: (value: boolean) => void) {
-    const container = document.createElement('div'); container.className = 'theme-control';
-    container.innerHTML = `<label for="${id}">${label}</label><button id="${id}" class="theme-switch" role="switch" aria-label="${label}"><span class="theme-switch-thumb"></span></button>`;
-    const button = container.querySelector('button')!;
-    function set(value: boolean) {
-      checked = value; button.setAttribute('aria-checked', String(value));
-      button.dataset.state = value ? 'checked' : 'unchecked';
-      button.firstElementChild!.setAttribute('data-state', button.dataset.state);
-    }
-    button.onclick = () => { set(!checked); change(checked); };
-    set(checked); return { container, set };
-  }
-  const invert = control('invert-images-switch', ui.invertImages, initial.invertImages, onInvertImagesChange);
-  const dark = control('dark-mode-switch', ui.darkMode, initial.dark, value => { setDark(value); onDarkChange(value); });
-  node.append(dark.container);
-  function setDark(value: boolean) { dark.set(value); if (value) node.append(invert.container); else invert.container.remove(); }
-  setDark(initial.dark);
-  return { setDark, setInvert: invert.set };
 }
