@@ -27,7 +27,7 @@ block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSEvent", "NSMenu", "NSResponder", "NSScreen", "NSWindow", "block2", "objc2-core-graphics"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGEvent", "CGEventTypes"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSGeometry", "NSLocale", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSGeometry", "NSLocale", "NSProcessInfo", "NSString"] }
 
 [profile.release]
 codegen-units = 1

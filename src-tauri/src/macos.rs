@@ -2,9 +2,22 @@ use block2::RcBlock;
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{NSApplication, NSEvent, NSEventMask, NSWindow, NSWindowStyleMask as Style};
 use objc2_core_graphics::{CGEvent, CGEventFlags as Modifiers};
-use objc2_foundation::{NSPoint, NSRect, NSString};
+use objc2_foundation::{NSPoint, NSProcessInfo, NSRect, NSString};
 use std::ptr::{self, NonNull};
 use tauri::{AppHandle, Manager, Window};
+
+pub fn align_traffic_lights(mut context: tauri::Context<tauri::Wry>) -> tauri::Context<tauri::Wry> {
+    let version = NSProcessInfo::processInfo().operatingSystemVersion();
+    // Older AppKit needs a smaller inset to center the buttons 24 points from the top.
+    if version.majorVersion < 26 {
+        for window in &mut context.config_mut().app.windows {
+            if let Some(position) = &mut window.traffic_light_position {
+                position.y = 22.0;
+            }
+        }
+    }
+    context
+}
 
 fn native_window(window: &Window, _mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
     // Tauri owns the NSWindow. Retain it while calling AppKit on the main thread.
