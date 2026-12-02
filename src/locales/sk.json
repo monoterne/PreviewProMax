@@ -32,6 +32,8 @@
   "medium": "Stredná",
   "thick": "Hrubá",
   "doneDrawing": "Dokončiť kreslenie",
+  "editUndone": "Úprava bola vrátená",
+  "editRedone": "Úprava bola zopakovaná",
   "drawingsOnPage": "Kresby na strane {page}",
   "unableToSaveDrawings": "Kresby sa nepodarilo uložiť",
   "highlighter": "Zvýrazňovač",

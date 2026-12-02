@@ -17,7 +17,7 @@ import { searchPdf } from './pdf-search';
 import { renderOutline } from './outline';
 import { mountAnnotations } from './annotations';
 import { annotationColors } from './annotation-colors';
-import { mountShortcuts, shortcutHint } from './shortcuts';
+import { isEditing, mountShortcuts, shortcutHint } from './shortcuts';
 import type { SidebarTab } from './controls';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -226,6 +226,7 @@ async function closeDocumentTab(id: string) {
   if (index < 0) return;
   if (documentTabs.length === 1) { await closeWindow(); return; }
   const [closed] = documentTabs.splice(index, 1);
+  if (!documentTabs.some(tab => tab.annotationKey === closed.annotationKey)) annotationTools.forgetHistory(closed.annotationKey);
   if (activeDocumentId === id) activateDocumentTab(documentTabs[Math.min(index, documentTabs.length - 1)].id);
   else tabBar.update(documentTabs, activeDocumentId);
   queueSessionSave(0);
@@ -975,6 +976,9 @@ if (desktopWindow) {
     .catch(error => console.error('Unable to listen for window geometry changes:', error));
 }
 const shortcuts = mountShortcuts();
+shortcuts.button('#annotation-undo', ['Mod+Z'], () => !!pdf);
+const redoKeys = navigator.platform.startsWith('Mac') ? ['Mod+Shift+Z'] : ['Mod+Shift+Z', 'Mod+Y'];
+shortcuts.button('#annotation-redo', redoKeys, () => !!pdf);
 for (const [selector, keys] of Object.entries({
   '#open-button, #welcome-open': ['Mod+O'],
   '#new-tab': ['Mod+T'],
@@ -1064,6 +1068,10 @@ for (const [key, direction] of [['Ctrl+Tab', 1], ['Ctrl+Shift+Tab', -1]] as cons
   });
 }
 void onMenuAction(action => {
+  if (action === 'undo' || action === 'redo') {
+    if (isEditing(document.activeElement)) document.execCommand(action);
+    else if (!document.querySelector('dialog[open]')) annotationTools.stepHistory(action);
+  }
   if (action === 'new-tab') newDocumentTab();
   if (action === 'close-tab') void closeDocumentTab(activeDocumentId);
   if (action === 'open') void pickDocument();

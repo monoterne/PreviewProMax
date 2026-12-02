@@ -11,6 +11,10 @@ type AnnotationOptions = {
   getRotation: () => number;
   toast: (message: string) => void;
 };
+type AnnotationEdit = { layer: 'drawing'; before: Drawing[]; after: Drawing[] } |
+  { layer: 'markup'; before: Markup[]; after: Markup[] };
+type HistoryAction = 'undo' | 'redo';
+type History = Record<HistoryAction, AnnotationEdit[]> & { storedMarkup: string | null; storedDrawings: string | null };
 const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 
 export function mountAnnotations(options: AnnotationOptions) {
@@ -20,6 +24,11 @@ export function mountAnnotations(options: AnnotationOptions) {
   let annotationKey = '';
   let drawings: Drawing[] = [];
   let drawingKey = '';
+  let storedMarkup: string | null = null;
+  let storedDrawings: string | null = null;
+  const histories = new Map<string, History>();
+  const undoButton = $<HTMLButtonElement>('#annotation-undo');
+  const redoButton = $<HTMLButtonElement>('#annotation-redo');
   let drawingTool: DrawingTool = null;
   let drawingColor: string | null = null;
   let drawingWidth = 4;
@@ -28,7 +37,8 @@ export function mountAnnotations(options: AnnotationOptions) {
   function readAnnotations(key: string): Markup[] {
     if (!key) return [];
     try {
-      const stored: unknown = JSON.parse(localStorage.getItem(key) || '[]');
+      storedMarkup = localStorage.getItem(key);
+      const stored: unknown = JSON.parse(storedMarkup || '[]');
       return Array.isArray(stored) ? stored.filter((item): item is Markup =>
         item && typeof item.page === 'number' && Number.isInteger(item.startItem) &&
         Number.isInteger(item.endItem) && typeof item.startOffset === 'number' &&
@@ -46,7 +56,8 @@ export function mountAnnotations(options: AnnotationOptions) {
   function readDrawings(key: string): Drawing[] {
     if (!key) return [];
     try {
-      const stored: unknown = JSON.parse(localStorage.getItem(key) || '[]');
+      storedDrawings = localStorage.getItem(key);
+      const stored: unknown = JSON.parse(storedDrawings || '[]');
       return Array.isArray(stored) ? stored.filter(validDrawing) : [];
     } catch { return []; }
   }
@@ -54,11 +65,85 @@ export function mountAnnotations(options: AnnotationOptions) {
     pages.querySelectorAll<HTMLElement>('.page-shell[data-rendered="true"]').forEach(shell =>
       paintDrawings(shell, drawings, getRotation(), drawingTool));
   }
-  function saveDrawings() {
-    try { localStorage.setItem(drawingKey, JSON.stringify(drawings)); }
-    catch { toast(ui.unableToSaveDrawings); }
-    repaintDrawings();
+  function applyEdit(edit: AnnotationEdit, side: 'before' | 'after') {
+    try {
+      const value = JSON.stringify(edit[side]);
+      if (edit.layer === 'drawing') {
+        localStorage.setItem(drawingKey, value);
+        storedDrawings = value;
+      } else {
+        localStorage.setItem(annotationKey, value);
+        storedMarkup = value;
+      }
+    } catch {
+      toast(edit.layer === 'drawing' ? ui.unableToSaveDrawings : ui.unableToSaveMarkup);
+      return false;
+    }
+    if (edit.layer === 'drawing') {
+      cancelActiveDrawing();
+      drawings = edit[side];
+      repaintDrawings();
+    } else {
+      annotations = edit[side];
+      repaintAnnotations();
+    }
+    return true;
   }
+  function rememberStoredEdits(history: History) {
+    history.storedMarkup = storedMarkup;
+    history.storedDrawings = storedDrawings;
+  }
+  function updateHistoryControls() {
+    const history = histories.get(annotationKey);
+    undoButton.disabled = !history?.undo.length;
+    redoButton.disabled = !history?.redo.length;
+  }
+  function syncStoredEdits() {
+    if (!annotationKey) return;
+    let markupChanged: boolean, drawingsChanged: boolean;
+    try {
+      markupChanged = storedMarkup !== localStorage.getItem(annotationKey);
+      drawingsChanged = storedDrawings !== localStorage.getItem(drawingKey);
+    } catch { return; }
+    if (!markupChanged && !drawingsChanged) return;
+    histories.delete(annotationKey);
+    if (markupChanged) { annotations = readAnnotations(annotationKey); repaintAnnotations(); }
+    if (drawingsChanged) {
+      cancelActiveDrawing();
+      drawings = readDrawings(drawingKey);
+      repaintDrawings();
+    }
+    updateHistoryControls();
+  }
+  function recordEdit(edit: AnnotationEdit) {
+    if (!applyEdit(edit, 'after')) return;
+    let history = histories.get(annotationKey);
+    if (!history) histories.set(annotationKey, history = { undo: [], redo: [], storedMarkup, storedDrawings });
+    rememberStoredEdits(history);
+    history.undo.push(edit);
+    if (history.undo.length > 100) history.undo.shift();
+    history.redo.length = 0;
+    updateHistoryControls();
+  }
+  function stepHistory(action: HistoryAction) {
+    syncStoredEdits();
+    const history = histories.get(annotationKey);
+    const edit = history?.[action].at(-1);
+    if (!history || !edit) return false;
+    const undoing = action === 'undo';
+    if (!applyEdit(edit, undoing ? 'before' : 'after')) return true;
+    history[action].pop();
+    history[undoing ? 'redo' : 'undo'].push(edit);
+    rememberStoredEdits(history);
+    const button = undoing ? undoButton : redoButton;
+    const wasFocused = document.activeElement === button;
+    updateHistoryControls();
+    if (wasFocused && button.disabled) (undoing ? redoButton : undoButton).focus({ preventScroll: true });
+    toast(undoing ? ui.editUndone : ui.editRedone);
+    return true;
+  }
+  undoButton.addEventListener('click', () => stepHistory('undo'));
+  redoButton.addEventListener('click', () => stepHistory('redo'));
   function captureSelectedText() {
     const selection = window.getSelection();
     if (!enabled() || !selection || selection.isCollapsed || !selection.rangeCount) return;
@@ -109,11 +194,10 @@ export function mountAnnotations(options: AnnotationOptions) {
   function applyMarkup(style: MarkupStyle | 'remove') {
     captureSelectedText();
     if (!selectedText.length) { toast(ui.selectTextFirst); return; }
-    annotations = style === 'remove' ? annotations.filter(mark => !selectedText.some(item => overlaps(mark, item))) :
+    syncStoredEdits();
+    const next = style === 'remove' ? annotations.filter(mark => !selectedText.some(item => overlaps(mark, item))) :
       [...annotations, ...selectedText.map(item => ({ ...item, ...style }))];
-    try { localStorage.setItem(annotationKey, JSON.stringify(annotations)); }
-    catch { toast(ui.unableToSaveMarkup); }
-    repaintAnnotations();
+    if (next.length !== annotations.length) recordEdit({ layer: 'markup', before: annotations, after: next });
     window.getSelection()?.removeAllRanges();
     selectedText = [];
     drawingMenu.close(true);
@@ -188,7 +272,11 @@ export function mountAnnotations(options: AnnotationOptions) {
     event.preventDefault();
     if (drawingTool === 'eraser') {
       const id = (event.target as Element).closest<SVGGElement>('[data-drawing-id]')?.dataset.drawingId;
-      if (id) { drawings = drawings.filter(drawing => drawing.id !== id); saveDrawings(); }
+      if (id) {
+        syncStoredEdits();
+        const next = drawings.filter(drawing => drawing.id !== id);
+        if (next.length !== drawings.length) recordEdit({ layer: 'drawing', before: drawings, after: next });
+      }
       return;
     }
     if (!drawingColor) { toast(ui.chooseDrawingColor); return; }
@@ -227,8 +315,8 @@ export function mountAnnotations(options: AnnotationOptions) {
     if (cancel) return;
     const [start, end = start] = active.drawing.points;
     if (active.drawing.kind !== 'pencil' && Math.hypot(end[0] - start[0], end[1] - start[1]) < 0.002) return;
-    drawings.push(active.drawing);
-    saveDrawings();
+    syncStoredEdits();
+    recordEdit({ layer: 'drawing', before: drawings, after: [...drawings, active.drawing] });
   }
   pages.addEventListener('pointerup', event => finishDrawing(event));
   pages.addEventListener('pointercancel', event => finishDrawing(event, true));
@@ -240,13 +328,18 @@ export function mountAnnotations(options: AnnotationOptions) {
     annotations = readAnnotations(annotationKey);
     drawingKey = annotationKey.replace(/^pdf-markup:/, 'pdf-drawings:');
     drawings = readDrawings(drawingKey);
+    const history = histories.get(annotationKey);
+    if (history && (history.storedMarkup !== storedMarkup || history.storedDrawings !== storedDrawings)) histories.delete(annotationKey);
+    updateHistoryControls();
   }
   window.addEventListener('storage', event => {
-    if (event.key === annotationKey) { annotations = readAnnotations(annotationKey); repaintAnnotations(); }
-    if (event.key === drawingKey) { drawings = readDrawings(drawingKey); repaintDrawings(); }
+    if (event.storageArea !== localStorage) return;
+    if (event.key === null || event.key === annotationKey || event.key === drawingKey) syncStoredEdits();
   });
   return {
     activate,
+    forgetHistory: (key: string) => histories.delete(key),
+    stepHistory,
     highlight,
     paintText: (shell: HTMLElement) => { const text = renderedText.get(shell); if (text) paintMarkup(shell, text, annotations); },
     paintDrawings: (shell: HTMLElement) => paintDrawings(shell, drawings, getRotation(), drawingTool),

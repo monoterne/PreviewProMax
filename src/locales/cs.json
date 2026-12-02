@@ -32,6 +32,8 @@
   "medium": "Střední",
   "thick": "Silná",
   "doneDrawing": "Dokončit kreslení",
+  "editUndone": "Úprava vrácena zpět",
+  "editRedone": "Úprava znovu provedena",
   "drawingsOnPage": "Kresby na stránce {page}",
   "unableToSaveDrawings": "Kresby se nepodařilo uložit",
   "highlighter": "Zvýrazňovač",

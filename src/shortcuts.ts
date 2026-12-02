@@ -4,6 +4,10 @@ const keyLabels: Record<string, string> = {
   Escape: 'Esc', Equals: '=', Plus: '+', Minus: '−',
 };
 
+export function isEditing(target: Element | null) {
+  return !!target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
+}
+
 function displayKey(shortcut: string) {
   return shortcut.split('+').map(part => keyLabels[part] ?? part).join('+')
     .replace('Mod+', primary === 'Meta' ? '⌘' : 'Ctrl+');
@@ -44,7 +48,7 @@ export function mountShortcuts() {
       document.querySelector('dialog[open]')) return;
     const target = event.target instanceof Element ? event.target : null;
     const modified = event.metaKey || event.ctrlKey;
-    if (!modified && event.key !== 'F3' && target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+    if (!modified && event.key !== 'F3' && isEditing(target)) return;
     if (event.key.startsWith('Arrow') && target?.closest('button, [role=tab], a[href]')) return;
 
     let key = event.key;
@@ -56,6 +60,8 @@ export function mountShortcuts() {
       else if (/^Digit[0-9]$/.test(event.code)) key = event.code.slice(5);
       else if (/^Key[A-Z]$/.test(event.code)) key = event.code.slice(3);
     }
+
+    if (modified && (key === 'Z' || key === 'Y') && isEditing(target)) return;
 
     const modifier = event.ctrlKey && key === 'Tab' ? 'Ctrl+' : modified ? 'Mod+' : '';
     const shortcut = `${modifier}${event.shiftKey && key !== 'Plus' ? 'Shift+' : ''}${key}`;

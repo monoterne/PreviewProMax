@@ -131,6 +131,8 @@ On launch, previously open windows reopen with their PDF tabs, selected tab, pag
 | Tool color (red / green / blue / yellow / pink / black / white) | 1 / 2 / 3 / 4 / 5 / 6 / 7 | 1 / 2 / 3 / 4 / 5 / 6 / 7 |
 | Drawing line width (thin / medium / thick) | 8 / 9 / 0 | 8 / 9 / 0 |
 | Stop drawing | X | X |
+| Undo a drawing, erasure, or text markup | ⌘Z | Ctrl+Z |
+| Redo a drawing, erasure, or text markup | ⇧⌘Z | Ctrl+Shift+Z or Ctrl+Y |
 | Highlight yellow | Shift+Y | Shift+Y |
 | Highlight green | Shift+G | Shift+G |
 | Highlight blue | Shift+B | Shift+B |
