@@ -3,6 +3,7 @@ const keyLabels: Record<string, string> = {
   ArrowLeft: '←', ArrowRight: '→', PageUp: 'Page Up', PageDown: 'Page Down',
   Escape: 'Esc', Equals: '=', Plus: '+', Minus: '−',
 };
+const hints = new WeakMap<HTMLElement, { label: string; keys: string[] }>();
 
 export function isEditing(target: Element | null) {
   return !!target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
@@ -13,21 +14,74 @@ function displayKey(shortcut: string) {
     .replace('Mod+', primary === 'Meta' ? '⌘' : 'Ctrl+');
 }
 
+export function shortcutKeycap(key: string) {
+  const cap = document.createElement('kbd');
+  cap.className = 'shortcut-key';
+  cap.setAttribute('aria-hidden', 'true');
+  cap.textContent = displayKey(key).replace('Shift+', '⇧').replace('Backspace', '⌫');
+  return cap;
+}
+
 export function shortcutHint(element: HTMLElement, keys: string[]) {
-  const label = element.title || element.getAttribute('aria-label') || element.textContent?.trim();
-  element.title = `${label} (${keys.map(displayKey).join(' / ')})`;
+  const label = element.title || element.getAttribute('aria-label') || element.textContent?.trim() || '';
+  hints.set(element, { label, keys });
+  element.removeAttribute('title');
   element.setAttribute('aria-keyshortcuts', keys.map(key => key.replace('Mod+', `${primary}+`)
     .replace('Ctrl+', 'Control+').replace('Equals', '=').replace('Minus', '-')).join(' '));
   if (element.matches('button:not(.icon-button)') && element.closest('.drawing-menu')) {
-    const hint = document.createElement('kbd');
-    hint.className = 'shortcut-key';
-    hint.setAttribute('aria-hidden', 'true');
-    hint.textContent = displayKey(keys[0]).replace('Shift+', '⇧').replace('Backspace', '⌫');
-    element.append(hint);
+    element.append(shortcutKeycap(keys[0]));
   }
 }
 
+function mountShortcutTooltip() {
+  const tooltip = document.createElement('div');
+  tooltip.id = 'shortcut-tooltip';
+  tooltip.hidden = true;
+  tooltip.setAttribute('aria-hidden', 'true');
+  let active: HTMLElement | null = null;
+  let timer: number | undefined;
+  function hide() {
+    active = null;
+    window.clearTimeout(timer);
+    tooltip.hidden = true;
+  }
+  function show(target: EventTarget | null) {
+    const element = target instanceof Element ? target.closest<HTMLElement>('[aria-keyshortcuts], [title]') : null;
+    if (element === active) return;
+    hide();
+    const hint = element && hints.get(element);
+    if (!element || !hint || !element.hasAttribute('aria-keyshortcuts')) return;
+    active = element;
+    timer = window.setTimeout(() => {
+      if (!element.getClientRects().length || !element.hasAttribute('aria-keyshortcuts')) { hide(); return; }
+      tooltip.replaceChildren(hint.label, ...hint.keys.map(shortcutKeycap));
+      (element.closest('dialog[open]') ?? document.body).append(tooltip);
+      tooltip.hidden = false;
+      const bounds = element.getBoundingClientRect();
+      const left = bounds.left + (bounds.width - tooltip.offsetWidth) / 2;
+      const below = bounds.bottom + 6;
+      tooltip.style.left = `${Math.max(8, Math.min(left, window.innerWidth - tooltip.offsetWidth - 8))}px`;
+      tooltip.style.top = `${below + tooltip.offsetHeight <= window.innerHeight - 8 ? below :
+        Math.max(8, bounds.top - tooltip.offsetHeight - 6)}px`;
+    }, 400);
+  }
+  document.addEventListener('pointerover', event => { if (event.pointerType !== 'touch') show(event.target); });
+  document.addEventListener('pointerout', event => {
+    if (active && (!(event.relatedTarget instanceof Node) || !active.contains(event.relatedTarget))) hide();
+  });
+  document.addEventListener('focusin', event => {
+    if (event.target instanceof Element && event.target.matches(':focus-visible')) show(event.target);
+  });
+  document.addEventListener('focusout', hide);
+  document.addEventListener('pointerdown', hide, true);
+  document.addEventListener('keydown', hide, true);
+  document.addEventListener('scroll', hide, true);
+  window.addEventListener('resize', hide);
+  window.addEventListener('blur', hide);
+}
+
 export function mountShortcuts() {
+  mountShortcutTooltip();
   const actions = new Map<string, () => boolean | void>();
   const repeatable = new Set(['ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Mod+Equals', 'Mod+Plus', 'Mod+Minus']);
   function add(keys: string[], run: () => boolean | void) {
@@ -60,7 +114,6 @@ export function mountShortcuts() {
       else if (/^Digit[0-9]$/.test(event.code)) key = event.code.slice(5);
       else if (/^Key[A-Z]$/.test(event.code)) key = event.code.slice(3);
     }
-
     if (modified && (key === 'Z' || key === 'Y') && isEditing(target)) return;
 
     const modifier = event.ctrlKey && key === 'Tab' ? 'Ctrl+' : modified ? 'Mod+' : '';

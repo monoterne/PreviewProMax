@@ -570,6 +570,14 @@ test('appearance buttons support direct keyboard toggles and keep navigation cle
   await expect(lightPages).toBeDisabled();
   await expect(invert).toBeVisible();
   await expect(invert).toBeDisabled();
+  await dark.hover();
+  const shortcutTooltip = page.locator('#shortcut-tooltip');
+  await expect(shortcutTooltip).toBeVisible();
+  await expect(shortcutTooltip).toContainText('Dark mode');
+  await expect(shortcutTooltip.locator('kbd')).toHaveText('D');
+  await expect(dark).not.toHaveAttribute('title');
+  await dark.press('Escape');
+  await expect(shortcutTooltip).toBeHidden();
   await dark.press(tabKey);
   await expect(page.locator('#open-button')).toBeFocused();
   await dark.press('Enter');
@@ -977,7 +985,7 @@ test('highlighter shares the tool palette and keeps saved highlights', async ({ 
   await markupToggle.click();
   await expect(markupToggle).toHaveAttribute('aria-expanded', 'true');
   await expect(green).toHaveAttribute('aria-pressed', 'true');
-  await expect(green).toHaveAttribute('title', 'Green (2 / Shift+G)');
+  await expect(green).toHaveAttribute('aria-keyshortcuts', '2 Shift+G');
   await expect(green.locator('kbd')).toHaveText('2');
   await page.screenshot({ path: 'test-results/markup-shortcuts.png' });
   await page.keyboard.press('2');
@@ -1039,8 +1047,11 @@ test('pencil and shapes persist and the eraser removes a drawing', async ({ page
   await expect(pencil).toBeFocused();
   await expect(drawingPanel.locator('[data-draw-color] .shortcut-key')).toHaveText(['1', '2', '3', '4', '5', '6', '7']);
   await expect(drawingPanel.locator('[data-draw-color][aria-pressed="true"]')).toHaveCount(0);
-  await expect(pencil).toHaveAttribute('title', 'Pencil (P)');
+  await expect(pencil).toHaveAttribute('aria-keyshortcuts', 'P');
   await expect(pencil.locator('kbd')).toHaveText('P');
+  await expect(pencil.locator('kbd')).toHaveCSS('border-top-width', '1px');
+  await expect(drawingPanel.locator('#drawing-width-keys kbd')).toHaveText(['8', '9', '0']);
+  await expect(drawingPanel.locator('#drawing-width option')).toHaveText(['Thin', 'Medium', 'Thick']);
   await page.screenshot({ path: 'test-results/drawing-shortcuts.png' });
   await page.keyboard.press('p');
   await expectToolIcon('pencil');
@@ -1181,7 +1192,7 @@ test('annotation undo follows edit order and survives tab switches', async ({ pa
 test('viewer shortcuts leave text entry alone and follow control availability', async ({ page }) => {
   const dark = page.locator('#dark-mode-toggle');
   const lightPages = page.locator('#light-pages-toggle');
-  await expect(dark).toHaveAttribute('title', 'Dark mode (D)');
+  await expect(dark).toHaveAttribute('aria-keyshortcuts', 'D');
   await page.keyboard.press('l');
   await expect(lightPages).toHaveAttribute('aria-pressed', 'false');
   await page.keyboard.press('d');
