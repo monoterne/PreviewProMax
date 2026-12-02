@@ -10,6 +10,8 @@ use tauri::{Emitter, Manager, WebviewWindow, WebviewWindowBuilder, Window};
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(all(dev, target_os = "macos"))]
+mod macos_dev;
 #[cfg(target_os = "macos")]
 mod macos_menu;
 mod window_frame;
@@ -352,6 +354,9 @@ async fn read_document(path: String) -> Result<Response, String> {
 
 pub fn run() {
     let context = tauri::generate_context!();
+    #[cfg(all(dev, target_os = "macos"))]
+    objc2::rc::autoreleasepool(|_| macos_dev::launch_in_bundle(&context))
+        .expect("error while launching the macOS development bundle");
     #[cfg(target_os = "macos")]
     let context = macos::align_traffic_lights(context);
     let builder = tauri::Builder::default();
@@ -470,6 +475,10 @@ pub fn run() {
         .build(context)
         .expect("error while building Preview Pro Max")
         .run(|app, event| {
+            #[cfg(all(dev, target_os = "macos"))]
+            if matches!(event, tauri::RunEvent::Ready) {
+                macos_dev::restore_bundle_icon();
+            }
             if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
                 QUITTING.store(true, Ordering::Relaxed);
                 for window in app.webview_windows().values() {
