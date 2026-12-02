@@ -21,7 +21,7 @@ export function mountDropdown(toggle: HTMLButtonElement, panel: HTMLElement) {
       event.preventDefault(); panel.hidden = false; toggle.setAttribute('aria-expanded', 'true');
       const items = controls();
       (event.key === 'ArrowDown' ? items[0] : items.at(-1))?.focus();
-    } else if (event.key === 'Tab' && !panel.hidden && panel.contains(event.target as Node)) {
+    } else if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey && !panel.hidden && panel.contains(event.target as Node)) {
       const items = controls();
       const current = items.indexOf(event.target as HTMLElement);
       const next = items[current + (event.shiftKey ? -1 : 1)];

@@ -74,14 +74,19 @@ export function mountAnnotations(options: AnnotationOptions) {
   viewer.addEventListener('pointerup', captureSelectedText);
   viewer.addEventListener('keyup', captureSelectedText);
   viewer.addEventListener('pointerdown', () => { selectedText = []; });
-  $('#markup-toggle').addEventListener('pointerdown', captureSelectedText);
-  const markupMenu = mountDropdown($<HTMLButtonElement>('#markup-toggle'), $('#markup-menu'));
+  const markupToggle = $<HTMLButtonElement>('#markup-toggle');
+  markupToggle.addEventListener('pointerdown', captureSelectedText);
+  const markupMenu = mountDropdown(markupToggle, $('#markup-menu'));
   $('#markup-menu').addEventListener('click', event => {
     const button = (event.target as Element).closest<HTMLButtonElement>('[data-markup]');
     if (!button) return;
+    const kind = button.dataset.markup as MarkupKind | 'remove';
+    if (button.classList.contains('markup-choice')) {
+      markupToggle.dataset.highlight = kind;
+      markupToggle.setAttribute('aria-description', button.getAttribute('aria-label')!);
+    }
     captureSelectedText();
     if (!selectedText.length) { toast(ui.selectTextFirst); return; }
-    const kind = button.dataset.markup as MarkupKind | 'remove';
     if (kind === 'remove') annotations = annotations.filter(mark => !selectedText.some(item => overlaps(mark, item)));
     else annotations.push(...selectedText.map(item => ({ ...item, kind })));
     try { localStorage.setItem(annotationKey, JSON.stringify(annotations)); }
@@ -91,6 +96,9 @@ export function mountAnnotations(options: AnnotationOptions) {
     selectedText = [];
     markupMenu.close(true);
   });
+  const drawingToggle = $<HTMLButtonElement>('#drawing-toggle');
+  const defaultDrawingIcon = drawingToggle.querySelector('svg')!;
+  const drawingButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-draw-tool]')];
   function setDrawingTool(tool: DrawingTool) {
     if (activeDrawing) {
       activeDrawing.group.remove();
@@ -98,14 +106,16 @@ export function mountAnnotations(options: AnnotationOptions) {
     }
     activeDrawing = null;
     drawingTool = tool;
-    $('#drawing-toggle').classList.toggle('selected', !!tool);
-    $('#drawing-toggle').setAttribute('aria-label', tool ? format(ui.activeDrawingTool, { tool: ui[tool] }) : ui.drawingTools);
-    document.querySelectorAll<HTMLButtonElement>('[data-draw-tool]').forEach(button => {
+    drawingToggle.classList.toggle('selected', !!tool);
+    drawingToggle.setAttribute('aria-label', tool ? format(ui.activeDrawingTool, { tool: ui[tool] }) : ui.drawingTools);
+    const icon = drawingButtons.find(button => button.dataset.drawTool === tool)?.querySelector('svg');
+    drawingToggle.replaceChildren(icon ? icon.cloneNode(true) : defaultDrawingIcon);
+    drawingButtons.forEach(button => {
       button.setAttribute('aria-pressed', String(button.dataset.drawTool === tool));
     });
     repaintDrawings();
   }
-  const drawingMenu = mountDropdown($<HTMLButtonElement>('#drawing-toggle'), $('#drawing-menu'));
+  const drawingMenu = mountDropdown(drawingToggle, $('#drawing-menu'));
   $('#drawing-menu').addEventListener('click', event => {
     const button = (event.target as Element).closest<HTMLButtonElement>('[data-draw-tool], [data-draw-color], #drawing-done');
     if (!button) return;
@@ -183,10 +193,8 @@ export function mountAnnotations(options: AnnotationOptions) {
   function activate(key: string) {
     selectedText = [];
     setDrawingTool(null);
-    $('#drawing-menu').hidden = true;
-    $('#drawing-toggle').setAttribute('aria-expanded', 'false');
-    $('#markup-menu').hidden = true;
-    $('#markup-toggle').setAttribute('aria-expanded', 'false');
+    drawingMenu.close();
+    markupMenu.close();
     annotationKey = key;
     annotations = readAnnotations(annotationKey);
     drawingKey = annotationKey.replace(/^pdf-markup:/, 'pdf-drawings:');
