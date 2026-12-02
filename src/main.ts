@@ -3,19 +3,21 @@ import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
+import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs' with { type: 'file' };
 import './style.css';
 import { pickDocumentPaths, readDocument, onOpenPath, onMenuAction, newWindow, closeWindow, windowReady, getSessions, saveSession, archiveSession, restoreSessionFrame, type OpenedDocument, type SavedTab, type SavedWindow } from './desktop';
 import { format, plural, ui } from './i18n';
 import { mountApp } from './app-shell';
 import { releaseCanvas, releaseCanvases, renderLinks, renderRaster, renderText, type PdfDestination } from './pdf-rendering';
 import { mountZoom, type ZoomPoint } from './zoom';
-import { mountSidebarTabs, mountThemeSwitch } from './controls';
+import { mountSidebarTabs } from './controls';
 import { mountDocumentTabs } from './document-tabs';
 import { type SearchHit } from './search';
 import { searchPdf } from './pdf-search';
 import { renderOutline } from './outline';
 import { mountAnnotations } from './annotations';
+import { annotationColors } from './annotation-colors';
+import { isEditing, mountShortcuts, shortcutHint, shortcutKeycap } from './shortcuts';
 import type { SidebarTab } from './controls';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -27,7 +29,7 @@ const activePageOffset = 0.32;
 const pagePreloadMargin = 700;
 
 function escapeHtml(text: string) { return text.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!); }
-const { systemTheme, savedInvertImages } = mountApp(document.querySelector<HTMLDivElement>('#app')!);
+const { systemTheme, appearance: initialAppearance } = mountApp(document.querySelector<HTMLDivElement>('#app')!);
 
 const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const viewer = $<HTMLElement>('#viewer');
@@ -59,8 +61,7 @@ let activeSearchQuery = '';
 type SearchState = 'idle' | 'searching' | 'failed';
 let searchState: SearchState = 'idle';
 let selectedHitIndex = -1;
-let darkMode = systemTheme.matches;
-let invertImages = savedInvertImages;
+let appearance = initialAppearance;
 let manualTheme = false;
 let toastTimer: number | undefined;
 let pageObserver: IntersectionObserver | null = null;
@@ -98,6 +99,10 @@ let restoringSession = false;
 let sessionSaveTimer: number | undefined;
 let sessionWrite = Promise.resolve();
 const desktopWindow = isTauri() ? getCurrentWindow() : null;
+
+function shouldDarkenOutsideImages() {
+  return appearance.dark && !appearance.lightPages && !appearance.invertImages;
+}
 
 function renderRecentWindows() {
   const section = $('#recent-windows');
@@ -221,6 +226,7 @@ async function closeDocumentTab(id: string) {
   if (index < 0) return;
   if (documentTabs.length === 1) { await closeWindow(); return; }
   const [closed] = documentTabs.splice(index, 1);
+  if (!documentTabs.some(tab => tab.annotationKey === closed.annotationKey)) annotationTools.forgetHistory(closed.annotationKey);
   if (activeDocumentId === id) activateDocumentTab(documentTabs[Math.min(index, documentTabs.length - 1)].id);
   else tabBar.update(documentTabs, activeDocumentId);
   queueSessionSave(0);
@@ -463,7 +469,7 @@ async function renderPageContent(shell: HTMLElement, signal: AbortSignal) {
       shell.style.height = `${d.height * zoom}px`;
     }
     const viewport = page.getViewport({ scale: zoom, rotation: (page.rotate + rotation) % 360 });
-    const canvas = await renderRaster(page, viewport, Math.min(window.devicePixelRatio || 1, 2), darkMode && !invertImages, signal);
+    const canvas = await renderRaster(page, viewport, Math.min(window.devicePixelRatio || 1, 2), shouldDarkenOutsideImages(), signal);
     if (signal.aborted) { releaseCanvas(canvas); return; }
     const content = document.createElement('div');
     content.className = 'page-content';
@@ -685,7 +691,7 @@ async function renderThumbnail(button: HTMLElement, signal: AbortSignal) {
     const natural = page.getViewport({ scale: 1, rotation: (page.rotate + rotation) % 360 });
     const size = setThumbnailSize(button, { width: natural.width, height: natural.height });
     const viewport = page.getViewport({ scale: size.width / natural.width, rotation: (page.rotate + rotation) % 360 });
-    const canvas = await renderRaster(page, viewport, 1.5, darkMode && !invertImages, signal);
+    const canvas = await renderRaster(page, viewport, 1.5, shouldDarkenOutsideImages(), signal);
     if (signal.aborted || button.dataset.visible !== 'true') {
       releaseCanvas(canvas);
       return;
@@ -850,35 +856,57 @@ $('#zoom-in').addEventListener('click', () => { commitZoomPreview(); setZoom(zoo
 $('#zoom-out').addEventListener('click', () => { commitZoomPreview(); setZoom(zoom - 0.15); });
 $('#fit-width').addEventListener('click', () => { commitZoomPreview(); setZoom(scaleForFit(), true); });
 $('#rotate').addEventListener('click', () => { commitZoomPreview(); rotation = (rotation + 90) % 360; if (fitWidth) zoom = scaleForFit(); rebuildPages(); makeThumbnails(); zoomLabel.textContent = `${Math.round(zoom * 100)}%`; queueSessionSave(); });
-function applyDarkMode(dark: boolean) {
+const darkModeToggle = $<HTMLButtonElement>('#dark-mode-toggle');
+const lightPagesToggle = $<HTMLButtonElement>('#light-pages-toggle');
+const invertImagesToggle = $<HTMLButtonElement>('#invert-images-toggle');
+function applyAppearance({ dark = appearance.dark, lightPages = appearance.lightPages, invertImages = appearance.invertImages }: Partial<typeof appearance>) {
+  if (dark === appearance.dark && lightPages === appearance.lightPages && invertImages === appearance.invertImages) return;
+  const wasDarkeningOutsideImages = shouldDarkenOutsideImages();
   commitZoomPreview();
-  const wasPreservingImages = darkMode && !invertImages;
-  darkMode = dark;
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  if (pdf && (wasPreservingImages || (dark && !invertImages))) { rebuildPages(); makeThumbnails(); }
+  appearance = { dark, lightPages, invertImages };
+  const darkPages = dark && !lightPages;
+  const { dataset } = document.documentElement;
+  dataset.theme = dark ? 'dark' : 'light';
+  dataset.pageTheme = darkPages ? 'dark' : 'light';
+  dataset.invertImages = String(invertImages);
+  darkModeToggle.setAttribute('aria-pressed', String(dark));
+  lightPagesToggle.setAttribute('aria-pressed', String(lightPages));
+  lightPagesToggle.disabled = !dark;
+  invertImagesToggle.setAttribute('aria-pressed', String(invertImages));
+  invertImagesToggle.disabled = !darkPages;
+  if (pdf && wasDarkeningOutsideImages !== shouldDarkenOutsideImages()) { rebuildPages(); makeThumbnails(); }
 }
-function applyInvertImages(invert: boolean) {
-  commitZoomPreview();
-  if (invert === invertImages) return;
-  invertImages = invert;
-  document.documentElement.dataset.invertImages = String(invert);
-  if (pdf && darkMode) { rebuildPages(); makeThumbnails(); }
-}
-const themeControls = mountThemeSwitch($('#theme-control'), { dark: darkMode, invertImages }, dark => {
+darkModeToggle.addEventListener('click', () => {
   manualTheme = true;
-  applyDarkMode(dark);
-}, invert => {
-  localStorage.setItem('invert-images', String(invert));
-  applyInvertImages(invert);
+  applyAppearance({ dark: !appearance.dark });
 });
-systemTheme.addEventListener('change', event => {
-  if (!manualTheme) { applyDarkMode(event.matches); themeControls.setDark(event.matches); }
+lightPagesToggle.addEventListener('click', () => {
+  const lightPages = !appearance.lightPages;
+  localStorage.setItem('light-pages', String(lightPages));
+  applyAppearance({ lightPages });
 });
+invertImagesToggle.addEventListener('click', () => {
+  const invertImages = !appearance.invertImages;
+  localStorage.setItem('invert-images', String(invertImages));
+  applyAppearance({ invertImages });
+});
+let systemThemeChanged = false;
+function followSystemTheme(dark: boolean) {
+  systemThemeChanged = true;
+  if (!manualTheme) applyAppearance({ dark });
+}
+systemTheme.addEventListener('change', event => followSystemTheme(event.matches));
+async function initializeSystemTheme() {
+  if (!desktopWindow) return;
+  await desktopWindow.onThemeChanged(({ payload }) => followSystemTheme(payload === 'dark'))
+    .catch(error => console.error('Unable to listen for native theme changes:', error));
+  const theme = await desktopWindow.theme();
+  // GTK's webview can detect a dark GTK theme when the desktop portal has no preference.
+  if (!systemThemeChanged && !manualTheme) applyAppearance({ dark: theme === 'dark' || systemTheme.matches });
+}
 window.addEventListener('storage', event => {
-  if (event.key === 'invert-images') {
-    const invert = event.newValue !== 'false';
-    applyInvertImages(invert); themeControls.setInvert(invert);
-  }
+  if (event.key === 'light-pages') applyAppearance({ lightPages: event.newValue === 'true' });
+  if (event.key === 'invert-images') applyAppearance({ invertImages: event.newValue !== 'false' });
 });
 tabBar = mountDocumentTabs($('#document-tabs-root'), activateDocumentTab, id => { void closeDocumentTab(id); }, newDocumentTab);
 tabBar.update(documentTabs, activeDocumentId);
@@ -947,27 +975,106 @@ if (desktopWindow) {
   void Promise.all([desktopWindow.onMoved(saveFrame), desktopWindow.onResized(saveFrame)])
     .catch(error => console.error('Unable to listen for window geometry changes:', error));
 }
-window.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && annotationTools.dismissDrawing()) return;
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'n') { event.preventDefault(); openNewWindow(); return; }
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 't') { event.preventDefault(); newDocumentTab(); return; }
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'w') { event.preventDefault(); void closeDocumentTab(activeDocumentId); return; }
-  if (event.ctrlKey && event.key === 'Tab') {
-    event.preventDefault();
-    const index = documentTabs.findIndex(tab => tab.id === activeDocumentId);
-    activateDocumentTab(documentTabs[(index + (event.shiftKey ? -1 : 1) + documentTabs.length) % documentTabs.length].id);
-    return;
-  }
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'o') { event.preventDefault(); pickDocument(); }
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') { event.preventDefault(); if (pdf) { setSidebar(true); showTab('search'); } }
-  if ((event.metaKey || event.ctrlKey) && (event.key === '+' || event.key === '=')) { event.preventDefault(); commitZoomPreview(); setZoom(zoom + 0.15); }
-  if ((event.metaKey || event.ctrlKey) && event.key === '-') { event.preventDefault(); commitZoomPreview(); setZoom(zoom - 0.15); }
-  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-    (event.target instanceof Element && event.target.closest('input, textarea, button, [role=tab], [contenteditable=true]'))) return;
-  if (event.key === 'ArrowRight' || event.key === 'PageDown') { event.preventDefault(); goToPage(currentPage + 1); }
-  if (event.key === 'ArrowLeft' || event.key === 'PageUp') { event.preventDefault(); goToPage(currentPage - 1); }
+const shortcuts = mountShortcuts();
+shortcuts.button('#annotation-undo', ['Mod+Z'], () => !!pdf);
+const redoKeys = navigator.platform.startsWith('Mac') ? ['Mod+Shift+Z'] : ['Mod+Shift+Z', 'Mod+Y'];
+shortcuts.button('#annotation-redo', redoKeys, () => !!pdf);
+for (const [selector, keys] of Object.entries({
+  '#open-button, #welcome-open': ['Mod+O'],
+  '#new-tab': ['Mod+T'],
+  '#new-window': ['Mod+N'],
+  '#sidebar-toggle': ['B'],
+  '#search-toggle, #sidebar-search': ['Mod+F'],
+  '#previous-page': ['PageUp', 'ArrowLeft'],
+  '#next-page': ['PageDown', 'ArrowRight'],
+  '#zoom-out': ['Mod+Minus'],
+  '#zoom-in': ['Mod+Plus', 'Mod+Equals'],
+  '#fit-width': ['V'],
+  '#rotate': ['Shift+R'],
+  '#dark-mode-toggle': ['D'],
+  '#light-pages-toggle': ['L'],
+  '#invert-images-toggle': ['I'],
+  '#drawing-toggle': ['A'],
+})) shortcuts.button(selector, keys);
+
+for (const [selector, key] of Object.entries({
+  '[data-draw-tool="pencil"]': 'P',
+  '[data-draw-tool="rectangle"]': 'R',
+  '[data-draw-tool="circle"]': 'C',
+  '[data-draw-tool="eraser"]': 'E',
+  '#markup-toggle': 'M',
+  '[data-markup="underline"]': 'U',
+  '[data-markup="strike"]': 'S',
+  '[data-markup="remove"]': 'Shift+Backspace',
+})) shortcuts.button(selector, [key], () => !!pdf);
+
+const drawingOptionsAvailable = () => !!pdf &&
+  ((!$('#drawing-options').hidden && $('#drawing-toggle').getAttribute('aria-expanded') === 'true') || $('#drawing-toggle').classList.contains('selected'));
+shortcuts.button('#drawing-done', ['X'], drawingOptionsAvailable);
+for (const [index, color] of annotationColors.entries()) {
+  const button = $<HTMLButtonElement>(`[data-draw-color="${color.hex}"]`);
+  const key = String(index + 1);
+  const highlightKey = 'highlightKey' in color ? color.highlightKey : undefined;
+  shortcutHint(button, highlightKey ? [key, highlightKey] : [key]);
+  shortcuts.add([key], () => {
+    if ($('#drawing-menu').hidden && !drawingOptionsAvailable()) return false;
+    button.click();
+  });
+  if (highlightKey) shortcuts.add([highlightKey], () => {
+    if (!pdf) return false;
+    annotationTools.highlight(button);
+  });
+}
+const drawingWidth = $<HTMLSelectElement>('#drawing-width');
+const drawingWidthKeys = ['8', '9', '0'];
+const widthKeycaps = $('#drawing-width-keys');
+shortcutHint(drawingWidth, drawingWidthKeys);
+Array.from(drawingWidth.options).forEach((option, index) => {
+  const key = drawingWidthKeys[index];
+  const cap = shortcutKeycap(key);
+  cap.title = option.textContent;
+  widthKeycaps.append(cap);
+  shortcuts.add([key], () => {
+    if (!drawingOptionsAvailable()) return false;
+    drawingWidth.value = option.value;
+    drawingWidth.dispatchEvent(new Event('change'));
+  });
 });
+
+for (const [tab, key] of [['pages', 'T'], ['contents', 'O']] as const) {
+  shortcutHint($(`#sidebar-${tab}`), [key]);
+  shortcuts.add([key], () => {
+    if (!pdf) return false;
+    setSidebar(true);
+    showTab(tab);
+  });
+}
+shortcutHint(pageNumber, ['G']);
+shortcuts.add(['G'], () => {
+  if (!pdf) return false;
+  pageNumber.focus();
+  pageNumber.select();
+});
+shortcutHint($('#previous-match'), ['Shift+Enter', 'Shift+F3']);
+shortcutHint($('#next-match'), ['Enter', 'F3']);
+shortcuts.add(['Shift+F3'], () => moveSearchHit(-1));
+shortcuts.add(['F3'], () => moveSearchHit(1));
+shortcutHint($('#password-cancel'), ['Escape']);
+shortcutHint($('#password-dialog [value="open"]'), ['Enter']);
+shortcuts.add(['Escape'], annotationTools.dismissDrawing);
+shortcuts.add(['Mod+W'], () => { void closeDocumentTab(activeDocumentId); });
+shortcuts.add(['Mod+Shift+W'], () => { void closeWindow().catch(console.error); });
+for (const [key, direction] of [['Ctrl+Tab', 1], ['Ctrl+Shift+Tab', -1]] as const) {
+  shortcuts.add([key], () => {
+    const index = documentTabs.findIndex(tab => tab.id === activeDocumentId);
+    activateDocumentTab(documentTabs[(index + direction + documentTabs.length) % documentTabs.length].id);
+  });
+}
 void onMenuAction(action => {
+  if (action === 'undo' || action === 'redo') {
+    if (isEditing(document.activeElement)) document.execCommand(action);
+    else if (!document.querySelector('dialog[open]')) annotationTools.stepHistory(action);
+  }
   if (action === 'new-tab') newDocumentTab();
   if (action === 'close-tab') void closeDocumentTab(activeDocumentId);
   if (action === 'open') void pickDocument();
@@ -998,8 +1105,8 @@ const dropListenerReady = getCurrentWebview().onDragDropEvent(event => {
 // Reserve the first turn in this window's open queue before native events arrive.
 // Show the themed window before restoring PDFs, which may prompt for a password.
 void queueOpen(async () => {
-  await dropListenerReady;
-  await windowReady(darkMode).catch(console.error);
+  await Promise.all([dropListenerReady, initializeSystemTheme().catch(error => console.error('Unable to read the native theme:', error))]);
+  await windowReady(appearance.dark).catch(console.error);
   const info = await getSessions();
   recentWindows = info.recent;
   renderRecentWindows();

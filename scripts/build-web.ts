@@ -1,0 +1,13 @@
+import { rm } from 'node:fs/promises';
+
+await rm('dist', { recursive: true, force: true });
+
+const { outputs } = await Bun.build({
+  entrypoints: ['index.html'],
+  outdir: 'dist',
+  target: 'browser',
+  splitting: true,
+  minify: true,
+});
+
+console.log(`Built ${outputs.length} web assets in dist`);

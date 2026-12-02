@@ -62,8 +62,14 @@ pub fn build(
     app: &tauri::AppHandle,
     language: &str,
 ) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem as Native, Submenu, WINDOW_SUBMENU_ID};
+    use tauri::menu::{
+        AboutMetadata, Menu, MenuItem, PredefinedMenuItem as Native, Submenu, WINDOW_SUBMENU_ID,
+    };
     let labels = labels(language)?;
+    let about = AboutMetadata {
+        icon: Some(tauri::include_image!("icons/128x128.png")),
+        ..Default::default()
+    };
     Menu::with_items(
         app,
         &[
@@ -72,7 +78,7 @@ pub fn build(
                 "Preview Pro Max",
                 true,
                 &[
-                    &Native::about(app, Some(&labels.about), None)?,
+                    &Native::about(app, Some(&labels.about), Some(about))?,
                     &Native::separator(app)?,
                     &Native::services(app, Some(&labels.services))?,
                     &Native::separator(app)?,
@@ -118,8 +124,8 @@ pub fn build(
                 &labels.edit,
                 true,
                 &[
-                    &Native::undo(app, Some(&labels.undo))?,
-                    &Native::redo(app, Some(&labels.redo))?,
+                    &MenuItem::with_id(app, "undo", &labels.undo, true, Some("CmdOrCtrl+Z"))?,
+                    &MenuItem::with_id(app, "redo", &labels.redo, true, Some("CmdOrCtrl+Shift+Z"))?,
                     &Native::separator(app)?,
                     &Native::cut(app, Some(&labels.cut))?,
                     &Native::copy(app, Some(&labels.copy))?,

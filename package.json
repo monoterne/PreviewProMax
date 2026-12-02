@@ -6,8 +6,8 @@
   "scripts": {
     "icons": "bun scripts/generate-icons.ts",
     "icons:mac": "bun scripts/compile-icon.ts",
-    "dev:web": "vite --host 127.0.0.1",
-    "build:web": "bunx --bun --no-install vite build",
+    "dev:web": "bun scripts/dev-web.ts",
+    "build:web": "bun scripts/build-web.ts",
     "dev": "tauri dev",
     "build": "tauri build",
     "dist:linux": "tauri build --bundles deb,rpm",
@@ -26,7 +26,10 @@
   "devDependencies": {
     "@playwright/test": "^1.65.1",
     "@tauri-apps/cli": "^2.12.6",
-    "typescript": "^7.0.2",
-    "vite": "^8.4.0"
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  },
+  "patchedDependencies": {
+    "pdfjs-dist@6.5.438": "patches/pdfjs-dist@6.5.438.patch"
   }
 }

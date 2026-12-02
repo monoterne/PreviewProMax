@@ -115,6 +115,8 @@ jobs:
           ditto -x -k "$zip" "$unpacked"
           app="$unpacked/Preview Pro Max.app"
           test -x "$app/Contents/MacOS/preview-pro-max"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")" = 11.0
+          test "$(xcrun vtool -show-build "$app/Contents/MacOS/preview-pro-max" | awk '$1 == "minos" {print $2}')" = 11.0
           test -s "$app/Contents/Resources/icon.icns"
           if [[ "${{ matrix.target }}" == mac-adaptive ]]; then
             test -s "$app/Contents/Resources/Assets.car"

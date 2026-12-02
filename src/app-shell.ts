@@ -1,13 +1,18 @@
 import { isTauri } from '@tauri-apps/api/core';
+import { annotationColors } from './annotation-colors';
 import { language, ui } from './i18n';
-import { mountDropdown } from './dropdown';
 
 const paths: Record<string, string> = {
-  settings: '<path d="M4 7h10m4 0h2M4 17h2m4 0h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
+  moon: '<path d="M20.5 14.4A9 9 0 0 1 9.6 3.5a9 9 0 1 0 10.9 10.9Z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
+  invert: '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16Z" fill="currentColor" stroke="none"/>',
   pencil: '<path d="m15 4 5 5M4 20l5-1L20 8a2 2 0 0 0-5-5L4 14v6Z"/>',
   rectangle: '<rect x="4" y="5" width="16" height="14" rx="2"/>',
   circle: '<circle cx="12" cy="12" r="8"/>',
+  noColor: '<path d="M2 22 22 2"/>',
   eraser: '<path d="m7 21-4.3-4.3a2.4 2.4 0 0 1 0-3.4L13.3 2.7a2.4 2.4 0 0 1 3.4 0l4.6 4.6a2.4 2.4 0 0 1 0 3.4L11 21H7ZM6.5 9.5l8 8M11 21h10"/>',
+  undo: '<path d="m9 14-5-5 5-5M4 9h11a5 5 0 0 1 0 10h-2"/>',
+  redo: '<path d="m15 4 5 5-5 5m5-5H9a5 5 0 0 0 0 10h2"/>',
   highlight: '<path d="m9 11 7-7 5 5-7 7M9 11l5 5-3 3-5-5 3-3ZM3 21h8M6 14l-3 6 6-3"/>',
   file: '<path d="M7 2.75h6l4.25 4.25V20a1.25 1.25 0 0 1-1.25 1.25H7A1.25 1.25 0 0 1 5.75 20V4A1.25 1.25 0 0 1 7 2.75Z"/><path d="M13 3v4.5h4.25M8.5 12h6M8.5 15.5h6"/>',
   window: '<rect x="7" y="7" width="14" height="14" rx="2"/><path d="M16 7V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h3"/>',
@@ -24,11 +29,17 @@ const paths: Record<string, string> = {
 function icon(name: string, size = 18) { return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]}</svg>`; }
 export function mountApp(app: HTMLDivElement) {
   const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
-  const savedInvertImages = localStorage.getItem('invert-images') !== 'false';
+  const appearance = {
+    dark: systemTheme.matches,
+    lightPages: localStorage.getItem('light-pages') === 'true',
+    invertImages: localStorage.getItem('invert-images') !== 'false',
+  };
+  const darkPages = appearance.dark && !appearance.lightPages;
   const macHeader = isTauri() && navigator.platform.startsWith('Mac');
   document.documentElement.lang = language;
-  document.documentElement.dataset.theme = systemTheme.matches ? 'dark' : 'light';
-  document.documentElement.dataset.invertImages = String(savedInvertImages);
+  document.documentElement.dataset.theme = appearance.dark ? 'dark' : 'light';
+  document.documentElement.dataset.pageTheme = darkPages ? 'dark' : 'light';
+  document.documentElement.dataset.invertImages = String(appearance.invertImages);
   app.innerHTML = `
   <header class="toolbar"${macHeader ? ' data-window-controls="macos" data-tauri-drag-region="deep"' : ''}>
     <div class="toolbar-left">
@@ -47,57 +58,53 @@ export function mountApp(app: HTMLDivElement) {
     </div>
     <div class="toolbar-right">
       <div class="drawing-control document-tool" id="drawing-control" hidden>
+        <span id="drawing-color-preview" role="img" aria-label="${ui.toolColor}" data-tauri-drag-region="false">${icon('noColor', 24)}</span>
         <button class="icon-button" id="drawing-toggle" aria-label="${ui.drawingTools}" aria-expanded="false" aria-controls="drawing-menu" title="${ui.drawingTools}">${icon('pencil')}</button>
         <div class="drawing-menu" id="drawing-menu" data-tauri-drag-region="false" hidden>
           <div class="drawing-tools" role="group" aria-label="${ui.drawingTool}">
             <button type="button" data-draw-tool="pencil" aria-label="${ui.pencil}" title="${ui.pencil}">${icon('pencil')}</button>
             <button type="button" data-draw-tool="rectangle" aria-label="${ui.rectangle}" title="${ui.rectangle}">${icon('rectangle')}</button>
             <button type="button" data-draw-tool="circle" aria-label="${ui.circle}" title="${ui.circle}">${icon('circle')}</button>
+            <button type="button" id="markup-toggle" aria-label="${ui.highlighter}" aria-expanded="false" aria-controls="markup-menu" title="${ui.highlighter}">${icon('highlight')}</button>
             <button type="button" data-draw-tool="eraser" aria-label="${ui.eraser}" title="${ui.eraser}">${icon('eraser')}</button>
           </div>
           <div class="drawing-options">
-            <span>${ui.color}</span>
-            <div class="drawing-colors" aria-label="${ui.drawingColor}">
-              <button type="button" data-draw-color="#e24b46" aria-label="${ui.red}" title="${ui.red}"></button>
-              <button type="button" data-draw-color="#2672d9" aria-label="${ui.blue}" title="${ui.blue}"></button>
-              <button type="button" data-draw-color="#23834b" aria-label="${ui.green}" title="${ui.green}"></button>
-              <button type="button" data-draw-color="#252525" aria-label="${ui.black}" title="${ui.black}"></button>
-              <button type="button" data-draw-color="#ffffff" aria-label="${ui.white}" title="${ui.white}"></button>
+            <div class="drawing-options-heading">
+              <span id="drawing-color-label">${ui.color}</span>
+              <div class="drawing-history">
+                <button type="button" class="icon-button" id="annotation-undo" aria-label="${ui.menu.undo}" title="${ui.menu.undo}" disabled>${icon('undo', 16)}</button>
+                <button type="button" class="icon-button" id="annotation-redo" aria-label="${ui.menu.redo}" title="${ui.menu.redo}" disabled>${icon('redo', 16)}</button>
+              </div>
             </div>
-            <label for="drawing-width">${ui.lineWidth}</label>
-            <select id="drawing-width" aria-label="${ui.drawingLineWidth}"><option value="2">${ui.thin}</option><option value="4" selected>${ui.medium}</option><option value="8">${ui.thick}</option></select>
+            <div class="drawing-colors" role="group" aria-labelledby="drawing-color-label">
+              ${annotationColors.map(({ name, hex }) =>
+                `<button type="button" data-draw-color="${hex}" aria-label="${ui[name]}" title="${ui[name]}"></button>`).join('')}
+              <button type="button" id="reset-annotation-color" aria-label="${ui.resetColor}" title="${ui.resetColor}">${icon('noColor', 18)}</button>
+            </div>
           </div>
-          <button type="button" id="drawing-done" class="drawing-done">${ui.doneDrawing}</button>
-        </div>
-      </div>
-      <div class="markup-control document-tool" id="markup-control" hidden>
-        <button class="icon-button" id="markup-toggle" aria-label="${ui.markupSelectedText}" aria-expanded="false" aria-controls="markup-menu" title="${ui.markupSelectedText}">${icon('highlight')}</button>
-        <div class="markup-menu" id="markup-menu" data-tauri-drag-region="false" hidden>
-          <span class="markup-heading">${ui.selectedText}</span>
-          <div class="markup-colors" aria-label="${ui.highlightColor}">
-            <button type="button" class="markup-choice markup-yellow" data-markup="yellow" aria-label="${ui.highlightYellow}" title="${ui.highlightYellow}"></button>
-            <button type="button" class="markup-choice markup-green" data-markup="green" aria-label="${ui.highlightGreen}" title="${ui.highlightGreen}"></button>
-            <button type="button" class="markup-choice markup-blue" data-markup="blue" aria-label="${ui.highlightBlue}" title="${ui.highlightBlue}"></button>
-            <button type="button" class="markup-choice markup-pink" data-markup="pink" aria-label="${ui.highlightPink}" title="${ui.highlightPink}"></button>
+          <div id="drawing-options">
+            <div class="drawing-options drawing-width-options">
+              <div class="drawing-options-heading"><label for="drawing-width">${ui.lineWidth}</label><span id="drawing-width-keys"></span></div>
+              <select id="drawing-width" aria-label="${ui.drawingLineWidth}"><option value="2">${ui.thin}</option><option value="4" selected>${ui.medium}</option><option value="8">${ui.thick}</option></select>
+            </div>
+            <button type="button" id="drawing-done" class="drawing-done">${ui.doneDrawing}</button>
           </div>
-          <button type="button" class="markup-menu-item" data-markup="underline">${ui.underline}</button>
-          <button type="button" class="markup-menu-item" data-markup="strike">${ui.strikethrough}</button>
-          <button type="button" class="markup-menu-item" data-markup="remove">${ui.removeMarkup}</button>
+          <div id="markup-menu" hidden>
+            <button type="button" class="markup-menu-item" data-markup="underline">${ui.underline}</button>
+            <button type="button" class="markup-menu-item" data-markup="strike">${ui.strikethrough}</button>
+            <button type="button" class="markup-menu-item" data-markup="remove">${ui.removeMarkup}</button>
+          </div>
         </div>
       </div>
       <button class="icon-button document-tool" id="search-toggle" aria-label="${ui.findInDocument}" title="${ui.findInDocument}" hidden>${icon('search')}</button>
-      <div class="view-control">
-        <button class="icon-button" id="view-toggle" aria-label="${ui.viewOptions}" aria-expanded="false" aria-controls="view-menu" title="${ui.viewOptions}">${icon('settings')}</button>
-        <div class="view-menu" id="view-menu" role="group" aria-label="${ui.viewOptions}" data-tauri-drag-region="false" hidden>
-          <button class="menu-item document-tool" id="rotate" aria-label="${ui.rotatePages}" hidden>${icon('rotate', 16)}<span>${ui.rotateClockwise}</span></button>
-          <div class="menu-heading">${ui.appearance}</div>
-          <div id="theme-control"></div>
-        </div>
-      </div>
+      <button class="icon-button document-tool" id="rotate" aria-label="${ui.rotatePages}" title="${ui.rotateClockwise}" hidden>${icon('rotate')}</button>
+      <button class="icon-button" id="dark-mode-toggle" aria-label="${ui.darkMode}" aria-pressed="${appearance.dark}" title="${ui.darkMode}">${icon('moon')}</button>
+      <button class="icon-button" id="light-pages-toggle" aria-label="${ui.lightPages}" aria-pressed="${appearance.lightPages}" title="${ui.lightPages}"${appearance.dark ? '' : ' disabled'}>${icon('sun')}</button>
+      <button class="icon-button" id="invert-images-toggle" aria-label="${ui.invertImages}" aria-pressed="${appearance.invertImages}" title="${ui.invertImages}"${darkPages ? '' : ' disabled'}>${icon('invert')}</button>
       <button id="open-button" class="open-button" aria-label="${ui.openPdf}">${icon('folder', 16)}<span>${ui.open}</span></button>
     </div>
   </header>
-  <div class="document-bar"><div id="document-tabs-root"></div><button id="new-window" class="icon-button" aria-label="${ui.newWindow}" title="${ui.newWindow} (⌘/Ctrl+N)">${icon('window')}</button></div>
+  <div class="document-bar"><div id="document-tabs-root"></div><button id="new-window" class="icon-button" aria-label="${ui.newWindow}">${icon('window')}</button></div>
   <div class="workspace">
     <aside class="sidebar" id="sidebar" aria-label="${ui.documentNavigation}" hidden><div id="sidebar-tabs-root"></div></aside>
     <main id="viewer" class="viewer" role="tabpanel">
@@ -130,7 +137,5 @@ export function mountApp(app: HTMLDivElement) {
   <div id="toast" class="toast" role="status" hidden></div>
   `;
 
-  const view = mountDropdown(app.querySelector<HTMLButtonElement>('#view-toggle')!, app.querySelector<HTMLElement>('#view-menu')!);
-  app.querySelector('#rotate')!.addEventListener('click', () => view.close(true));
-  return { systemTheme, savedInvertImages };
+  return { systemTheme, appearance };
 }

@@ -1,14 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { fixture } from '../fixtures/pdf';
 
-
-async function useViewOption(page: Page, selector: string) {
-  const panel = page.locator('#view-menu');
-  if (!await panel.isVisible()) await page.getByRole('button', { name: 'View options', exact: true }).click();
-  await page.locator(selector).click();
-  if (await panel.isVisible()) await page.locator('#view-toggle').click();
-}
-
 async function screenshotColors(page: Page, screenshot: Buffer) {
   return page.evaluate(async encoded => {
     const image = new Image();
@@ -41,10 +33,17 @@ test.beforeEach(async ({ page }) => {
     (RegExp as any).escape = undefined;
     delete (ReadableStream.prototype as any)[Symbol.asyncIterator];
     (Math as any).sumPrecise = undefined;
+    (Promise as any).withResolvers = undefined;
     const NativeWorker = window.Worker;
     window.Worker = class extends NativeWorker {
       constructor(url: string | URL, options?: WorkerOptions) {
-        const source = `Math.sumPrecise = undefined; Map.prototype.getOrInsertComputed = undefined; await import(${JSON.stringify(new URL(String(url), location.href).href)});`;
+        const source = `
+          Math.sumPrecise = undefined;
+          Map.prototype.getOrInsertComputed = undefined;
+          Promise.withResolvers = undefined;
+          ArrayBuffer.prototype.transferToFixedLength = undefined;
+          await import(${JSON.stringify(new URL(String(url), location.href).href)});
+        `;
         const blobUrl = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
         super(blobUrl, options);
         // The module URL is retained until the first PDF.js message confirms loading.
@@ -70,6 +69,8 @@ test.beforeEach(async ({ page }) => {
         },
         invoke: async (command: string, args?: any) => {
           if (command === 'plugin:event|listen') { listeners.set(args.event, args.handler); return args.handler; }
+          if (command === 'plugin:window|theme') return localStorage.getItem('__nativeTheme');
+          if (command === 'window_ready') { (window as any).__readyDark = args.dark; return null; }
           if (command === 'take_pending_document') {
             if (consumed || localStorage.getItem('__skipPending')) return pendingPaths.shift() ?? null;
             consumed = true;
@@ -504,7 +505,7 @@ for (const { width, height, macHeader } of [
     });
     await page.emulateMedia({ colorScheme: 'light' });
     await page.setViewportSize({ width, height });
-    const name = 'Research notes with a very long document title and appendix.pdf';
+    const name = 'Research notes with a very long document title, appendix, and supporting figures and tables.pdf';
     await page.evaluate(path => {
       localStorage.setItem('__skipPending', 'true');
       localStorage.setItem('__testSessions', JSON.stringify({ restore: {
@@ -520,7 +521,7 @@ for (const { width, height, macHeader } of [
     if (macHeader) await expect(page.locator('.toolbar')).toHaveAttribute('data-tauri-drag-region', 'deep');
     await page.getByRole('tab', { name, exact: true }).focus();
     for (const theme of ['light', 'dark']) {
-      if (theme === 'dark') await useViewOption(page, '#dark-mode-switch');
+      if (theme === 'dark') await page.locator('#dark-mode-toggle').click();
       const geometry = await page.evaluate(() => {
         const header = document.querySelector('.toolbar')!.getBoundingClientRect();
         const tabs = document.querySelector('.document-bar')!.getBoundingClientRect();
@@ -539,7 +540,8 @@ for (const { width, height, macHeader } of [
         const titleOverflows = title.scrollWidth > title.clientWidth;
         const navFits = nav.top >= Math.max(left.bottom, right.bottom) ||
           (left.right <= nav.left && nav.right <= right.left);
-        return { buttons, headerBottom: header.bottom, tabsTop: tabs.top, navBottom: nav.bottom, navFits, sidesFit: left.right <= right.left, titleFits, titleOverflows };
+        const titleCenter = titleBounds.top + titleBounds.height / 2 - header.top;
+        return { buttons, headerBottom: header.bottom, tabsTop: tabs.top, navBottom: nav.bottom, navFits, sidesFit: left.right <= right.left, titleFits, titleOverflows, titleCenter };
       });
       for (const control of geometry.buttons) {
         expect(control.left, control.name!).toBeGreaterThanOrEqual(macHeader && control.name === 'Toggle sidebar' ? 92 : 0);
@@ -551,6 +553,7 @@ for (const { width, height, macHeader } of [
       expect(geometry.sidesFit).toBe(true);
       expect(geometry.titleFits).toBe(true);
       expect(geometry.titleOverflows).toBe(true);
+      if (macHeader) expect(geometry.titleCenter).toBeCloseTo(24, 1);
       await page.screenshot({ path: `test-results/compact-${frame}-${width}-${theme}.png` });
     }
     await page.getByRole('button', { name: 'Next page', exact: true }).click();
@@ -558,23 +561,40 @@ for (const { width, height, macHeader } of [
   });
 }
 
-test('view options support keyboard dismissal and keep navigation clear', async ({ page }) => {
-  const toggle = page.getByRole('button', { name: 'View options', exact: true });
-  await toggle.focus();
-  await toggle.press('ArrowDown');
-  await expect(page.locator('#rotate')).toBeFocused();
-  await page.locator('#rotate').press('Escape');
-  await expect(page.locator('#view-menu')).toBeHidden();
-  await expect(toggle).toBeFocused();
-  await toggle.press('Enter');
-  await page.locator('#rotate').press('Tab');
-  await expect(page.locator('#dark-mode-switch')).toBeFocused();
-  await page.locator('#dark-mode-switch').press('Tab');
-  await expect(page.locator('#view-menu')).toBeHidden();
+test('appearance buttons support direct keyboard toggles and keep navigation clear', async ({ page, browserName }) => {
+  const dark = page.getByRole('button', { name: 'Dark mode', exact: true });
+  const lightPages = page.getByRole('button', { name: 'Light PDF pages', exact: true });
+  const invert = page.getByRole('button', { name: 'Invert images', exact: true });
+  const tabKey = browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
+  await expect(dark).toHaveAttribute('aria-pressed', 'false');
+  await expect(lightPages).toBeDisabled();
+  await expect(invert).toBeVisible();
+  await expect(invert).toBeDisabled();
+  await dark.hover();
+  const shortcutTooltip = page.locator('#shortcut-tooltip');
+  await expect(shortcutTooltip).toBeVisible();
+  await expect(shortcutTooltip).toContainText('Dark mode');
+  await expect(shortcutTooltip.locator('kbd')).toHaveText('D');
+  await expect(dark).not.toHaveAttribute('title');
+  await dark.press('Escape');
+  await expect(shortcutTooltip).toBeHidden();
+  await dark.press(tabKey);
   await expect(page.locator('#open-button')).toBeFocused();
-  await toggle.click();
+  await dark.press('Enter');
+  await expect(dark).toHaveAttribute('aria-pressed', 'true');
+  await dark.press(tabKey);
+  await expect(lightPages).toBeFocused();
+  await lightPages.press('Space');
+  await expect(lightPages).toHaveAttribute('aria-pressed', 'true');
+  await expect(invert).toBeDisabled();
+  await lightPages.press('Space');
+  await lightPages.press(tabKey);
+  await expect(invert).toBeFocused();
+  await invert.press('Space');
+  await expect(invert).toHaveAttribute('aria-pressed', 'false');
+  await invert.press(tabKey);
+  await expect(page.locator('#open-button')).toBeFocused();
   await page.getByRole('button', { name: 'Drawing tools', exact: true }).click();
-  await expect(page.locator('#view-menu')).toBeHidden();
   await expect(page.locator('#drawing-menu')).toBeVisible();
   await page.getByRole('button', { name: 'Pencil', exact: true }).press('Escape');
   await expect(page.locator('#drawing-menu')).toBeHidden();
@@ -598,7 +618,7 @@ test('open tabs are saved and listed on an empty tab', async ({ page }) => {
   await expect(page.locator('#recent-windows')).toBeVisible();
   await expect(page.locator('.recent-window')).toContainText('find-fixture.pdf');
   await page.screenshot({ path: 'test-results/recent-light.png' });
-  await useViewOption(page, '#dark-mode-switch');
+  await page.locator('#dark-mode-toggle').click();
   await page.screenshot({ path: 'test-results/recent-dark.png' });
 });
 
@@ -628,6 +648,9 @@ test('restores every tab and its active page from a saved window', async ({ page
 });
 
 test('find lists all matches and highlights the actual PDF glyphs at the correct scale', async ({ page }) => {
+  // The shared setup disables newer APIs in the window and PDF worker.
+  await expect.poll(() => page.evaluate(() =>
+    Array.from(document.fonts).some(font => font.family.startsWith('g_') && font.status === 'loaded'))).toBe(true);
   await page.locator('#search-toggle').click();
   await page.locator('#search-input').fill('target');
   await expect(page.locator('.search-result')).toHaveCount(72);
@@ -643,7 +666,7 @@ test('find lists all matches and highlights the actual PDF glyphs at the correct
   await page.locator('#search-input').press('Enter');
   await expect(page.locator('.search-result.active')).toHaveAttribute('data-index', '62');
   await page.screenshot({ path: 'test-results/find-light.png' });
-  await useViewOption(page, '#dark-mode-switch');
+  await page.locator('#dark-mode-toggle').click();
   await page.screenshot({ path: 'test-results/find-dark.png' });
 });
 
@@ -652,9 +675,7 @@ test('a phrase across PDF lines uses the same occurrence in the list and on the 
   await page.locator('#search-input').fill('split target');
   await expect(page.locator('.search-result')).toHaveCount(24);
   await page.locator('.search-result').first().click();
-  const marks = page.locator('.page-shell[data-page="1"] .search-match.selected');
-  await expect(marks).toHaveCount(2);
-  await expect(marks).toHaveText(['split', 'target']);
+  await expect(page.locator('.page-shell[data-page="1"] .search-match.selected')).toHaveText(['split', 'target']);
 });
 
 test('tabs restore page and find state while releasing inactive page canvases', async ({ page }) => {
@@ -683,21 +704,73 @@ test('tabs restore page and find state while releasing inactive page canvases', 
 });
 
 test('system theme is the default and image inversion survives a new launch', async ({ page }) => {
+  const dark = page.locator('#dark-mode-toggle');
+  const invert = page.locator('#invert-images-toggle');
   await page.emulateMedia({ colorScheme: 'dark' });
-  await expect(page.locator('#dark-mode-switch')).toHaveAttribute('data-state', 'checked');
-  await useViewOption(page, '#invert-images-switch');
+  await expect(dark).toHaveAttribute('aria-pressed', 'true');
+  await invert.click();
   await expect(page.locator('html')).toHaveAttribute('data-invert-images', 'false');
   await page.reload();
-  await expect(page.locator('#dark-mode-switch')).toHaveAttribute('data-state', 'checked');
-  await expect(page.locator('#invert-images-switch')).toHaveAttribute('data-state', 'unchecked');
+  await expect(dark).toHaveAttribute('aria-pressed', 'true');
+  await expect(invert).toHaveAttribute('aria-pressed', 'false');
   await page.emulateMedia({ colorScheme: 'light' });
-  await expect(page.locator('#dark-mode-switch')).toHaveAttribute('data-state', 'unchecked');
-  await expect(page.locator('#invert-images-switch')).toHaveCount(0);
+  await expect(dark).toHaveAttribute('aria-pressed', 'false');
+  await expect(invert).toBeDisabled();
+});
+
+test('native theme is applied before the window is shown and follows native changes', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.addInitScript(() => Object.assign(window, { isTauri: true }));
+  await page.evaluate(() => localStorage.setItem('__nativeTheme', 'dark'));
+  await page.reload();
+  const dark = page.locator('#dark-mode-toggle');
+  const html = page.locator('html');
+  await expect.poll(() => page.evaluate(() => (window as any).__readyDark)).toBe(true);
+  await expect(html).toHaveAttribute('data-theme', 'dark');
+  await page.evaluate(() => (window as any).__emitDesktopEvent('tauri://theme-changed', 'light'));
+  await expect(html).toHaveAttribute('data-theme', 'light');
+  await page.evaluate(() => (window as any).__emitDesktopEvent('tauri://theme-changed', 'dark'));
+  await expect(dark).toHaveAttribute('aria-pressed', 'true');
+  await dark.click();
+  await page.evaluate(() => (window as any).__emitDesktopEvent('tauri://theme-changed', 'dark'));
+  await expect(html).toHaveAttribute('data-theme', 'light');
+});
+
+test('light PDF pages preserve original page and thumbnail colors in the dark app', async ({ page }) => {
+  const html = page.locator('html');
+  const lightPages = page.getByRole('button', { name: 'Light PDF pages', exact: true });
+  const invert = page.getByRole('button', { name: 'Invert images', exact: true });
+  const raster = page.locator('.page-shell').first().locator('canvas');
+  const thumbnail = page.locator('.thumbnail-paper').first().locator('canvas');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  for (const invertImages of [true, false]) {
+    if (!invertImages) await invert.click();
+    await expect(raster).toBeVisible();
+    await expect.poll(() => pageFill(page)).toEqual([35, 36, 40]);
+    await lightPages.click();
+    await expect(html).toHaveCSS('color-scheme', 'dark');
+    await expect(lightPages).toHaveAttribute('aria-pressed', 'true');
+    await expect(invert).toBeDisabled();
+    await expect(raster).toHaveCSS('filter', 'none');
+    expect(await pageFill(page)).toEqual([255, 255, 255]);
+    await expect(thumbnail).toHaveCSS('filter', 'none');
+    expect(await thumbnail.evaluate((canvas: HTMLCanvasElement) =>
+      Array.from(canvas.getContext('2d')!.getImageData(0, 0, 1, 1).data))).toEqual([255, 255, 255, 255]);
+    await lightPages.click();
+    await expect(invert).toHaveAttribute('aria-pressed', String(invertImages));
+  }
+  await lightPages.click();
+  await page.reload();
+  await expect(lightPages).toHaveAttribute('aria-pressed', 'true');
+  await expect(raster).toBeVisible();
+  await expect(thumbnail).toBeVisible();
+  expect(await pageFill(page)).toEqual([255, 255, 255]);
+  await page.screenshot({ path: 'test-results/light-pages-dark-app.png' });
 });
 
 test('dark pages and thumbnails use the ui tint and white text', async ({ page }) => {
-  await useViewOption(page, '#dark-mode-switch');
-  await useViewOption(page, '#invert-images-switch');
+  await page.locator('#dark-mode-toggle').click();
+  await page.locator('#invert-images-toggle').click();
   await expect(page.locator('html')).toHaveAttribute('data-invert-images', 'false');
   await expect(page.locator('.page-shell').first()).toHaveAttribute('data-rendered', 'true');
   await expect(page.locator('.thumbnail-paper canvas').first()).toBeVisible();
@@ -722,9 +795,9 @@ test('dark pages and thumbnails use the ui tint and white text', async ({ page }
 });
 
 test('dark page fill stays consistent across zoom compositing and raster replacement', async ({ page }) => {
-  await useViewOption(page, '#dark-mode-switch');
+  await page.locator('#dark-mode-toggle').click();
   for (const preserveImages of [false, true]) {
-    if (preserveImages) await useViewOption(page, '#invert-images-switch');
+    if (preserveImages) await page.locator('#invert-images-toggle').click();
     const shell = page.locator('.page-shell').first();
     await expect(shell).toHaveAttribute('data-rendered', 'true');
     const baseline = await pageFill(page);
@@ -808,7 +881,7 @@ test('a distant Find result keeps its page until the text layer is ready', async
 });
 
 test('find highlights remain inside the PDF after rotation and zoom', async ({ page }) => {
-  await useViewOption(page, '#rotate');
+  await page.locator('#rotate').click();
   await page.locator('#zoom-in').click();
   await page.locator('#search-toggle').click();
   await page.locator('#search-input').fill('beta');
@@ -884,8 +957,8 @@ test('switching tabs releases a pending raster before the PDF worker responds', 
   });
 });
 
-test('selected text markup survives a page rerender and reload', async ({ page }) => {
-  await page.locator('.page-shell[data-page="1"] .textLayer span').first().evaluate(span => {
+test('highlighter shares the tool palette and keeps saved highlights', async ({ page }) => {
+  const selectSpan = (index: number) => page.locator('.page-shell[data-page="1"] .textLayer span').nth(index).evaluate(span => {
     const range = document.createRange();
     range.selectNodeContents(span);
     const selection = window.getSelection()!;
@@ -893,17 +966,67 @@ test('selected text markup survives a page rerender and reload', async ({ page }
     selection.addRange(range);
     span.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
   });
-  await page.getByRole('button', { name: 'Markup selected text' }).click();
-  await page.getByRole('button', { name: 'Highlight green' }).click();
-  await expect(page.locator('.page-shell[data-page="1"] .markup-mark.markup-green').first()).toBeVisible();
+  const drawingToggle = page.getByRole('button', { name: 'Drawing tools', exact: true });
+  const colorPreview = page.getByRole('img', { name: 'Tool color', exact: true });
+  const markupToggle = page.getByRole('button', { name: 'Highlighter', exact: true });
+  const green = page.getByRole('button', { name: 'Green', exact: true });
+  const blue = page.getByRole('button', { name: 'Blue', exact: true });
+  const highlights = page.locator('.page-shell[data-page="1"] .markup-highlight');
+  await expect(markupToggle).toBeHidden();
+  await drawingToggle.click();
+  await green.click();
+  await expect(colorPreview).toHaveAttribute('aria-description', 'Green');
+  await expect(highlights).toHaveCount(0);
+  await green.press('Escape');
+  await selectSpan(0);
+  await drawingToggle.click();
+  expect(await page.locator('.drawing-tools button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label'))))
+    .toEqual(['Pencil', 'Rectangle', 'Circle', 'Highlighter', 'Eraser']);
+  await markupToggle.click();
+  await expect(markupToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(green).toHaveAttribute('aria-pressed', 'true');
+  await expect(green).toHaveAttribute('aria-keyshortcuts', '2 Shift+G');
+  await expect(green.locator('kbd')).toHaveText('2');
+  await page.screenshot({ path: 'test-results/markup-shortcuts.png' });
+  await page.keyboard.press('2');
+  await expect(highlights.first()).toHaveCSS('background-color', 'rgb(35, 131, 75)');
+  await expect(highlights.first()).toHaveCSS('opacity', '0.55');
+  await expect(markupToggle).toBeHidden();
+  await selectSpan(1);
+  await page.keyboard.press('Shift+B');
+  await expect(highlights.last()).toHaveCSS('background-color', 'rgb(38, 114, 217)');
+  await expect(colorPreview).toHaveAttribute('aria-description', 'Blue');
+  await page.keyboard.press('m');
+  await expect(blue).toBeFocused();
+  await expect(blue).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('m');
+  await expect(markupToggle).toBeFocused();
+  await expect(markupToggle).toHaveAttribute('aria-expanded', 'false');
+  await page.getByRole('button', { name: 'Reset color' }).press('Enter');
+  await expect(drawingToggle).toBeFocused();
+  await expect(colorPreview).toHaveAttribute('aria-description', 'No color selected');
+  const savedCount = await highlights.count();
+  await page.evaluate(() => {
+    const key = Object.keys(localStorage).find(key => key.startsWith('pdf-markup:'))!;
+    const stored = JSON.parse(localStorage.getItem(key)!);
+    const { color, ...range } = stored[0];
+    localStorage.setItem(key, JSON.stringify([...stored, { ...range, kind: 'pink' }]));
+  });
   await page.reload();
-  await expect(page.locator('.page-shell[data-page="1"] .markup-mark.markup-green').first()).toBeVisible();
+  await expect(highlights).toHaveCount(savedCount);
+  await expect(page.locator('.page-shell[data-page="1"] .markup-pink').first()).toHaveCSS('background-color', 'rgba(255, 135, 185, 0.55)');
 });
 
 test('pencil and shapes persist and the eraser removes a drawing', async ({ page }) => {
-  const choose = async (name: string) => {
-    await page.getByRole('button', { name: /Drawing tools/ }).click();
-    await page.getByRole('button', { name, exact: true }).click();
+  const drawingToggle = page.locator('#drawing-toggle');
+  const colorPreview = page.getByRole('img', { name: 'Tool color', exact: true });
+  const drawingPanel = page.locator('#drawing-menu');
+  const marks = page.locator('.page-shell[data-page="1"] .drawing-layer [data-drawing-id]');
+  const drawingIcon = page.locator('#drawing-toggle svg');
+  const pencilIcon = await drawingIcon.innerHTML();
+  const expectToolIcon = async (tool: string) => {
+    const icon = await page.locator(`[data-draw-tool="${tool}"] svg`).innerHTML();
+    await expect(drawingIcon).toHaveJSProperty('innerHTML', icon);
   };
   const draw = async (startX: number, startY: number, endX: number, endY: number) => {
     const bounds = (await page.locator('.page-shell[data-page="1"] .drawing-layer').boundingBox())!;
@@ -912,20 +1035,182 @@ test('pencil and shapes persist and the eraser removes a drawing', async ({ page
     await page.mouse.move(bounds.x + endX, bounds.y + endY, { steps: 5 });
     await page.mouse.up();
   };
-  await choose('Pencil');
+  await expect(colorPreview).toHaveAttribute('aria-description', 'No color selected');
+  await expect(colorPreview.locator('svg')).toBeVisible();
+  const colorBounds = (await colorPreview.boundingBox())!;
+  const toolBounds = (await drawingToggle.boundingBox())!;
+  expect(colorBounds.x + colorBounds.width).toBeLessThan(toolBounds.x);
+  await colorPreview.click();
+  await expect(drawingPanel).toBeHidden();
+  await page.keyboard.press('a');
+  const pencil = page.getByRole('button', { name: 'Pencil', exact: true });
+  await expect(pencil).toBeFocused();
+  await expect(drawingPanel.locator('[data-draw-color] .shortcut-key')).toHaveText(['1', '2', '3', '4', '5', '6', '7']);
+  await expect(drawingPanel.locator('[data-draw-color][aria-pressed="true"]')).toHaveCount(0);
+  await expect(pencil).toHaveAttribute('aria-keyshortcuts', 'P');
+  await expect(pencil.locator('kbd')).toHaveText('P');
+  await expect(pencil.locator('kbd')).toHaveCSS('border-top-width', '1px');
+  await expect(drawingPanel.locator('#drawing-width-keys kbd')).toHaveText(['8', '9', '0']);
+  await expect(drawingPanel.locator('#drawing-width option')).toHaveText(['Thin', 'Medium', 'Thick']);
+  await page.screenshot({ path: 'test-results/drawing-shortcuts.png' });
+  await page.keyboard.press('p');
+  await expectToolIcon('pencil');
+  await expect(drawingPanel).toBeHidden();
   await draw(40, 40, 110, 80);
-  await choose('Rectangle');
+  await expect(page.locator('#toast')).toHaveText('Choose a drawing color first');
+  await expect(marks).toHaveCount(0);
+  await page.keyboard.press('2');
+  await expect(page.locator('[data-draw-color="#23834b"]')).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('3');
+  await page.keyboard.press('8');
+  await expect(page.locator('#drawing-width')).toHaveValue('2');
+  await page.keyboard.press('9');
+  await expect(page.locator('#drawing-width')).toHaveValue('4');
+  await page.keyboard.press('0');
+  await expect(page.locator('[data-draw-color="#2672d9"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(colorPreview).toHaveCSS('background-color', 'rgb(38, 114, 217)');
+  await expect(colorPreview).toHaveAttribute('aria-description', 'Blue');
+  await expect(colorPreview.locator('svg')).toBeHidden();
+  await drawingToggle.click();
+  expect(await page.locator('.drawing-tools [data-draw-tool]:not([data-draw-tool="eraser"])')
+    .evaluateAll(buttons => buttons.map(button => getComputedStyle(button, '::after').backgroundColor)))
+    .toEqual(Array(3).fill('rgb(38, 114, 217)'));
+  await pencil.press('Escape');
+  await expect(page.locator('#drawing-width')).toHaveValue('8');
+  await draw(40, 40, 110, 80);
+  await page.keyboard.press('r');
+  await expectToolIcon('rectangle');
   await draw(140, 50, 230, 120);
-  await choose('Circle');
+  await page.keyboard.press('c');
+  await expectToolIcon('circle');
+  await colorPreview.click();
+  await expect(drawingPanel).toBeHidden();
+  await drawingToggle.click();
+  await page.keyboard.press('4');
+  await expect(colorPreview).toHaveAttribute('aria-description', 'Yellow');
+  await expect(drawingPanel).toBeVisible();
+  await expect(page.locator('[data-draw-color="#d8a600"]')).toHaveAttribute('aria-pressed', 'true');
+  await drawingToggle.press('Escape');
   await draw(250, 50, 330, 130);
-  await expect(page.locator('.page-shell[data-page="1"] .drawing-layer [data-drawing-id]')).toHaveCount(3);
-  await useViewOption(page, '#rotate');
-  await expect(page.locator('.page-shell[data-page="1"] .drawing-layer [data-drawing-id]')).toHaveCount(3);
+  await expect(marks).toHaveCount(3);
+  await page.locator('#rotate').click();
+  await expect(marks).toHaveCount(3);
   await page.reload();
-  await expect(page.locator('.page-shell[data-page="1"] .drawing-layer [data-drawing-id]')).toHaveCount(3);
-  await choose('Eraser');
+  await expect(marks).toHaveCount(3);
+  await expect(page.locator('.page-shell[data-page="1"] .drawing-layer ellipse[stroke="#d8a600"]')).toBeVisible();
+  await page.keyboard.press('e');
+  await expectToolIcon('eraser');
+  await expect(colorPreview).toHaveAttribute('aria-description', 'No color selected');
   await page.locator('.page-shell[data-page="1"] rect.drawing-hit').click();
-  await expect(page.locator('.page-shell[data-page="1"] .drawing-layer [data-drawing-id]')).toHaveCount(2);
+  await expect(marks).toHaveCount(2);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(marks).toHaveCount(3);
+  await expect(page.locator('#toast')).toHaveText('Edit undone');
+  await drawingToggle.click();
+  await page.getByRole('button', { name: 'Redo', exact: true }).click();
+  await expect(marks).toHaveCount(2);
+  await expect(page.locator('#toast')).toHaveText('Edit redone');
+  await page.keyboard.press('x');
+  await expect(drawingIcon).toHaveJSProperty('innerHTML', pencilIcon);
+  await expect(page.locator('#drawing-toggle')).not.toHaveClass(/selected/);
+});
+
+test('annotation undo follows edit order and survives tab switches', async ({ page }) => {
+  const firstPage = page.locator('.page-shell[data-page="1"]');
+  const drawings = firstPage.locator('.drawing-layer [data-drawing-id]');
+  const highlights = firstPage.locator('.markup-highlight');
+  const selectText = () => firstPage.locator('.textLayer span').first().evaluate(span => {
+    const range = document.createRange();
+    range.selectNodeContents(span);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    span.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+  });
+  await page.keyboard.press('p');
+  await page.keyboard.press('1');
+  await firstPage.locator('.drawing-layer').click({ position: { x: 45, y: 45 } });
+  await expect(drawings).toHaveCount(1);
+  await page.keyboard.press('x');
+  await selectText();
+  await page.keyboard.press('Shift+Y');
+  await expect(highlights.first()).toBeVisible();
+  await selectText();
+  await page.keyboard.press('Shift+Backspace');
+  await expect(highlights).toHaveCount(0);
+
+  await page.locator('#new-tab').click();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(page.locator('#toast')).toBeHidden();
+  await page.getByRole('tab', { name: 'find-fixture.pdf', exact: true }).click();
+  await expect(drawings).toHaveCount(1);
+  await page.evaluate(() => (window as any).__emitDesktopEvent('menu-action', 'undo'));
+  await expect(highlights.first()).toBeVisible();
+  await expect(page.locator('#toast')).toHaveText('Edit undone');
+
+  const search = page.locator('#search-input');
+  await page.locator('#search-toggle').click();
+  await search.press('t');
+  await search.press('ControlOrMeta+z');
+  await expect(search).toHaveValue('');
+  await search.press('t');
+  await page.evaluate(() => (window as any).__emitDesktopEvent('menu-action', 'undo'));
+  await expect(search).toHaveValue('');
+  await expect(highlights.first()).toBeVisible();
+  await search.blur();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(highlights).toHaveCount(0);
+  await expect(drawings).toHaveCount(1);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(drawings).toHaveCount(0);
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(drawings).toHaveCount(1);
+  await expect(page.locator('#toast')).toHaveText('Edit redone');
+
+  await selectText();
+  await page.keyboard.press('u');
+  await expect(firstPage.locator('.markup-underline').first()).toBeVisible();
+  await page.locator('#drawing-toggle').click();
+  const undo = page.getByRole('button', { name: 'Undo', exact: true });
+  await expect(page.getByRole('button', { name: 'Redo', exact: true })).toBeDisabled();
+  await expect(undo).toBeEnabled();
+  await page.evaluate(() => {
+    const key = Object.keys(localStorage).find(key => key.startsWith('pdf-markup:'))!;
+    const stored = JSON.parse(localStorage.getItem(key)!);
+    localStorage.setItem(key, JSON.stringify([...stored, { ...stored[0], kind: 'strike' }]));
+  });
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(undo).toBeDisabled();
+  await expect(firstPage.locator('.markup-strike').first()).toBeVisible();
+  await page.reload();
+  await expect(drawings).toHaveCount(1);
+  await expect(highlights).toHaveCount(0);
+  await expect(firstPage.locator('.markup-underline').first()).toBeVisible();
+  await page.locator('#drawing-toggle').click();
+  await expect(undo).toBeDisabled();
+});
+
+test('viewer shortcuts leave text entry alone and follow control availability', async ({ page }) => {
+  const dark = page.locator('#dark-mode-toggle');
+  const lightPages = page.locator('#light-pages-toggle');
+  await expect(dark).toHaveAttribute('aria-keyshortcuts', 'D');
+  await page.keyboard.press('l');
+  await expect(lightPages).toHaveAttribute('aria-pressed', 'false');
+  await page.keyboard.press('d');
+  await page.keyboard.press('l');
+  await expect(lightPages).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('g');
+  await expect(page.locator('#page-number')).toBeFocused();
+  await page.locator('#search-toggle').click();
+  const input = page.locator('#search-input');
+  await input.press('p');
+  await expect(input).toHaveValue('p');
+  await expect(page.locator('#drawing-toggle')).not.toHaveClass(/selected/);
+  await input.fill('target');
+  await expect(page.locator('.search-result')).toHaveCount(72);
+  await input.press('F3');
+  await expect(page.locator('.search-result.active')).toHaveAttribute('data-index', '0');
+  await input.press('Shift+F3');
+  await expect(page.locator('.search-result.active')).toHaveAttribute('data-index', '71');
 });
 
 
@@ -976,15 +1261,6 @@ test('links printed in the PDF navigate to internal destinations', async ({ page
   await page.locator('.page-shell[data-page="1"] .page-link[href="#"]').click();
   await expect(page.locator('#page-number')).toHaveValue('12');
   await expect(page.getByText('Destination heading', { exact: true })).toBeInViewport();
-});
-
-
-test('embedded CFF fonts load when the system webview lacks Math.sumPrecise', async ({ page }) => {
-  await expect.poll(() => page.evaluate(() => Array.from(document.fonts).filter(font => font.family.startsWith('g_') && font.status === 'loaded').length)).toBeGreaterThan(0);
-  await page.getByRole('tab', { name: 'Find', exact: true }).click();
-  await page.locator('#search-input').fill('alpha');
-  await expect(page.locator('.search-result')).toHaveCount(24);
-  await expect(page.locator('.page-shell').first().locator('.search-match')).toHaveText('alpha');
 });
 
 
