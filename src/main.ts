@@ -17,7 +17,7 @@ import { searchPdf } from './pdf-search';
 import { renderOutline } from './outline';
 import { mountAnnotations } from './annotations';
 import { annotationColors } from './annotation-colors';
-import { isEditing, mountShortcuts, shortcutHint } from './shortcuts';
+import { isEditing, mountShortcuts, shortcutHint, shortcutKeycap } from './shortcuts';
 import type { SidebarTab } from './controls';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -1027,10 +1027,13 @@ for (const [index, color] of annotationColors.entries()) {
 }
 const drawingWidth = $<HTMLSelectElement>('#drawing-width');
 const drawingWidthKeys = ['8', '9', '0'];
+const widthKeycaps = $('#drawing-width-keys');
 shortcutHint(drawingWidth, drawingWidthKeys);
 Array.from(drawingWidth.options).forEach((option, index) => {
   const key = drawingWidthKeys[index];
-  option.textContent += ` (${key})`;
+  const cap = shortcutKeycap(key);
+  cap.title = option.textContent;
+  widthKeycaps.append(cap);
   shortcuts.add([key], () => {
     if (!drawingOptionsAvailable()) return false;
     drawingWidth.value = option.value;

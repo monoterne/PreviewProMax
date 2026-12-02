@@ -84,7 +84,7 @@ export function mountApp(app: HTMLDivElement) {
           </div>
           <div id="drawing-options">
             <div class="drawing-options drawing-width-options">
-              <label for="drawing-width">${ui.lineWidth}</label>
+              <div class="drawing-options-heading"><label for="drawing-width">${ui.lineWidth}</label><span id="drawing-width-keys"></span></div>
               <select id="drawing-width" aria-label="${ui.drawingLineWidth}"><option value="2">${ui.thin}</option><option value="4" selected>${ui.medium}</option><option value="8">${ui.thick}</option></select>
             </div>
             <button type="button" id="drawing-done" class="drawing-done">${ui.doneDrawing}</button>
