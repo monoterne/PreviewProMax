@@ -1,6 +1,6 @@
 import { defineConfig } from '@playwright/test';
 
-const preview = 'bunx --bun --no-install vite preview --host 127.0.0.1 --port 4174';
+const preview = 'bun scripts/preview-web.ts';
 
 export default defineConfig({
   testDir: './tests/browser', testMatch: '**/*.pw.ts', workers: 1,

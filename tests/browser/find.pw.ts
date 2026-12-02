@@ -41,10 +41,17 @@ test.beforeEach(async ({ page }) => {
     (RegExp as any).escape = undefined;
     delete (ReadableStream.prototype as any)[Symbol.asyncIterator];
     (Math as any).sumPrecise = undefined;
+    (Promise as any).withResolvers = undefined;
     const NativeWorker = window.Worker;
     window.Worker = class extends NativeWorker {
       constructor(url: string | URL, options?: WorkerOptions) {
-        const source = `Math.sumPrecise = undefined; Map.prototype.getOrInsertComputed = undefined; await import(${JSON.stringify(new URL(String(url), location.href).href)});`;
+        const source = `
+          Math.sumPrecise = undefined;
+          Map.prototype.getOrInsertComputed = undefined;
+          Promise.withResolvers = undefined;
+          ArrayBuffer.prototype.transferToFixedLength = undefined;
+          await import(${JSON.stringify(new URL(String(url), location.href).href)});
+        `;
         const blobUrl = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
         super(blobUrl, options);
         // The module URL is retained until the first PDF.js message confirms loading.
@@ -628,6 +635,9 @@ test('restores every tab and its active page from a saved window', async ({ page
 });
 
 test('find lists all matches and highlights the actual PDF glyphs at the correct scale', async ({ page }) => {
+  // The shared setup disables newer APIs in the window and PDF worker.
+  await expect.poll(() => page.evaluate(() =>
+    Array.from(document.fonts).some(font => font.family.startsWith('g_') && font.status === 'loaded'))).toBe(true);
   await page.locator('#search-toggle').click();
   await page.locator('#search-input').fill('target');
   await expect(page.locator('.search-result')).toHaveCount(72);
@@ -652,9 +662,7 @@ test('a phrase across PDF lines uses the same occurrence in the list and on the 
   await page.locator('#search-input').fill('split target');
   await expect(page.locator('.search-result')).toHaveCount(24);
   await page.locator('.search-result').first().click();
-  const marks = page.locator('.page-shell[data-page="1"] .search-match.selected');
-  await expect(marks).toHaveCount(2);
-  await expect(marks).toHaveText(['split', 'target']);
+  await expect(page.locator('.page-shell[data-page="1"] .search-match.selected')).toHaveText(['split', 'target']);
 });
 
 test('tabs restore page and find state while releasing inactive page canvases', async ({ page }) => {
@@ -976,15 +984,6 @@ test('links printed in the PDF navigate to internal destinations', async ({ page
   await page.locator('.page-shell[data-page="1"] .page-link[href="#"]').click();
   await expect(page.locator('#page-number')).toHaveValue('12');
   await expect(page.getByText('Destination heading', { exact: true })).toBeInViewport();
-});
-
-
-test('embedded CFF fonts load when the system webview lacks Math.sumPrecise', async ({ page }) => {
-  await expect.poll(() => page.evaluate(() => Array.from(document.fonts).filter(font => font.family.startsWith('g_') && font.status === 'loaded').length)).toBeGreaterThan(0);
-  await page.getByRole('tab', { name: 'Find', exact: true }).click();
-  await page.locator('#search-input').fill('alpha');
-  await expect(page.locator('.search-result')).toHaveCount(24);
-  await expect(page.locator('.page-shell').first().locator('.search-match')).toHaveText('alpha');
 });
 
 

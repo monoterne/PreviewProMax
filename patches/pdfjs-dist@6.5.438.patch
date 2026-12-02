@@ -1,0 +1,82 @@
+diff --git a/legacy/build/pdf.mjs b/legacy/build/pdf.mjs
+index 443668ffb47acfa7a1341d360aa575b96b6c7f51..0d816e1ccc30430bfaf9e324fa121c06527d8b6c 100644
+--- a/legacy/build/pdf.mjs
++++ b/legacy/build/pdf.mjs
+@@ -19,6 +19,22 @@
+  * JavaScript code in this page
+  */
+ 
++// Older system webviews need this before PDF.js creates its first capability.
++if (typeof Promise.withResolvers !== "function") {
++  Object.defineProperty(Promise, "withResolvers", {
++    configurable: true,
++    writable: true,
++    value: function withResolvers() {
++      let resolve, reject;
++      const promise = new this((done, fail) => {
++        resolve = done;
++        reject = fail;
++      });
++      return { promise, resolve, reject };
++    }
++  });
++}
++
+ /**
+  * pdfjsVersion = 6.5.438
+  * pdfjsBuild = 0a4153349
+diff --git a/legacy/build/pdf.worker.min.mjs b/legacy/build/pdf.worker.min.mjs
+index 57c75fb49e9045a8313ecd782a8042e2bf903aca..ac2bce9cc7e3800b9855affa2ca884094dda5b8d 100644
+--- a/legacy/build/pdf.worker.min.mjs
++++ b/legacy/build/pdf.worker.min.mjs
+@@ -18,6 +18,36 @@
+  * @licend The above is the entire license notice for the
+  * JavaScript code in this page
+  */
++
++// Older system webviews need this before PDF.js creates its first capability.
++if (typeof Promise.withResolvers !== "function") {
++  Object.defineProperty(Promise, "withResolvers", {
++    configurable: true,
++    writable: true,
++    value: function withResolvers() {
++      let resolve, reject;
++      const promise = new this((done, fail) => {
++        resolve = done;
++        reject = fail;
++      });
++      return { promise, resolve, reject };
++    }
++  });
++}
++
++// PDF.js trims compiled font buffers before sending them to the viewer.
++if (typeof ArrayBuffer.prototype.transferToFixedLength !== "function") {
++  Object.defineProperty(ArrayBuffer.prototype, "transferToFixedLength", {
++    configurable: true,
++    writable: true,
++    value: function transferToFixedLength(byteLength = this.byteLength) {
++      const result = new Uint8Array(byteLength);
++      result.set(new Uint8Array(this, 0, Math.min(this.byteLength, result.length)));
++      structuredClone(this, { transfer: [this] });
++      return result.buffer;
++    }
++  });
++}
+ /**
+  * pdfjsVersion = 6.5.438
+  * pdfjsBuild = 0a4153349
+diff --git a/legacy/web/pdf_viewer.mjs b/legacy/web/pdf_viewer.mjs
+index c19df1ed0245c507ce7cc1dcac07bad0dbe04414..2e75eed73b58674c6978965d2c5e1e3af246cce7 100644
+--- a/legacy/web/pdf_viewer.mjs
++++ b/legacy/web/pdf_viewer.mjs
+@@ -9739,7 +9739,8 @@ class Autolinker {
+   static #regex;
+   static #numericTLDRegex;
+   static findLinks(text) {
+-    this.#regex ??= /\b(?:https?:\/\/|mailto:|www\.)(?:[\S--[\p{P}<>]]|\/|[\S--[\[\]]]+[\S--[\p{P}<>]])+|(?=\p{L})[\S--[@\p{Ps}\p{Pe}<>]]{1,64}@([\S--[[\p{P}--\-]<>]]{1,63}(?:\.[\S--[[\p{P}--\-]<>]]{1,63})+)/gv;
++    // Safari 16 must be able to parse this module for the Find controller.
++    this.#regex ??= new RegExp("\\b(?:https?:\\/\\/|mailto:|www\\.)(?:[\\S--[\\p{P}<>]]|\\/|[\\S--[\\[\\]]]+[\\S--[\\p{P}<>]])+|(?=\\p{L})[\\S--[@\\p{Ps}\\p{Pe}<>]]{1,64}@([\\S--[[\\p{P}--\\-]<>]]{1,63}(?:\\.[\\S--[[\\p{P}--\\-]<>]]{1,63})+)", "gv");
+     const [normalizedText, diffs] = pdf_find_controller_normalize(text, {
+       ignoreDashEOL: true
+     });
