@@ -4,7 +4,7 @@ A desktop PDF viewer for macOS, Windows and Linux. It uses Mozilla PDF.js and bu
 
 ## Install and update
 
-**macOS.** (Apple Silicon only)
+**macOS** (Apple Silicon only)
 
 ```sh
 brew tap monoterne/preview-pro-max
@@ -15,7 +15,7 @@ Homebrew automatically selects the adaptive icon build on macOS 26 Tahoe and lat
 
 To update, run `brew upgrade --cask preview-pro-max`.
 
-**Linux.**
+**Linux**
 The signed Flatpak repository provides the stable app for x86-64 and ARM64.
 Flathub supplies its GNOME runtime.
 
@@ -156,5 +156,3 @@ The browser checks use the production build and simulate older webview APIs. On 
 bun run build:web
 bun run test:native
 ```
-
-PDF.js's compatibility renderer and worker preserve embedded fonts on older system webviews. A small stream compatibility layer supports text extraction on macOS 15. Extraction errors are reported rather than shown as an empty result set.
