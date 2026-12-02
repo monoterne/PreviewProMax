@@ -1092,9 +1092,90 @@ test('pencil and shapes persist and the eraser removes a drawing', async ({ page
   await expect(colorPreview).toHaveAttribute('aria-description', 'No color selected');
   await page.locator('.page-shell[data-page="1"] rect.drawing-hit').click();
   await expect(marks).toHaveCount(2);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(marks).toHaveCount(3);
+  await expect(page.locator('#toast')).toHaveText('Edit undone');
+  await drawingToggle.click();
+  await page.getByRole('button', { name: 'Redo', exact: true }).click();
+  await expect(marks).toHaveCount(2);
+  await expect(page.locator('#toast')).toHaveText('Edit redone');
   await page.keyboard.press('x');
   await expect(drawingIcon).toHaveJSProperty('innerHTML', pencilIcon);
   await expect(page.locator('#drawing-toggle')).not.toHaveClass(/selected/);
+});
+
+test('annotation undo follows edit order and survives tab switches', async ({ page }) => {
+  const firstPage = page.locator('.page-shell[data-page="1"]');
+  const drawings = firstPage.locator('.drawing-layer [data-drawing-id]');
+  const highlights = firstPage.locator('.markup-highlight');
+  const selectText = () => firstPage.locator('.textLayer span').first().evaluate(span => {
+    const range = document.createRange();
+    range.selectNodeContents(span);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    span.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+  });
+  await page.keyboard.press('p');
+  await page.keyboard.press('1');
+  await firstPage.locator('.drawing-layer').click({ position: { x: 45, y: 45 } });
+  await expect(drawings).toHaveCount(1);
+  await page.keyboard.press('x');
+  await selectText();
+  await page.keyboard.press('Shift+Y');
+  await expect(highlights.first()).toBeVisible();
+  await selectText();
+  await page.keyboard.press('Shift+Backspace');
+  await expect(highlights).toHaveCount(0);
+
+  await page.locator('#new-tab').click();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(page.locator('#toast')).toBeHidden();
+  await page.getByRole('tab', { name: 'find-fixture.pdf', exact: true }).click();
+  await expect(drawings).toHaveCount(1);
+  await page.evaluate(() => (window as any).__emitDesktopEvent('menu-action', 'undo'));
+  await expect(highlights.first()).toBeVisible();
+  await expect(page.locator('#toast')).toHaveText('Edit undone');
+
+  const search = page.locator('#search-input');
+  await page.locator('#search-toggle').click();
+  await search.press('t');
+  await search.press('ControlOrMeta+z');
+  await expect(search).toHaveValue('');
+  await search.press('t');
+  await page.evaluate(() => (window as any).__emitDesktopEvent('menu-action', 'undo'));
+  await expect(search).toHaveValue('');
+  await expect(highlights.first()).toBeVisible();
+  await search.blur();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(highlights).toHaveCount(0);
+  await expect(drawings).toHaveCount(1);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(drawings).toHaveCount(0);
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(drawings).toHaveCount(1);
+  await expect(page.locator('#toast')).toHaveText('Edit redone');
+
+  await selectText();
+  await page.keyboard.press('u');
+  await expect(firstPage.locator('.markup-underline').first()).toBeVisible();
+  await page.locator('#drawing-toggle').click();
+  const undo = page.getByRole('button', { name: 'Undo', exact: true });
+  await expect(page.getByRole('button', { name: 'Redo', exact: true })).toBeDisabled();
+  await expect(undo).toBeEnabled();
+  await page.evaluate(() => {
+    const key = Object.keys(localStorage).find(key => key.startsWith('pdf-markup:'))!;
+    const stored = JSON.parse(localStorage.getItem(key)!);
+    localStorage.setItem(key, JSON.stringify([...stored, { ...stored[0], kind: 'strike' }]));
+  });
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(undo).toBeDisabled();
+  await expect(firstPage.locator('.markup-strike').first()).toBeVisible();
+  await page.reload();
+  await expect(drawings).toHaveCount(1);
+  await expect(highlights).toHaveCount(0);
+  await expect(firstPage.locator('.markup-underline').first()).toBeVisible();
+  await page.locator('#drawing-toggle').click();
+  await expect(undo).toBeDisabled();
 });
 
 test('viewer shortcuts leave text entry alone and follow control availability', async ({ page }) => {

@@ -124,8 +124,8 @@ pub fn build(
                 &labels.edit,
                 true,
                 &[
-                    &Native::undo(app, Some(&labels.undo))?,
-                    &Native::redo(app, Some(&labels.redo))?,
+                    &MenuItem::with_id(app, "undo", &labels.undo, true, Some("CmdOrCtrl+Z"))?,
+                    &MenuItem::with_id(app, "redo", &labels.redo, true, Some("CmdOrCtrl+Shift+Z"))?,
                     &Native::separator(app)?,
                     &Native::cut(app, Some(&labels.cut))?,
                     &Native::copy(app, Some(&labels.copy))?,

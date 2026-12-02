@@ -11,6 +11,8 @@ const paths: Record<string, string> = {
   circle: '<circle cx="12" cy="12" r="8"/>',
   noColor: '<path d="M2 22 22 2"/>',
   eraser: '<path d="m7 21-4.3-4.3a2.4 2.4 0 0 1 0-3.4L13.3 2.7a2.4 2.4 0 0 1 3.4 0l4.6 4.6a2.4 2.4 0 0 1 0 3.4L11 21H7ZM6.5 9.5l8 8M11 21h10"/>',
+  undo: '<path d="m9 14-5-5 5-5M4 9h11a5 5 0 0 1 0 10h-2"/>',
+  redo: '<path d="m15 4 5 5-5 5m5-5H9a5 5 0 0 0 0 10h2"/>',
   highlight: '<path d="m9 11 7-7 5 5-7 7M9 11l5 5-3 3-5-5 3-3ZM3 21h8M6 14l-3 6 6-3"/>',
   file: '<path d="M7 2.75h6l4.25 4.25V20a1.25 1.25 0 0 1-1.25 1.25H7A1.25 1.25 0 0 1 5.75 20V4A1.25 1.25 0 0 1 7 2.75Z"/><path d="M13 3v4.5h4.25M8.5 12h6M8.5 15.5h6"/>',
   window: '<rect x="7" y="7" width="14" height="14" rx="2"/><path d="M16 7V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h3"/>',
@@ -67,7 +69,13 @@ export function mountApp(app: HTMLDivElement) {
             <button type="button" data-draw-tool="eraser" aria-label="${ui.eraser}" title="${ui.eraser}">${icon('eraser')}</button>
           </div>
           <div class="drawing-options">
-            <span id="drawing-color-label">${ui.color}</span>
+            <div class="drawing-options-heading">
+              <span id="drawing-color-label">${ui.color}</span>
+              <div class="drawing-history">
+                <button type="button" class="icon-button" id="annotation-undo" aria-label="${ui.menu.undo}" title="${ui.menu.undo}" disabled>${icon('undo', 16)}</button>
+                <button type="button" class="icon-button" id="annotation-redo" aria-label="${ui.menu.redo}" title="${ui.menu.redo}" disabled>${icon('redo', 16)}</button>
+              </div>
+            </div>
             <div class="drawing-colors" role="group" aria-labelledby="drawing-color-label">
               ${annotationColors.map(({ name, hex }) =>
                 `<button type="button" data-draw-color="${hex}" aria-label="${ui[name]}" title="${ui[name]}"></button>`).join('')}

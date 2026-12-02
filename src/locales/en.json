@@ -32,6 +32,8 @@
   "medium": "Medium",
   "thick": "Thick",
   "doneDrawing": "Done drawing",
+  "editUndone": "Edit undone",
+  "editRedone": "Edit redone",
   "drawingsOnPage": "Drawings on page {page}",
   "unableToSaveDrawings": "Unable to save drawings",
   "highlighter": "Highlighter",

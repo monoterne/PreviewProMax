@@ -32,6 +32,8 @@
   "medium": "Средняя",
   "thick": "Толстая",
   "doneDrawing": "Завершить рисование",
+  "editUndone": "Действие отменено",
+  "editRedone": "Действие повторено",
   "drawingsOnPage": "Рисунки на странице {page}",
   "unableToSaveDrawings": "Не удалось сохранить рисунки",
   "highlighter": "Маркер",
