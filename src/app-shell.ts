@@ -1,4 +1,5 @@
 import { isTauri } from '@tauri-apps/api/core';
+import { language, ui } from './i18n';
 import { mountDropdown } from './dropdown';
 
 const paths: Record<string, string> = {
@@ -25,103 +26,104 @@ export function mountApp(app: HTMLDivElement) {
   const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
   const savedInvertImages = localStorage.getItem('invert-images') !== 'false';
   const macHeader = isTauri() && navigator.platform.startsWith('Mac');
+  document.documentElement.lang = language;
   document.documentElement.dataset.theme = systemTheme.matches ? 'dark' : 'light';
   document.documentElement.dataset.invertImages = String(savedInvertImages);
   app.innerHTML = `
   <header class="toolbar"${macHeader ? ' data-window-controls="macos" data-tauri-drag-region="deep"' : ''}>
     <div class="toolbar-left">
-      <button id="sidebar-toggle" class="icon-button" aria-label="Toggle sidebar" aria-controls="sidebar" aria-expanded="false" title="Toggle sidebar" disabled>${icon('panel')}</button>
+      <button id="sidebar-toggle" class="icon-button" aria-label="${ui.toggleSidebar}" aria-controls="sidebar" aria-expanded="false" title="${ui.toggleSidebar}" disabled>${icon('panel')}</button>
       <span id="document-title" class="toolbar-title" dir="auto" hidden></span>
     </div>
-    <div class="toolbar-center" id="navigation" role="group" aria-label="Page navigation and zoom" data-tauri-drag-region="false" hidden>
-      <button class="icon-button" id="previous-page" aria-label="Previous page" title="Previous page">${icon('chevronLeft')}</button>
-      <div class="page-input-wrap"><input id="page-number" type="number" min="1" aria-label="Page number"><span id="page-total">/ 0</span></div>
-      <button class="icon-button" id="next-page" aria-label="Next page" title="Next page">${icon('chevronRight')}</button>
+    <div class="toolbar-center" id="navigation" role="group" aria-label="${ui.pageNavigationAndZoom}" data-tauri-drag-region="false" hidden>
+      <button class="icon-button" id="previous-page" aria-label="${ui.previousPage}" title="${ui.previousPage}">${icon('chevronLeft')}</button>
+      <div class="page-input-wrap"><input id="page-number" type="number" min="1" aria-label="${ui.pageNumber}"><span id="page-total">/ 0</span></div>
+      <button class="icon-button" id="next-page" aria-label="${ui.nextPage}" title="${ui.nextPage}">${icon('chevronRight')}</button>
       <span class="toolbar-divider"></span>
-      <button class="icon-button" id="zoom-out" aria-label="Zoom out" title="Zoom out">${icon('minus')}</button>
+      <button class="icon-button" id="zoom-out" aria-label="${ui.zoomOut}" title="${ui.zoomOut}">${icon('minus')}</button>
       <span id="zoom-label" class="zoom-label">100%</span>
-      <button class="icon-button" id="zoom-in" aria-label="Zoom in" title="Zoom in">${icon('plus')}</button>
-      <button class="icon-button" id="fit-width" aria-label="Fit width" title="Fit width">${icon('fit')}</button>
+      <button class="icon-button" id="zoom-in" aria-label="${ui.zoomIn}" title="${ui.zoomIn}">${icon('plus')}</button>
+      <button class="icon-button" id="fit-width" aria-label="${ui.fitWidth}" title="${ui.fitWidth}">${icon('fit')}</button>
     </div>
     <div class="toolbar-right">
       <div class="drawing-control document-tool" id="drawing-control" hidden>
-        <button class="icon-button" id="drawing-toggle" aria-label="Drawing tools" aria-expanded="false" aria-controls="drawing-menu" title="Drawing tools">${icon('pencil')}</button>
+        <button class="icon-button" id="drawing-toggle" aria-label="${ui.drawingTools}" aria-expanded="false" aria-controls="drawing-menu" title="${ui.drawingTools}">${icon('pencil')}</button>
         <div class="drawing-menu" id="drawing-menu" data-tauri-drag-region="false" hidden>
-          <div class="drawing-tools" role="group" aria-label="Drawing tool">
-            <button type="button" data-draw-tool="pencil" aria-label="Pencil" title="Pencil">${icon('pencil')}</button>
-            <button type="button" data-draw-tool="rectangle" aria-label="Rectangle" title="Rectangle">${icon('rectangle')}</button>
-            <button type="button" data-draw-tool="circle" aria-label="Circle" title="Circle">${icon('circle')}</button>
-            <button type="button" data-draw-tool="eraser" aria-label="Eraser" title="Eraser">${icon('eraser')}</button>
+          <div class="drawing-tools" role="group" aria-label="${ui.drawingTool}">
+            <button type="button" data-draw-tool="pencil" aria-label="${ui.pencil}" title="${ui.pencil}">${icon('pencil')}</button>
+            <button type="button" data-draw-tool="rectangle" aria-label="${ui.rectangle}" title="${ui.rectangle}">${icon('rectangle')}</button>
+            <button type="button" data-draw-tool="circle" aria-label="${ui.circle}" title="${ui.circle}">${icon('circle')}</button>
+            <button type="button" data-draw-tool="eraser" aria-label="${ui.eraser}" title="${ui.eraser}">${icon('eraser')}</button>
           </div>
           <div class="drawing-options">
-            <span>Color</span>
-            <div class="drawing-colors" aria-label="Drawing color">
-              <button type="button" data-draw-color="#e24b46" aria-label="Red" title="Red"></button>
-              <button type="button" data-draw-color="#2672d9" aria-label="Blue" title="Blue"></button>
-              <button type="button" data-draw-color="#23834b" aria-label="Green" title="Green"></button>
-              <button type="button" data-draw-color="#252525" aria-label="Black" title="Black"></button>
-              <button type="button" data-draw-color="#ffffff" aria-label="White" title="White"></button>
+            <span>${ui.color}</span>
+            <div class="drawing-colors" aria-label="${ui.drawingColor}">
+              <button type="button" data-draw-color="#e24b46" aria-label="${ui.red}" title="${ui.red}"></button>
+              <button type="button" data-draw-color="#2672d9" aria-label="${ui.blue}" title="${ui.blue}"></button>
+              <button type="button" data-draw-color="#23834b" aria-label="${ui.green}" title="${ui.green}"></button>
+              <button type="button" data-draw-color="#252525" aria-label="${ui.black}" title="${ui.black}"></button>
+              <button type="button" data-draw-color="#ffffff" aria-label="${ui.white}" title="${ui.white}"></button>
             </div>
-            <label for="drawing-width">Line width</label>
-            <select id="drawing-width" aria-label="Drawing line width"><option value="2">Thin</option><option value="4" selected>Medium</option><option value="8">Thick</option></select>
+            <label for="drawing-width">${ui.lineWidth}</label>
+            <select id="drawing-width" aria-label="${ui.drawingLineWidth}"><option value="2">${ui.thin}</option><option value="4" selected>${ui.medium}</option><option value="8">${ui.thick}</option></select>
           </div>
-          <button type="button" id="drawing-done" class="drawing-done">Done drawing</button>
+          <button type="button" id="drawing-done" class="drawing-done">${ui.doneDrawing}</button>
         </div>
       </div>
       <div class="markup-control document-tool" id="markup-control" hidden>
-        <button class="icon-button" id="markup-toggle" aria-label="Markup selected text" aria-expanded="false" aria-controls="markup-menu" title="Markup selected text">${icon('highlight')}</button>
+        <button class="icon-button" id="markup-toggle" aria-label="${ui.markupSelectedText}" aria-expanded="false" aria-controls="markup-menu" title="${ui.markupSelectedText}">${icon('highlight')}</button>
         <div class="markup-menu" id="markup-menu" data-tauri-drag-region="false" hidden>
-          <span class="markup-heading">Selected text</span>
-          <div class="markup-colors" aria-label="Highlight color">
-            <button type="button" class="markup-choice markup-yellow" data-markup="yellow" aria-label="Highlight yellow" title="Highlight yellow"></button>
-            <button type="button" class="markup-choice markup-green" data-markup="green" aria-label="Highlight green" title="Highlight green"></button>
-            <button type="button" class="markup-choice markup-blue" data-markup="blue" aria-label="Highlight blue" title="Highlight blue"></button>
-            <button type="button" class="markup-choice markup-pink" data-markup="pink" aria-label="Highlight pink" title="Highlight pink"></button>
+          <span class="markup-heading">${ui.selectedText}</span>
+          <div class="markup-colors" aria-label="${ui.highlightColor}">
+            <button type="button" class="markup-choice markup-yellow" data-markup="yellow" aria-label="${ui.highlightYellow}" title="${ui.highlightYellow}"></button>
+            <button type="button" class="markup-choice markup-green" data-markup="green" aria-label="${ui.highlightGreen}" title="${ui.highlightGreen}"></button>
+            <button type="button" class="markup-choice markup-blue" data-markup="blue" aria-label="${ui.highlightBlue}" title="${ui.highlightBlue}"></button>
+            <button type="button" class="markup-choice markup-pink" data-markup="pink" aria-label="${ui.highlightPink}" title="${ui.highlightPink}"></button>
           </div>
-          <button type="button" class="markup-menu-item" data-markup="underline">Underline</button>
-          <button type="button" class="markup-menu-item" data-markup="strike">Strikethrough</button>
-          <button type="button" class="markup-menu-item" data-markup="remove">Remove markup</button>
+          <button type="button" class="markup-menu-item" data-markup="underline">${ui.underline}</button>
+          <button type="button" class="markup-menu-item" data-markup="strike">${ui.strikethrough}</button>
+          <button type="button" class="markup-menu-item" data-markup="remove">${ui.removeMarkup}</button>
         </div>
       </div>
-      <button class="icon-button document-tool" id="search-toggle" aria-label="Find in document" title="Find in document" hidden>${icon('search')}</button>
+      <button class="icon-button document-tool" id="search-toggle" aria-label="${ui.findInDocument}" title="${ui.findInDocument}" hidden>${icon('search')}</button>
       <div class="view-control">
-        <button class="icon-button" id="view-toggle" aria-label="View options" aria-expanded="false" aria-controls="view-menu" title="View options">${icon('settings')}</button>
-        <div class="view-menu" id="view-menu" role="group" aria-label="View options" data-tauri-drag-region="false" hidden>
-          <button class="menu-item document-tool" id="rotate" aria-label="Rotate pages" hidden>${icon('rotate', 16)}<span>Rotate clockwise</span></button>
-          <div class="menu-heading">Appearance</div>
+        <button class="icon-button" id="view-toggle" aria-label="${ui.viewOptions}" aria-expanded="false" aria-controls="view-menu" title="${ui.viewOptions}">${icon('settings')}</button>
+        <div class="view-menu" id="view-menu" role="group" aria-label="${ui.viewOptions}" data-tauri-drag-region="false" hidden>
+          <button class="menu-item document-tool" id="rotate" aria-label="${ui.rotatePages}" hidden>${icon('rotate', 16)}<span>${ui.rotateClockwise}</span></button>
+          <div class="menu-heading">${ui.appearance}</div>
           <div id="theme-control"></div>
         </div>
       </div>
-      <button id="open-button" class="open-button" aria-label="Open PDF">${icon('folder', 16)}<span>Open</span></button>
+      <button id="open-button" class="open-button" aria-label="${ui.openPdf}">${icon('folder', 16)}<span>${ui.open}</span></button>
     </div>
   </header>
-  <div class="document-bar"><div id="document-tabs-root"></div><button id="new-window" class="icon-button" aria-label="New window" title="New window (⌘/Ctrl+N)">${icon('window')}</button></div>
+  <div class="document-bar"><div id="document-tabs-root"></div><button id="new-window" class="icon-button" aria-label="${ui.newWindow}" title="${ui.newWindow} (⌘/Ctrl+N)">${icon('window')}</button></div>
   <div class="workspace">
-    <aside class="sidebar" id="sidebar" aria-label="Document navigation" hidden><div id="sidebar-tabs-root"></div></aside>
+    <aside class="sidebar" id="sidebar" aria-label="${ui.documentNavigation}" hidden><div id="sidebar-tabs-root"></div></aside>
     <main id="viewer" class="viewer" role="tabpanel">
       <div id="welcome" class="welcome">
         <div class="empty-icon">${icon('file', 24)}</div>
-        <h1>Open a PDF</h1>
-        <button id="welcome-open" class="open-button">${icon('folder', 16)}<span>Choose file</span></button>
-        <p>Or drop a PDF here</p>
-        <section id="recent-windows" class="recent-windows" aria-label="Previously open windows" hidden>
-          <h2>Previously open windows</h2>
+        <h1>${ui.openAPdf}</h1>
+        <button id="welcome-open" class="open-button">${icon('folder', 16)}<span>${ui.chooseFile}</span></button>
+        <p>${ui.dropHere}</p>
+        <section id="recent-windows" class="recent-windows" aria-label="${ui.previouslyOpenWindows}" hidden>
+          <h2>${ui.previouslyOpenWindows}</h2>
           <div id="recent-window-list"></div>
         </section>
       </div>
       <div id="pages" class="pages" hidden></div>
     </main>
   </div>
-  <div id="drop-overlay" class="drop-overlay" hidden><div>${icon('file', 28)}<strong>Drop PDF to open</strong></div></div>
+  <div id="drop-overlay" class="drop-overlay" hidden><div>${icon('file', 28)}<strong>${ui.dropToOpen}</strong></div></div>
   <dialog id="password-dialog" class="password-dialog" aria-labelledby="password-title">
     <form method="dialog">
-      <h2 id="password-title">Password required</h2>
-      <p id="password-message">Enter the password for this PDF.</p>
-      <label for="pdf-password">Password</label>
+      <h2 id="password-title">${ui.passwordRequired}</h2>
+      <p id="password-message">${ui.enterPassword}</p>
+      <label for="pdf-password">${ui.password}</label>
       <input id="pdf-password" type="password" autocomplete="off" />
       <div class="password-actions">
-        <button id="password-cancel" class="open-button" type="button">Cancel</button>
-        <button class="open-button" value="open">Open</button>
+        <button id="password-cancel" class="open-button" type="button">${ui.cancel}</button>
+        <button class="open-button" value="open">${ui.open}</button>
       </div>
     </form>
   </dialog>

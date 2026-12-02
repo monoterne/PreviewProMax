@@ -1,20 +1,23 @@
+import { ui } from './i18n';
+
 export type SidebarTab = 'pages' | 'search' | 'contents';
 
 // These nodes remain mounted: switching views never replaces an input or its listeners.
 export function mountSidebarTabs(node: HTMLElement, onTabChange: (tab: SidebarTab, focusInput: boolean) => void) {
   const tabs: SidebarTab[] = ['pages', 'search', 'contents'];
+  const labels = { pages: ui.pages, search: ui.find, contents: ui.contents };
   node.innerHTML = `<div class="sidebar-tabs-root">
-    <div class="sidebar-tabs" role="tablist" aria-label="Sidebar view">${tabs.map((tab, i) => `<button id="sidebar-${tab}" class="sidebar-tab" role="tab" aria-controls="pane-${tab}">${['Pages', 'Find', 'Contents'][i]}</button>`).join('')}</div>
+    <div class="sidebar-tabs" role="tablist" aria-label="${ui.sidebarView}">${tabs.map(tab => `<button id="sidebar-${tab}" class="sidebar-tab" role="tab" aria-controls="pane-${tab}">${labels[tab]}</button>`).join('')}</div>
     <section id="pane-pages" class="sidebar-pane" role="tabpanel" aria-labelledby="sidebar-pages"><div class="sidebar-section-heading" id="thumb-count"></div><div id="thumbnails" class="thumbnails"></div></section>
     <section id="pane-search" class="sidebar-pane" role="tabpanel" aria-labelledby="sidebar-search">
-      <label class="search-label" for="search-input">Find in document</label>
-      <input id="search-input" class="search-input" type="search" placeholder="Search text" autocomplete="off">
-      <div class="search-navigation"><div id="search-status" class="search-status" role="status" aria-live="polite">Enter text to search.</div>
-        <button id="previous-match" class="icon-button" aria-label="Previous match" title="Previous match (Shift+Enter)" disabled>↑</button>
-        <button id="next-match" class="icon-button" aria-label="Next match" title="Next match (Enter)" disabled>↓</button></div>
+      <label class="search-label" for="search-input">${ui.findInDocument}</label>
+      <input id="search-input" class="search-input" type="search" placeholder="${ui.searchText}" autocomplete="off">
+      <div class="search-navigation"><div id="search-status" class="search-status" role="status" aria-live="polite">${ui.enterSearchText}</div>
+        <button id="previous-match" class="icon-button" aria-label="${ui.previousMatch}" title="${ui.previousMatch} (Shift+Enter)" disabled>↑</button>
+        <button id="next-match" class="icon-button" aria-label="${ui.nextMatch}" title="${ui.nextMatch} (Enter)" disabled>↓</button></div>
       <div id="search-results" class="search-results"></div>
     </section>
-    <section id="pane-contents" class="sidebar-pane" role="tabpanel" aria-labelledby="sidebar-contents"><div id="outline" class="outline">Open a PDF to see its contents.</div></section>
+    <section id="pane-contents" class="sidebar-pane" role="tabpanel" aria-labelledby="sidebar-contents"><div id="outline" class="outline">${ui.openToSeeContents}</div></section>
   </div>`;
   function setTab(selected: SidebarTab) {
     for (const tab of tabs) {
@@ -54,8 +57,8 @@ export function mountThemeSwitch(node: HTMLElement, initial: { dark: boolean; in
     button.onclick = () => { set(!checked); change(checked); };
     set(checked); return { container, set };
   }
-  const invert = control('invert-images-switch', 'Invert images', initial.invertImages, onInvertImagesChange);
-  const dark = control('dark-mode-switch', 'Dark mode', initial.dark, value => { setDark(value); onDarkChange(value); });
+  const invert = control('invert-images-switch', ui.invertImages, initial.invertImages, onInvertImagesChange);
+  const dark = control('dark-mode-switch', ui.darkMode, initial.dark, value => { setDark(value); onDarkChange(value); });
   node.append(dark.container);
   function setDark(value: boolean) { dark.set(value); if (value) node.append(invert.container); else invert.container.remove(); }
   setDark(initial.dark);

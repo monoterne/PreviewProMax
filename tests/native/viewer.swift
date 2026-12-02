@@ -28,7 +28,7 @@ class Handler: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let result = message.body as? [String: Int] else { return }
         print("Native WKWebView: \(result)")
-        let pass = result["matches"] == expectedMatches && (result["fonts"] ?? 0) >= minimumFonts && (result["highlights"] ?? 0) > 0 && (!requirePinch || result["pinch"] == 1)
+        let pass = result["matches"] == expectedMatches && (result["fonts"] ?? 0) >= minimumFonts && (result["highlights"] ?? 0) > 0 && result["localized"] == 1 && (!requirePinch || result["pinch"] == 1)
         exit(pass ? 0 : 1)
     }
 }
@@ -38,6 +38,7 @@ config.setURLSchemeHandler(handler, forURLScheme: "tauri")
 config.userContentController.add(handler, name: "result")
 config.userContentController.addUserScript(WKUserScript(source: """
 let consumed = false;
+window.__PREVIEW_PRO_MAX_LANGUAGE__ = 'ru';
 window.__TAURI_INTERNALS__ = {
   metadata: {currentWindow: {label: 'main'}, currentWebview: {label: 'main'}}, transformCallback: () => 1,
   invoke: async command => {
@@ -79,9 +80,10 @@ setInterval(() => {
     return;
   }
   const status = document.querySelector('#search-status').textContent;
-  if (status === 'Searching…' || status === 'Enter text to search.') return;
+  if (status === 'Поиск…' || status === 'Введите текст для поиска') return;
   window.webkit.messageHandlers.result.postMessage({
     matches: document.querySelectorAll('.search-result').length,
+    localized: document.documentElement.lang === 'ru' && document.querySelector('#sidebar-search').textContent === 'Поиск' ? 1 : 0,
     pinch: window.__pinchSmooth ? 1 : 0,
     highlights: document.querySelectorAll('.search-match').length,
     fonts: [...document.fonts].filter(font => font.family.startsWith('g_') && font.status === 'loaded').length

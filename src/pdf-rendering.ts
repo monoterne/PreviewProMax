@@ -1,6 +1,7 @@
 import './compatibility';
 import { TextLayer, type PDFPageProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { darkenOutsideImages } from './dark-page';
+import { ui } from './i18n';
 
 type Viewport = ReturnType<PDFPageProxy['getViewport']>;
 
@@ -83,7 +84,7 @@ export async function renderLinks(page: PDFPageProxy, viewport: Viewport, naviga
     link.style.top = `${Math.min(top, bottom)}px`;
     link.style.width = `${Math.abs(right - left)}px`;
     link.style.height = `${Math.abs(bottom - top)}px`;
-    link.setAttribute('aria-label', annotation.title || 'PDF link');
+    link.setAttribute('aria-label', annotation.title || ui.pdfLink);
     const destination = annotation.dest;
     if (destination) {
       link.href = '#';
