@@ -1,4 +1,5 @@
 import { format, ui } from './i18n';
+import { isAnnotationColor } from './annotation-colors';
 
 export type DrawingTool = 'pencil' | 'rectangle' | 'circle' | 'eraser' | null;
 export type ShapeKind = Exclude<DrawingTool, 'eraser' | null>;
@@ -14,14 +15,13 @@ export type Drawing = {
 };
 
 const svgNamespace = 'http://www.w3.org/2000/svg';
-const colors = new Set(['#e24b46', '#2672d9', '#23834b', '#252525', '#ffffff']);
 export function validDrawing(value: unknown): value is Drawing {
   if (!value || typeof value !== 'object') return false;
   const item = value as Partial<Drawing>;
   return typeof item.id === 'string' && Number.isInteger(item.page) &&
     ['pencil', 'rectangle', 'circle'].includes(item.kind || '') &&
     [0, 90, 180, 270].includes(item.rotation ?? -1) &&
-    typeof item.color === 'string' && colors.has(item.color) &&
+    isAnnotationColor(item.color) &&
     typeof item.width === 'number' && item.width >= 1 && item.width <= 12 &&
     Array.isArray(item.points) && item.points.length >= 1 && item.points.length <= 10000 &&
     item.points.every(point => Array.isArray(point) && point.length === 2 &&

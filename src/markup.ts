@@ -1,12 +1,13 @@
-export type MarkupKind = 'yellow' | 'green' | 'blue' | 'pink' | 'underline' | 'strike';
-export type Markup = {
+export type MarkupStyle = { kind: 'highlight'; color: string } |
+  { kind: 'yellow' | 'green' | 'blue' | 'pink' | 'underline' | 'strike' };
+export type MarkupRange = {
   page: number;
   startItem: number;
   startOffset: number;
   endItem: number;
   endOffset: number;
-  kind: MarkupKind;
 };
+export type Markup = MarkupRange & MarkupStyle;
 export type TextItems = { divs: HTMLElement[]; strings: string[] };
 
 function offsetWithin(span: HTMLElement, container: Node, offset: number): number {
@@ -16,7 +17,7 @@ function offsetWithin(span: HTMLElement, container: Node, offset: number): numbe
   return prefix.toString().length;
 }
 
-export function selectedMarkup(range: Range, shell: HTMLElement, text: TextItems): Omit<Markup, 'kind'> | null {
+export function selectedMarkup(range: Range, shell: HTMLElement, text: TextItems): MarkupRange | null {
   let startItem = -1, endItem = -1, startOffset = 0, endOffset = 0;
   for (let i = 0; i < text.divs.length; i++) {
     const span = text.divs[i];
@@ -71,6 +72,7 @@ export function paintMarkup(shell: HTMLElement, text: TextItems, annotations: Ma
         if (!rect.width || !rect.height) continue;
         const mark = document.createElement('span');
         mark.className = `markup-mark markup-${item.kind}`;
+        if (item.kind === 'highlight') mark.style.backgroundColor = item.color;
         mark.style.left = `${(rect.left - bounds.left) / scaleX}px`;
         mark.style.top = `${(rect.top - bounds.top) / scaleY}px`;
         mark.style.width = `${rect.width / scaleX}px`;
@@ -82,7 +84,7 @@ export function paintMarkup(shell: HTMLElement, text: TextItems, annotations: Ma
   layer.appendChild(fragment);
 }
 
-export function overlaps(a: Omit<Markup, 'kind'>, b: Omit<Markup, 'kind'>) {
+export function overlaps(a: MarkupRange, b: MarkupRange) {
   if (a.page !== b.page) return false;
   const aStartsBeforeBEnds = a.startItem < b.endItem || (a.startItem === b.endItem && a.startOffset < b.endOffset);
   const bStartsBeforeAEnds = b.startItem < a.endItem || (b.startItem === a.endItem && b.startOffset < a.endOffset);

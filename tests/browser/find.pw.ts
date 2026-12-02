@@ -949,8 +949,8 @@ test('switching tabs releases a pending raster before the PDF worker responds', 
   });
 });
 
-test('selected text markup survives a page rerender and reload', async ({ page }) => {
-  await page.locator('.page-shell[data-page="1"] .textLayer span').first().evaluate(span => {
+test('highlighter shares the tool palette and keeps saved highlights', async ({ page }) => {
+  const selectSpan = (index: number) => page.locator('.page-shell[data-page="1"] .textLayer span').nth(index).evaluate(span => {
     const range = document.createRange();
     range.selectNodeContents(span);
     const selection = window.getSelection()!;
@@ -958,26 +958,62 @@ test('selected text markup survives a page rerender and reload', async ({ page }
     selection.addRange(range);
     span.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
   });
-  await page.getByRole('button', { name: 'Markup selected text' }).click();
-  const green = page.getByRole('button', { name: 'Highlight green' });
-  await expect(green).toHaveAttribute('title', 'Highlight green (Shift+G)');
-  await expect(green.locator('kbd')).toHaveText('⇧G');
-  await page.screenshot({ path: 'test-results/markup-shortcuts.png' });
-  await page.keyboard.press('Shift+G');
-  const markupToggle = page.locator('#markup-toggle');
-  await expect(markupToggle.locator('svg')).toBeHidden();
-  await expect(markupToggle).toHaveAttribute('aria-description', 'Highlight green');
-  await expect(markupToggle).toHaveCSS('background-color', 'rgba(110, 215, 143, 0.55)');
-  await expect(page.locator('.page-shell[data-page="1"] .markup-mark.markup-green').first()).toBeVisible();
+  const drawingToggle = page.getByRole('button', { name: 'Drawing tools', exact: true });
+  const colorPreview = page.getByRole('img', { name: 'Tool color', exact: true });
+  const markupToggle = page.getByRole('button', { name: 'Highlighter', exact: true });
+  const green = page.getByRole('button', { name: 'Green', exact: true });
+  const blue = page.getByRole('button', { name: 'Blue', exact: true });
+  const highlights = page.locator('.page-shell[data-page="1"] .markup-highlight');
+  await expect(markupToggle).toBeHidden();
+  await drawingToggle.click();
+  await green.click();
+  await expect(colorPreview).toHaveAttribute('aria-description', 'Green');
+  await expect(highlights).toHaveCount(0);
+  await green.press('Escape');
+  await selectSpan(0);
+  await drawingToggle.click();
+  expect(await page.locator('.drawing-tools button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label'))))
+    .toEqual(['Pencil', 'Rectangle', 'Circle', 'Highlighter', 'Eraser']);
   await markupToggle.click();
-  await page.getByRole('button', { name: 'Highlight blue' }).click();
-  await expect(markupToggle).toHaveCSS('background-color', 'rgba(105, 180, 255, 0.55)');
-  await page.screenshot({ path: 'test-results/markup-swatch.png' });
+  await expect(markupToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(green).toHaveAttribute('aria-pressed', 'true');
+  await expect(green).toHaveAttribute('title', 'Green (2 / Shift+G)');
+  await expect(green.locator('kbd')).toHaveText('2');
+  await page.screenshot({ path: 'test-results/markup-shortcuts.png' });
+  await page.keyboard.press('2');
+  await expect(highlights.first()).toHaveCSS('background-color', 'rgb(35, 131, 75)');
+  await expect(highlights.first()).toHaveCSS('opacity', '0.55');
+  await expect(markupToggle).toBeHidden();
+  await selectSpan(1);
+  await page.keyboard.press('Shift+B');
+  await expect(highlights.last()).toHaveCSS('background-color', 'rgb(38, 114, 217)');
+  await expect(colorPreview).toHaveAttribute('aria-description', 'Blue');
+  await page.keyboard.press('m');
+  await expect(blue).toBeFocused();
+  await expect(blue).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('m');
+  await expect(markupToggle).toBeFocused();
+  await expect(markupToggle).toHaveAttribute('aria-expanded', 'false');
+  await page.getByRole('button', { name: 'Reset color' }).press('Enter');
+  await expect(drawingToggle).toBeFocused();
+  await expect(colorPreview).toHaveAttribute('aria-description', 'No color selected');
+  const savedCount = await highlights.count();
+  await page.evaluate(() => {
+    const key = Object.keys(localStorage).find(key => key.startsWith('pdf-markup:'))!;
+    const stored = JSON.parse(localStorage.getItem(key)!);
+    const { color, ...range } = stored[0];
+    localStorage.setItem(key, JSON.stringify([...stored, { ...range, kind: 'pink' }]));
+  });
   await page.reload();
-  await expect(page.locator('.page-shell[data-page="1"] .markup-mark.markup-green').first()).toBeVisible();
+  await expect(highlights).toHaveCount(savedCount);
+  await expect(page.locator('.page-shell[data-page="1"] .markup-pink').first()).toHaveCSS('background-color', 'rgba(255, 135, 185, 0.55)');
 });
 
 test('pencil and shapes persist and the eraser removes a drawing', async ({ page }) => {
+  const drawingToggle = page.locator('#drawing-toggle');
+  const colorPreview = page.getByRole('img', { name: 'Tool color', exact: true });
+  const drawingPanel = page.locator('#drawing-menu');
+  const marks = page.locator('.page-shell[data-page="1"] .drawing-layer [data-drawing-id]');
   const drawingIcon = page.locator('#drawing-toggle svg');
   const pencilIcon = await drawingIcon.innerHTML();
   const expectToolIcon = async (tool: string) => {
@@ -991,17 +1027,44 @@ test('pencil and shapes persist and the eraser removes a drawing', async ({ page
     await page.mouse.move(bounds.x + endX, bounds.y + endY, { steps: 5 });
     await page.mouse.up();
   };
+  await expect(colorPreview).toHaveAttribute('aria-description', 'No color selected');
+  await expect(colorPreview.locator('svg')).toBeVisible();
+  const colorBounds = (await colorPreview.boundingBox())!;
+  const toolBounds = (await drawingToggle.boundingBox())!;
+  expect(colorBounds.x + colorBounds.width).toBeLessThan(toolBounds.x);
+  await colorPreview.click();
+  await expect(drawingPanel).toBeHidden();
   await page.keyboard.press('a');
   const pencil = page.getByRole('button', { name: 'Pencil', exact: true });
+  await expect(pencil).toBeFocused();
+  await expect(drawingPanel.locator('[data-draw-color] .shortcut-key')).toHaveText(['1', '2', '3', '4', '5', '6', '7']);
+  await expect(drawingPanel.locator('[data-draw-color][aria-pressed="true"]')).toHaveCount(0);
   await expect(pencil).toHaveAttribute('title', 'Pencil (P)');
   await expect(pencil.locator('kbd')).toHaveText('P');
   await page.screenshot({ path: 'test-results/drawing-shortcuts.png' });
   await page.keyboard.press('p');
   await expectToolIcon('pencil');
-  await expect(page.locator('#drawing-menu')).toBeHidden();
+  await expect(drawingPanel).toBeHidden();
+  await draw(40, 40, 110, 80);
+  await expect(page.locator('#toast')).toHaveText('Choose a drawing color first');
+  await expect(marks).toHaveCount(0);
   await page.keyboard.press('2');
+  await expect(page.locator('[data-draw-color="#23834b"]')).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('3');
   await page.keyboard.press('8');
+  await expect(page.locator('#drawing-width')).toHaveValue('2');
+  await page.keyboard.press('9');
+  await expect(page.locator('#drawing-width')).toHaveValue('4');
+  await page.keyboard.press('0');
   await expect(page.locator('[data-draw-color="#2672d9"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(colorPreview).toHaveCSS('background-color', 'rgb(38, 114, 217)');
+  await expect(colorPreview).toHaveAttribute('aria-description', 'Blue');
+  await expect(colorPreview.locator('svg')).toBeHidden();
+  await drawingToggle.click();
+  expect(await page.locator('.drawing-tools [data-draw-tool]:not([data-draw-tool="eraser"])')
+    .evaluateAll(buttons => buttons.map(button => getComputedStyle(button, '::after').backgroundColor)))
+    .toEqual(Array(3).fill('rgb(38, 114, 217)'));
+  await pencil.press('Escape');
   await expect(page.locator('#drawing-width')).toHaveValue('8');
   await draw(40, 40, 110, 80);
   await page.keyboard.press('r');
@@ -1009,16 +1072,26 @@ test('pencil and shapes persist and the eraser removes a drawing', async ({ page
   await draw(140, 50, 230, 120);
   await page.keyboard.press('c');
   await expectToolIcon('circle');
+  await colorPreview.click();
+  await expect(drawingPanel).toBeHidden();
+  await drawingToggle.click();
+  await page.keyboard.press('4');
+  await expect(colorPreview).toHaveAttribute('aria-description', 'Yellow');
+  await expect(drawingPanel).toBeVisible();
+  await expect(page.locator('[data-draw-color="#d8a600"]')).toHaveAttribute('aria-pressed', 'true');
+  await drawingToggle.press('Escape');
   await draw(250, 50, 330, 130);
-  await expect(page.locator('.page-shell[data-page="1"] .drawing-layer [data-drawing-id]')).toHaveCount(3);
+  await expect(marks).toHaveCount(3);
   await page.locator('#rotate').click();
-  await expect(page.locator('.page-shell[data-page="1"] .drawing-layer [data-drawing-id]')).toHaveCount(3);
+  await expect(marks).toHaveCount(3);
   await page.reload();
-  await expect(page.locator('.page-shell[data-page="1"] .drawing-layer [data-drawing-id]')).toHaveCount(3);
+  await expect(marks).toHaveCount(3);
+  await expect(page.locator('.page-shell[data-page="1"] .drawing-layer ellipse[stroke="#d8a600"]')).toBeVisible();
   await page.keyboard.press('e');
   await expectToolIcon('eraser');
+  await expect(colorPreview).toHaveAttribute('aria-description', 'No color selected');
   await page.locator('.page-shell[data-page="1"] rect.drawing-hit').click();
-  await expect(page.locator('.page-shell[data-page="1"] .drawing-layer [data-drawing-id]')).toHaveCount(2);
+  await expect(marks).toHaveCount(2);
   await page.keyboard.press('x');
   await expect(drawingIcon).toHaveJSProperty('innerHTML', pencilIcon);
   await expect(page.locator('#drawing-toggle')).not.toHaveClass(/selected/);

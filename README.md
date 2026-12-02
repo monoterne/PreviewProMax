@@ -126,11 +126,11 @@ On launch, previously open windows reopen with their PDF tabs, selected tab, pag
 | Pencil | P | P |
 | Rectangle | R | R |
 | Circle | C | C |
+| Show or hide Highlighter options | M | M |
 | Eraser | E | E |
-| Drawing color (red / blue / green / black / white) | 1 / 2 / 3 / 4 / 5 | 1 / 2 / 3 / 4 / 5 |
-| Drawing line width (thin / medium / thick) | 6 / 7 / 8 | 6 / 7 / 8 |
+| Tool color (red / green / blue / yellow / pink / black / white) | 1 / 2 / 3 / 4 / 5 / 6 / 7 | 1 / 2 / 3 / 4 / 5 / 6 / 7 |
+| Drawing line width (thin / medium / thick) | 8 / 9 / 0 | 8 / 9 / 0 |
 | Stop drawing | X | X |
-| Toggle Markup | M | M |
 | Highlight yellow | Shift+Y | Shift+Y |
 | Highlight green | Shift+G | Shift+G |
 | Highlight blue | Shift+B | Shift+B |
