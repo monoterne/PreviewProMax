@@ -6,6 +6,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import './style.css';
 import { pickDocumentPaths, readDocument, onOpenPath, onMenuAction, newWindow, closeWindow, windowReady, getSessions, saveSession, archiveSession, restoreSessionFrame, type OpenedDocument, type SavedTab, type SavedWindow } from './desktop';
+import { format, plural, ui } from './i18n';
 import { mountApp } from './app-shell';
 import { releaseCanvas, releaseCanvases, renderLinks, renderRaster, renderText, type PdfDestination } from './pdf-rendering';
 import { mountZoom, type ZoomPoint } from './zoom';
@@ -81,7 +82,7 @@ type DocumentTab = {
 };
 let nextDocumentId = 1;
 function emptyDocumentTab(): DocumentTab {
-  return { id: String(nextDocumentId++), name: 'New tab', path: null, pdf: null, page: 1, zoom: 1.25,
+  return { id: String(nextDocumentId++), name: ui.newTab, path: null, pdf: null, page: 1, zoom: 1.25,
     rotation: 0, fit: true, dimensions: [], top: 0, left: 0, query: '', activeQuery: '',
     searchState: 'idle', hits: [], selected: -1, sidebarTab: 'pages', thumbnailTop: 0, resultsTop: 0, annotationKey: '' };
 }
@@ -106,8 +107,8 @@ function renderRecentWindows() {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'recent-window';
-    const names = saved.tabs.map(tab => tab.path.split(/[\\/]/).pop() || 'Document');
-    button.textContent = names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ');
+    const names = saved.tabs.map(tab => tab.path.split(/[\\/]/).pop() || ui.document);
+    button.textContent = names.length > 3 ? plural(ui.moreDocuments, names.length - 3, { names: names.slice(0, 3).join(', ') }) : names.join(', ');
     button.title = names.join('\n');
     button.addEventListener('click', () => { void queueOpen(() => restoreSavedWindow(saved)); });
     list.appendChild(button);
@@ -236,7 +237,7 @@ function toast(message: string, duration = 3500) {
 function requestPassword(wrongPassword: boolean): Promise<string | null> {
   const dialog = $<HTMLDialogElement>('#password-dialog');
   const input = $<HTMLInputElement>('#pdf-password');
-  $('#password-message').textContent = wrongPassword ? 'Incorrect password. Try again.' : 'Enter the password for this PDF.';
+  $('#password-message').textContent = wrongPassword ? ui.incorrectPassword : ui.enterPassword;
   input.value = '';
   dialog.returnValue = '';
   dialog.showModal();
@@ -425,7 +426,7 @@ function rebuildPages() {
     const shell = document.createElement('section');
     shell.className = 'page-shell';
     shell.dataset.page = String(i + 1);
-    shell.setAttribute('aria-label', `Page ${i + 1}`);
+    shell.setAttribute('aria-label', format(ui.page, { page: i + 1 }));
     shell.innerHTML = `<div class="page-loading"></div><div class="page-number-label">${i + 1}</div>`;
     pages.appendChild(shell);
   }
@@ -495,7 +496,7 @@ async function renderPageContent(shell: HTMLElement, signal: AbortSignal) {
     }).catch(error => console.error('Unable to load page links:', error)));
   } catch (error) {
     if (signal.aborted) return;
-    shell.querySelector('.page-loading')?.replaceChildren('Unable to render this page');
+    shell.querySelector('.page-loading')?.replaceChildren(ui.unableToRenderPage);
     console.error(error);
   }
 }
@@ -573,11 +574,11 @@ function highlightVisibleText(shell: HTMLElement) {
 }
 function updateSearchStatus() {
   const status = $('#search-status');
-  if (searchState === 'failed') status.textContent = 'Unable to search this document.';
-  else if (searchState === 'searching') status.textContent = 'Searching…';
+  if (searchState === 'failed') status.textContent = ui.unableToSearchDocument;
+  else if (searchState === 'searching') status.textContent = ui.searching;
   else status.textContent = hits.length
-    ? selectedHitIndex >= 0 ? `${selectedHitIndex + 1} of ${hits.length} matches` : `${hits.length} ${hits.length === 1 ? 'match' : 'matches'}`
-    : activeSearchQuery ? 'No matches found' : 'Enter text to search.';
+    ? selectedHitIndex >= 0 ? format(ui.selectedMatch, { current: selectedHitIndex + 1, total: hits.length }) : plural(ui.matchCount, hits.length)
+    : activeSearchQuery ? ui.noMatches : ui.enterSearchText;
   $<HTMLButtonElement>('#previous-match').disabled = !hits.length;
   $<HTMLButtonElement>('#next-match').disabled = !hits.length;
 }
@@ -649,7 +650,7 @@ function makeThumbnails() {
     const button = document.createElement('button');
     button.className = 'thumbnail';
     button.dataset.page = String(i);
-    button.setAttribute('aria-label', `Page ${i}`);
+    button.setAttribute('aria-label', format(ui.page, { page: i }));
     button.innerHTML = `<div class="thumbnail-paper"><span class="thumbnail-placeholder"></span></div><span class="thumbnail-number">${i}</span>`;
     setThumbnailSize(button, pageDimensions(i - 1));
     button.addEventListener('click', () => goToPage(i));
@@ -672,7 +673,7 @@ function makeThumbnails() {
     }
   }, { root: thumbs, rootMargin: '300px 0px' });
   thumbs.querySelectorAll('.thumbnail').forEach(el => thumbObserver!.observe(el));
-  $('#thumb-count').textContent = `${pdf.numPages} ${pdf.numPages === 1 ? 'page' : 'pages'}`;
+  $('#thumb-count').textContent = plural(ui.pageCount, pdf.numPages);
   updatePageUi();
 }
 async function renderThumbnail(button: HTMLElement, signal: AbortSignal) {
@@ -695,7 +696,8 @@ async function renderThumbnail(button: HTMLElement, signal: AbortSignal) {
   finally { if (button.dataset.rendered === 'loading') button.dataset.rendered = ''; }
 }
 function showOpenError(error: unknown) {
-  toast(error instanceof Error ? error.message : String(error), 6000);
+  console.error(error);
+  toast(ui.unableToOpenFile, 6000);
 }
 function queueOpen(work: () => Promise<void>) {
   openQueue = openQueue.then(work).catch(showOpenError);
@@ -728,8 +730,8 @@ async function loadDocument(file: OpenedDocument, saved?: SavedTab) {
     if (passwordCanceled) return;
     console.error(error);
     const message = error instanceof Error && error.name === 'PasswordException'
-      ? 'This PDF is password protected.'
-      : 'This file is not a supported PDF. Choose a PDF document.';
+      ? ui.passwordProtected
+      : ui.unsupportedPdf;
     toast(message, 6000);
     return;
   }
@@ -760,13 +762,13 @@ async function loadDocument(file: OpenedDocument, saved?: SavedTab) {
   } catch (error) {
     await loaded.loadingTask.destroy();
     console.error(error);
-    toast(error instanceof Error ? error.message : 'Unable to open PDF.');
+    toast(ui.unableToOpenPdf);
   }
 }
 async function pickDocument() {
   try {
     await openPaths(await pickDocumentPaths());
-  } catch (error) { toast(error instanceof Error ? error.message : 'Unable to open file.'); }
+  } catch (error) { showOpenError(error); }
 }
 
 async function restoreSavedWindow(saved: SavedWindow, startup = false) {
@@ -794,7 +796,7 @@ async function restoreSavedWindow(saved: SavedWindow, startup = false) {
     restoringSession = false;
     queueSessionSave();
   }
-  if (unavailable) toast(`${unavailable} previously open file${unavailable === 1 ? '' : 's'} could not be opened.`, 6000);
+  if (unavailable) toast(plural(ui.unavailableFiles, unavailable), 6000);
 }
 
 async function searchDocument() {
@@ -828,7 +830,7 @@ async function searchDocument() {
 }
 function renderSearchResults() {
   updateSearchStatus();
-  $('#search-results').innerHTML = hits.map((hit, index) => `<button class="search-result${index === selectedHitIndex ? ' active' : ''}" type="button" aria-current="${index === selectedHitIndex}" data-index="${index}"><span class="search-result-location">Page ${hit.page} · match ${hit.occurrence}</span><span class="search-snippet">${escapeHtml(hit.snippet.slice(0, hit.matchStart))}<mark>${escapeHtml(hit.snippet.slice(hit.matchStart, hit.matchEnd))}</mark>${escapeHtml(hit.snippet.slice(hit.matchEnd))}</span></button>`).join('');
+  $('#search-results').innerHTML = hits.map((hit, index) => `<button class="search-result${index === selectedHitIndex ? ' active' : ''}" type="button" aria-current="${index === selectedHitIndex}" data-index="${index}"><span class="search-result-location">${format(ui.pageMatch, { page: hit.page, match: hit.occurrence })}</span><span class="search-snippet">${escapeHtml(hit.snippet.slice(0, hit.matchStart))}<mark>${escapeHtml(hit.snippet.slice(hit.matchStart, hit.matchEnd))}</mark>${escapeHtml(hit.snippet.slice(hit.matchEnd))}</span></button>`).join('');
   renderedPages.forEach(highlightVisibleText);
 }
 
@@ -880,7 +882,13 @@ window.addEventListener('storage', event => {
 });
 tabBar = mountDocumentTabs($('#document-tabs-root'), activateDocumentTab, id => { void closeDocumentTab(id); }, newDocumentTab);
 tabBar.update(documentTabs, activeDocumentId);
-$('#new-window').addEventListener('click', () => { void newWindow().catch(error => toast(String(error))); });
+function openNewWindow() {
+  void newWindow().catch(error => {
+    console.error(error);
+    toast(ui.unableToOpenNewWindow);
+  });
+}
+$('#new-window').addEventListener('click', openNewWindow);
 $('#search-toggle').addEventListener('click', () => { setSidebar(true); showTab('search'); });
 let searchTimer: number | undefined;
 $<HTMLInputElement>('#search-input').addEventListener('input', () => {
@@ -941,7 +949,7 @@ if (desktopWindow) {
 }
 window.addEventListener('keydown', event => {
   if (event.key === 'Escape' && annotationTools.dismissDrawing()) return;
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'n') { event.preventDefault(); void newWindow().catch(error => toast(String(error))); return; }
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'n') { event.preventDefault(); openNewWindow(); return; }
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 't') { event.preventDefault(); newDocumentTab(); return; }
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'w') { event.preventDefault(); void closeDocumentTab(activeDocumentId); return; }
   if (event.ctrlKey && event.key === 'Tab') {

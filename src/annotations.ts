@@ -1,3 +1,4 @@
+import { format, ui } from './i18n';
 import { mountDropdown } from './dropdown';
 import { selectedMarkup, paintMarkup, overlaps, type Markup, type MarkupKind } from './markup';
 import { circleEnd, paintDrawings, pointOnPage, updateDrawing, validDrawing, type Drawing, type DrawingTool } from './drawings';
@@ -53,7 +54,7 @@ export function mountAnnotations(options: AnnotationOptions) {
   }
   function saveDrawings() {
     try { localStorage.setItem(drawingKey, JSON.stringify(drawings)); }
-    catch { toast('Unable to save drawings.'); }
+    catch { toast(ui.unableToSaveDrawings); }
     repaintDrawings();
   }
   function captureSelectedText() {
@@ -79,12 +80,12 @@ export function mountAnnotations(options: AnnotationOptions) {
     const button = (event.target as Element).closest<HTMLButtonElement>('[data-markup]');
     if (!button) return;
     captureSelectedText();
-    if (!selectedText.length) { toast('Select text in the PDF first.'); return; }
+    if (!selectedText.length) { toast(ui.selectTextFirst); return; }
     const kind = button.dataset.markup as MarkupKind | 'remove';
     if (kind === 'remove') annotations = annotations.filter(mark => !selectedText.some(item => overlaps(mark, item)));
     else annotations.push(...selectedText.map(item => ({ ...item, kind })));
     try { localStorage.setItem(annotationKey, JSON.stringify(annotations)); }
-    catch { toast('Unable to save markup.'); }
+    catch { toast(ui.unableToSaveMarkup); }
     repaintAnnotations();
     window.getSelection()?.removeAllRanges();
     selectedText = [];
@@ -98,7 +99,7 @@ export function mountAnnotations(options: AnnotationOptions) {
     activeDrawing = null;
     drawingTool = tool;
     $('#drawing-toggle').classList.toggle('selected', !!tool);
-    $('#drawing-toggle').setAttribute('aria-label', tool ? `Drawing tools: ${tool} active` : 'Drawing tools');
+    $('#drawing-toggle').setAttribute('aria-label', tool ? format(ui.activeDrawingTool, { tool: ui[tool] }) : ui.drawingTools);
     document.querySelectorAll<HTMLButtonElement>('[data-draw-tool]').forEach(button => {
       button.setAttribute('aria-pressed', String(button.dataset.drawTool === tool));
     });

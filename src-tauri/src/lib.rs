@@ -10,6 +10,8 @@ use tauri::{Emitter, Manager, WebviewWindow, WebviewWindowBuilder, Window};
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod macos_menu;
 mod window_frame;
 use window_frame::WindowFrame;
 
@@ -339,7 +341,7 @@ fn take_pending_document(
 #[tauri::command]
 async fn read_document(path: String) -> Result<Response, String> {
     if !is_file(&path) {
-        return Err("Please choose a file.".into());
+        return Err("Expected a file".into());
     }
     let bytes = tauri::async_runtime::spawn_blocking(move || std::fs::read(path))
         .await
@@ -348,85 +350,20 @@ async fn read_document(path: String) -> Result<Response, String> {
     Ok(Response::new(bytes))
 }
 
-#[cfg(target_os = "macos")]
-fn desktop_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem as Native, Submenu, WINDOW_SUBMENU_ID};
-    Menu::with_items(
-        app,
-        &[
-            &Submenu::with_items(
-                app,
-                "Preview Pro Max",
-                true,
-                &[
-                    &Native::about(app, None, None)?,
-                    &Native::separator(app)?,
-                    &Native::services(app, None)?,
-                    &Native::separator(app)?,
-                    &Native::hide(app, None)?,
-                    &Native::hide_others(app, None)?,
-                    &Native::separator(app)?,
-                    &MenuItem::with_id(
-                        app,
-                        "quit",
-                        "Quit Preview Pro Max",
-                        true,
-                        Some("CmdOrCtrl+Q"),
-                    )?,
-                ],
-            )?,
-            &Submenu::with_items(
-                app,
-                "File",
-                true,
-                &[
-                    &MenuItem::with_id(app, "new-tab", "New Tab", true, Some("CmdOrCtrl+T"))?,
-                    &MenuItem::with_id(app, "new-window", "New Window", true, Some("CmdOrCtrl+N"))?,
-                    &MenuItem::with_id(app, "open", "Open…", true, Some("CmdOrCtrl+O"))?,
-                    &Native::separator(app)?,
-                    &MenuItem::with_id(app, "close-tab", "Close Tab", true, Some("CmdOrCtrl+W"))?,
-                    &MenuItem::with_id(
-                        app,
-                        "close-window",
-                        "Close Window",
-                        true,
-                        Some("CmdOrCtrl+Shift+W"),
-                    )?,
-                ],
-            )?,
-            &Submenu::with_items(
-                app,
-                "Edit",
-                true,
-                &[
-                    &Native::undo(app, None)?,
-                    &Native::redo(app, None)?,
-                    &Native::separator(app)?,
-                    &Native::cut(app, None)?,
-                    &Native::copy(app, None)?,
-                    &Native::paste(app, None)?,
-                    &Native::select_all(app, None)?,
-                    &Native::separator(app)?,
-                    &MenuItem::with_id(app, "find", "Find…", true, Some("CmdOrCtrl+F"))?,
-                ],
-            )?,
-            &Submenu::with_id_and_items(
-                app,
-                WINDOW_SUBMENU_ID,
-                "Window",
-                true,
-                &[
-                    &Native::minimize(app, None)?,
-                    &Native::maximize(app, None)?,
-                    &Native::fullscreen(app, None)?,
-                ],
-            )?,
-        ],
-    )
-}
-
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let language = objc2::rc::autoreleasepool(|_| macos_menu::language());
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::<tauri::Wry>::new("app-language")
+            .js_init_script(format!(
+                "window.__PREVIEW_PRO_MAX_LANGUAGE__ = {language:?};"
+            ))
+            .build(),
+    );
+
+    builder
         .manage(PendingDocuments::default())
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             let paths: Vec<_> = args
@@ -454,7 +391,7 @@ pub fn run() {
             archive_session,
             restore_session_frame
         ])
-        .setup(|app| {
+        .setup(move |app| {
             let manager = SessionManager::new(app.handle());
             let restore = {
                 let data = manager.data.lock().unwrap();
@@ -479,7 +416,7 @@ pub fn run() {
             }
             #[cfg(target_os = "macos")]
             {
-                app.set_menu(desktop_menu(app.handle())?)?;
+                app.set_menu(macos_menu::build(app.handle(), language)?)?;
                 macos::install_tiling_shortcuts(app.handle().clone());
             }
             for arg in std::env::args_os().skip(1) {

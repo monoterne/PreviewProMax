@@ -1,7 +1,9 @@
+import { format, ui } from './i18n';
+
 export type DocumentTabLabel = { id: string; name: string };
 
 export function mountDocumentTabs(node: HTMLElement, onSelect: (id: string) => void, onClose: (id: string) => void, onNew: () => void) {
-  node.innerHTML = '<div class="document-tabs"><div class="document-tab-list" role="tablist" aria-label="Open documents"></div><button id="new-tab" class="icon-button" aria-label="New tab" title="New tab (⌘/Ctrl+T)">+</button></div>';
+  node.innerHTML = `<div class="document-tabs"><div class="document-tab-list" role="tablist" aria-label="${ui.openDocuments}"></div><button id="new-tab" class="icon-button" aria-label="${ui.newTab}" title="${ui.newTab} (⌘/Ctrl+T)">+</button></div>`;
   node.querySelector<HTMLButtonElement>('#new-tab')!.onclick = onNew;
   const list = node.querySelector<HTMLElement>('.document-tab-list')!;
   const nodes = new Map<string, HTMLElement>();
@@ -29,7 +31,7 @@ export function mountDocumentTabs(node: HTMLElement, onSelect: (id: string) => v
         title.id = `document-tab-${tab.id}`; title.textContent = tab.name; title.title = tab.name;
         title.dataset.state = tab.id === active ? 'active' : 'inactive';
         title.setAttribute('aria-selected', String(tab.id === active)); title.tabIndex = tab.id === active ? 0 : -1;
-        element.querySelector('.document-tab-close')!.setAttribute('aria-label', `Close ${tab.name}`);
+        element.querySelector('.document-tab-close')!.setAttribute('aria-label', format(ui.closeDocument, { name: tab.name }));
       }
       document.querySelector('#viewer')?.setAttribute('aria-labelledby', `document-tab-${active}`);
     },

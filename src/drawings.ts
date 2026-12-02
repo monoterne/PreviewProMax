@@ -1,3 +1,5 @@
+import { format, ui } from './i18n';
+
 export type DrawingTool = 'pencil' | 'rectangle' | 'circle' | 'eraser' | null;
 export type ShapeKind = Exclude<DrawingTool, 'eraser' | null>;
 export type Point = [number, number];
@@ -97,7 +99,7 @@ export function paintDrawings(shell: HTMLElement, drawings: Drawing[], rotation:
     layer.classList.add('drawing-layer');
     layer.setAttribute('viewBox', '0 0 1000 1000');
     layer.setAttribute('preserveAspectRatio', 'none');
-    layer.setAttribute('aria-label', `Drawings on page ${shell.dataset.page}`);
+    layer.setAttribute('aria-label', format(ui.drawingsOnPage, { page: Number(shell.dataset.page) }));
     content.appendChild(layer);
   }
   layer.classList.toggle('drawing-active', !!tool);
