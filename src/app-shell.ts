@@ -100,7 +100,7 @@ export function mountApp(app: HTMLDivElement) {
       <button id="open-button" class="open-button" aria-label="${ui.openPdf}">${icon('folder', 16)}<span>${ui.open}</span></button>
     </div>
   </header>
-  <div class="document-bar"><div id="document-tabs-root"></div><button id="new-window" class="icon-button" aria-label="${ui.newWindow}" title="${ui.newWindow} (⌘/Ctrl+N)">${icon('window')}</button></div>
+  <div class="document-bar"><div id="document-tabs-root"></div><button id="new-window" class="icon-button" aria-label="${ui.newWindow}">${icon('window')}</button></div>
   <div class="workspace">
     <aside class="sidebar" id="sidebar" aria-label="${ui.documentNavigation}" hidden><div id="sidebar-tabs-root"></div></aside>
     <main id="viewer" class="viewer" role="tabpanel">

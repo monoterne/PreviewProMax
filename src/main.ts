@@ -16,6 +16,7 @@ import { type SearchHit } from './search';
 import { searchPdf } from './pdf-search';
 import { renderOutline } from './outline';
 import { mountAnnotations } from './annotations';
+import { mountShortcuts, shortcutHint } from './shortcuts';
 import type { SidebarTab } from './controls';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -972,26 +973,92 @@ if (desktopWindow) {
   void Promise.all([desktopWindow.onMoved(saveFrame), desktopWindow.onResized(saveFrame)])
     .catch(error => console.error('Unable to listen for window geometry changes:', error));
 }
-window.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && annotationTools.dismissDrawing()) return;
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'n') { event.preventDefault(); openNewWindow(); return; }
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 't') { event.preventDefault(); newDocumentTab(); return; }
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'w') { event.preventDefault(); void closeDocumentTab(activeDocumentId); return; }
-  if (event.ctrlKey && event.key === 'Tab') {
-    event.preventDefault();
-    const index = documentTabs.findIndex(tab => tab.id === activeDocumentId);
-    activateDocumentTab(documentTabs[(index + (event.shiftKey ? -1 : 1) + documentTabs.length) % documentTabs.length].id);
-    return;
-  }
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'o') { event.preventDefault(); pickDocument(); }
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') { event.preventDefault(); if (pdf) { setSidebar(true); showTab('search'); } }
-  if ((event.metaKey || event.ctrlKey) && (event.key === '+' || event.key === '=')) { event.preventDefault(); commitZoomPreview(); setZoom(zoom + 0.15); }
-  if ((event.metaKey || event.ctrlKey) && event.key === '-') { event.preventDefault(); commitZoomPreview(); setZoom(zoom - 0.15); }
-  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-    (event.target instanceof Element && event.target.closest('input, textarea, button, [role=tab], [contenteditable=true]'))) return;
-  if (event.key === 'ArrowRight' || event.key === 'PageDown') { event.preventDefault(); goToPage(currentPage + 1); }
-  if (event.key === 'ArrowLeft' || event.key === 'PageUp') { event.preventDefault(); goToPage(currentPage - 1); }
+const shortcuts = mountShortcuts();
+for (const [selector, keys] of Object.entries({
+  '#open-button, #welcome-open': ['Mod+O'],
+  '#new-tab': ['Mod+T'],
+  '#new-window': ['Mod+N'],
+  '#sidebar-toggle': ['B'],
+  '#search-toggle, #sidebar-search': ['Mod+F'],
+  '#previous-page': ['PageUp', 'ArrowLeft'],
+  '#next-page': ['PageDown', 'ArrowRight'],
+  '#zoom-out': ['Mod+Minus'],
+  '#zoom-in': ['Mod+Plus', 'Mod+Equals'],
+  '#fit-width': ['V'],
+  '#rotate': ['Shift+R'],
+  '#dark-mode-toggle': ['D'],
+  '#light-pages-toggle': ['L'],
+  '#invert-images-toggle': ['I'],
+  '#drawing-toggle': ['A'],
+  '#markup-toggle': ['M'],
+})) shortcuts.button(selector, keys);
+
+for (const [selector, key] of Object.entries({
+  '[data-draw-tool="pencil"]': 'P',
+  '[data-draw-tool="rectangle"]': 'R',
+  '[data-draw-tool="circle"]': 'C',
+  '[data-draw-tool="eraser"]': 'E',
+  '[data-markup="yellow"]': 'Shift+Y',
+  '[data-markup="green"]': 'Shift+G',
+  '[data-markup="blue"]': 'Shift+B',
+  '[data-markup="pink"]': 'Shift+P',
+  '[data-markup="underline"]': 'U',
+  '[data-markup="strike"]': 'S',
+  '[data-markup="remove"]': 'Shift+Backspace',
+})) shortcuts.button(selector, [key], () => !!pdf);
+
+const drawingOptionsAvailable = () => !!pdf &&
+  (!$('#drawing-menu').hidden || $('#drawing-toggle').classList.contains('selected'));
+shortcuts.button('#drawing-done', ['X'], drawingOptionsAvailable);
+document.querySelectorAll<HTMLButtonElement>('[data-draw-color]').forEach((button, index) => {
+  const keys = [String(index + 1)];
+  shortcutHint(button, keys);
+  shortcuts.add(keys, () => {
+    if (!drawingOptionsAvailable()) return false;
+    button.click();
+  });
 });
+const drawingWidth = $<HTMLSelectElement>('#drawing-width');
+shortcutHint(drawingWidth, ['6', '7', '8']);
+Array.from(drawingWidth.options).forEach((option, index) => {
+  const key = String(index + 6);
+  option.textContent += ` (${key})`;
+  shortcuts.add([key], () => {
+    if (!drawingOptionsAvailable()) return false;
+    drawingWidth.value = option.value;
+    drawingWidth.dispatchEvent(new Event('change'));
+  });
+});
+
+for (const [tab, key] of [['pages', 'T'], ['contents', 'O']] as const) {
+  shortcutHint($(`#sidebar-${tab}`), [key]);
+  shortcuts.add([key], () => {
+    if (!pdf) return false;
+    setSidebar(true);
+    showTab(tab);
+  });
+}
+shortcutHint(pageNumber, ['G']);
+shortcuts.add(['G'], () => {
+  if (!pdf) return false;
+  pageNumber.focus();
+  pageNumber.select();
+});
+shortcutHint($('#previous-match'), ['Shift+Enter', 'Shift+F3']);
+shortcutHint($('#next-match'), ['Enter', 'F3']);
+shortcuts.add(['Shift+F3'], () => moveSearchHit(-1));
+shortcuts.add(['F3'], () => moveSearchHit(1));
+shortcutHint($('#password-cancel'), ['Escape']);
+shortcutHint($('#password-dialog [value="open"]'), ['Enter']);
+shortcuts.add(['Escape'], annotationTools.dismissDrawing);
+shortcuts.add(['Mod+W'], () => { void closeDocumentTab(activeDocumentId); });
+shortcuts.add(['Mod+Shift+W'], () => { void closeWindow().catch(console.error); });
+for (const [key, direction] of [['Ctrl+Tab', 1], ['Ctrl+Shift+Tab', -1]] as const) {
+  shortcuts.add([key], () => {
+    const index = documentTabs.findIndex(tab => tab.id === activeDocumentId);
+    activateDocumentTab(documentTabs[(index + direction + documentTabs.length) % documentTabs.length].id);
+  });
+}
 void onMenuAction(action => {
   if (action === 'new-tab') newDocumentTab();
   if (action === 'close-tab') void closeDocumentTab(activeDocumentId);

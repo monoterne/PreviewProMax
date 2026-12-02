@@ -959,16 +959,30 @@ test('selected text markup survives a page rerender and reload', async ({ page }
     span.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
   });
   await page.getByRole('button', { name: 'Markup selected text' }).click();
-  await page.getByRole('button', { name: 'Highlight green' }).click();
+  const green = page.getByRole('button', { name: 'Highlight green' });
+  await expect(green).toHaveAttribute('title', 'Highlight green (Shift+G)');
+  await expect(green.locator('kbd')).toHaveText('⇧G');
+  await page.screenshot({ path: 'test-results/markup-shortcuts.png' });
+  await page.keyboard.press('Shift+G');
+  const markupToggle = page.locator('#markup-toggle');
+  await expect(markupToggle.locator('svg')).toBeHidden();
+  await expect(markupToggle).toHaveAttribute('aria-description', 'Highlight green');
+  await expect(markupToggle).toHaveCSS('background-color', 'rgba(110, 215, 143, 0.55)');
   await expect(page.locator('.page-shell[data-page="1"] .markup-mark.markup-green').first()).toBeVisible();
+  await markupToggle.click();
+  await page.getByRole('button', { name: 'Highlight blue' }).click();
+  await expect(markupToggle).toHaveCSS('background-color', 'rgba(105, 180, 255, 0.55)');
+  await page.screenshot({ path: 'test-results/markup-swatch.png' });
   await page.reload();
   await expect(page.locator('.page-shell[data-page="1"] .markup-mark.markup-green').first()).toBeVisible();
 });
 
 test('pencil and shapes persist and the eraser removes a drawing', async ({ page }) => {
-  const choose = async (name: string) => {
-    await page.getByRole('button', { name: /Drawing tools/ }).click();
-    await page.getByRole('button', { name, exact: true }).click();
+  const drawingIcon = page.locator('#drawing-toggle svg');
+  const pencilIcon = await drawingIcon.innerHTML();
+  const expectToolIcon = async (tool: string) => {
+    const icon = await page.locator(`[data-draw-tool="${tool}"] svg`).innerHTML();
+    await expect(drawingIcon).toHaveJSProperty('innerHTML', icon);
   };
   const draw = async (startX: number, startY: number, endX: number, endY: number) => {
     const bounds = (await page.locator('.page-shell[data-page="1"] .drawing-layer').boundingBox())!;
@@ -977,20 +991,61 @@ test('pencil and shapes persist and the eraser removes a drawing', async ({ page
     await page.mouse.move(bounds.x + endX, bounds.y + endY, { steps: 5 });
     await page.mouse.up();
   };
-  await choose('Pencil');
+  await page.keyboard.press('a');
+  const pencil = page.getByRole('button', { name: 'Pencil', exact: true });
+  await expect(pencil).toHaveAttribute('title', 'Pencil (P)');
+  await expect(pencil.locator('kbd')).toHaveText('P');
+  await page.screenshot({ path: 'test-results/drawing-shortcuts.png' });
+  await page.keyboard.press('p');
+  await expectToolIcon('pencil');
+  await expect(page.locator('#drawing-menu')).toBeHidden();
+  await page.keyboard.press('2');
+  await page.keyboard.press('8');
+  await expect(page.locator('[data-draw-color="#2672d9"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#drawing-width')).toHaveValue('8');
   await draw(40, 40, 110, 80);
-  await choose('Rectangle');
+  await page.keyboard.press('r');
+  await expectToolIcon('rectangle');
   await draw(140, 50, 230, 120);
-  await choose('Circle');
+  await page.keyboard.press('c');
+  await expectToolIcon('circle');
   await draw(250, 50, 330, 130);
   await expect(page.locator('.page-shell[data-page="1"] .drawing-layer [data-drawing-id]')).toHaveCount(3);
   await page.locator('#rotate').click();
   await expect(page.locator('.page-shell[data-page="1"] .drawing-layer [data-drawing-id]')).toHaveCount(3);
   await page.reload();
   await expect(page.locator('.page-shell[data-page="1"] .drawing-layer [data-drawing-id]')).toHaveCount(3);
-  await choose('Eraser');
+  await page.keyboard.press('e');
+  await expectToolIcon('eraser');
   await page.locator('.page-shell[data-page="1"] rect.drawing-hit').click();
   await expect(page.locator('.page-shell[data-page="1"] .drawing-layer [data-drawing-id]')).toHaveCount(2);
+  await page.keyboard.press('x');
+  await expect(drawingIcon).toHaveJSProperty('innerHTML', pencilIcon);
+  await expect(page.locator('#drawing-toggle')).not.toHaveClass(/selected/);
+});
+
+test('viewer shortcuts leave text entry alone and follow control availability', async ({ page }) => {
+  const dark = page.locator('#dark-mode-toggle');
+  const lightPages = page.locator('#light-pages-toggle');
+  await expect(dark).toHaveAttribute('title', 'Dark mode (D)');
+  await page.keyboard.press('l');
+  await expect(lightPages).toHaveAttribute('aria-pressed', 'false');
+  await page.keyboard.press('d');
+  await page.keyboard.press('l');
+  await expect(lightPages).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('g');
+  await expect(page.locator('#page-number')).toBeFocused();
+  await page.locator('#search-toggle').click();
+  const input = page.locator('#search-input');
+  await input.press('p');
+  await expect(input).toHaveValue('p');
+  await expect(page.locator('#drawing-toggle')).not.toHaveClass(/selected/);
+  await input.fill('target');
+  await expect(page.locator('.search-result')).toHaveCount(72);
+  await input.press('F3');
+  await expect(page.locator('.search-result.active')).toHaveAttribute('data-index', '0');
+  await input.press('Shift+F3');
+  await expect(page.locator('.search-result.active')).toHaveAttribute('data-index', '71');
 });
 
 

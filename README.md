@@ -93,19 +93,53 @@ Opening files adds document tabs. The picker and drag and drop accept multiple f
 
 On launch, previously open windows reopen with their PDF tabs, selected tab, page, zoom, rotation, and scroll position. Empty tabs and new empty windows list saved windows; choose one to reopen its PDFs. Files that have moved or been deleted are skipped.
 
-Pinch on a trackpad or use Ctrl/Cmd plus the mouse wheel over a page to zoom around the pointer. Ordinary wheel scrolling moves through the PDF.
-
 | Action | macOS | Windows and Linux |
 | --- | --- | --- |
 | Open files | ⌘O | Ctrl+O |
 | New tab | ⌘T | Ctrl+T |
 | New window | ⌘N | Ctrl+N |
 | Close tab (last tab closes window) | ⌘W | Ctrl+W |
+| Close window | ⌘⇧W | Ctrl+Shift+W |
 | Next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab | Ctrl+Tab / Ctrl+Shift+Tab |
+| Quit | ⌘Q | — |
+| Tile window | Fn+Ctrl+arrow key | — |
+| Toggle sidebar | B | B |
+| Show page thumbnails | T | T |
+| Show table of contents | O | O |
+| Previous page | Page Up or ← | Page Up or ← |
+| Next page | Page Down or → | Page Down or → |
+| Focus page number | G | G |
+| Go to the entered page number | Enter in the page field | Enter in the page field |
+| Zoom in | ⌘+ or ⌘= | Ctrl++ or Ctrl+= |
+| Zoom out | ⌘− | Ctrl+− |
+| Fit width | V | V |
+| Rotate pages clockwise | Shift+R | Shift+R |
 | Find | ⌘F | Ctrl+F |
-| Next / previous match in Find | Enter / Shift+Enter | Enter / Shift+Enter |
+| Next Find match | F3 or Enter in Find | F3 or Enter in Find |
+| Previous Find match | Shift+F3 or Shift+Enter in Find | Shift+F3 or Shift+Enter in Find |
+| Toggle dark mode | D | D |
+| Toggle light PDF pages in dark mode | L | L |
+| Toggle image inversion on dark PDF pages | I | I |
+| Toggle Drawing Tools | A | A |
+| Pencil | P | P |
+| Rectangle | R | R |
+| Circle | C | C |
+| Eraser | E | E |
+| Drawing color (red / blue / green / black / white) | 1 / 2 / 3 / 4 / 5 | 1 / 2 / 3 / 4 / 5 |
+| Drawing line width (thin / medium / thick) | 6 / 7 / 8 | 6 / 7 / 8 |
+| Stop drawing | X | X |
+| Toggle Markup | M | M |
+| Highlight yellow | Shift+Y | Shift+Y |
+| Highlight green | Shift+G | Shift+G |
+| Highlight blue | Shift+B | Shift+B |
+| Highlight pink | Shift+P | Shift+P |
+| Underline | U | U |
+| Strikethrough | S | S |
+| Remove markup | Shift+Backspace | Shift+Backspace |
+| Dismiss a tool popup or exit the active drawing tool | Esc | Esc |
+| Submit / cancel PDF password prompt | Enter / Esc | Enter / Esc |
 
-New windows use the system's light or dark appearance and follow system changes until you change the theme in that window. **Invert images** is remembered between launches and shared across windows.
+Hover over a control to see its shortcut. Drawing and markup popups also show the keys beside each tool. Color and line-width shortcuts are available while a drawing tool is active or the Drawing Tools popup is open. Markup shortcuts apply to selected PDF text.
 
 Renderer regression checks use development-only browser tooling, which is excluded from the app:
 
