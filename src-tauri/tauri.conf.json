@@ -14,6 +14,7 @@
       {
         "label": "main",
         "title": "Preview Pro Max",
+        "devtools": false,
         "dragDropEnabled": true,
         "width": 1320,
         "height": 860,
@@ -52,6 +53,7 @@
       }
     ],
     "macOS": {
+      "minimumSystemVersion": "11.0",
       "signingIdentity": "-"
     },
     "windows": {
