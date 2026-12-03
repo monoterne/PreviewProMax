@@ -1,4 +1,7 @@
-# Preview Pro Max
+<div align="center">
+  <img src="src-tauri/icons/128x128@2x.png" alt="Preview Pro Max logo" width="128" height="128">
+  <h1>Preview Pro Max</h1>
+</div>
 
 A desktop PDF viewer for macOS, Windows, and Linux, built with Tauri and [Mozilla PDF.js](https://mozilla.github.io/pdf.js/) (Apache 2.0).
 
