@@ -26,5 +26,5 @@
 ## Releases
 
 - When asked to release, sync the version in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, and `src-tauri/Cargo.lock`. Push the commit to `main`, then build and verify its artifacts before pushing the `vVERSION` tag.
-- Publish the artifacts and changes since the last release on GitHub. Follow the [publishing guide](packaging/README.md) to publish the same version to Homebrew and signed Flatpak stable for x86_64 and aarch64. Verify all three channels.
+- Publish the artifacts and changes since the last release on GitHub. Follow the [publishing guide](packaging/README.md) to publish the same version to Homebrew, signed Flatpak stable for x86_64 and aarch64, and signed WinGet for x64 and ARM64. Verify GitHub and all package channels.
 - Keep macOS version selection in the [Homebrew cask generator](packaging/update-cask.sh).
