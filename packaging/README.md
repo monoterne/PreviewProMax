@@ -1,6 +1,6 @@
 # Publishing an update
 
-Both channels follow versioned releases. Users receive a new build when the maintainer publishes it to their channel and their package manager checks for updates.
+All three channels follow versioned releases. Users receive a new build when the maintainer publishes it to their channel and their package manager checks for updates.
 
 ## Homebrew
 
@@ -13,6 +13,16 @@ packaging/update-cask.sh "$version" "$release_assets" "$tap_checkout"
 ```
 
 Review the version and both SHA-256 values, commit the updated cask and push it to the tap's main branch. Homebrew fetches the new version on the next update. [Homebrew tap maintenance](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap)
+
+## WinGet
+
+Attach both Windows NSIS installers to the stable GitHub release. Update the [WinGet distribution repository](https://github.com/monoterne/preview-pro-max-winget) and run its manifest generator with the release tag.
+
+```sh
+bun run publish.ts vVERSION
+```
+
+Commit the generated manifest and push it to the distribution repository's main branch. Its publishing workflow signs the index, checks installer selection on x64 and ARM64, and deploys to GitHub Pages. On Windows with the source configured, refresh it with `winget source update --name preview-pro-max` and check the new version with `winget show --id Monoterne.PreviewProMax --exact --source preview-pro-max --versions`.
 
 ## Flatpak
 

@@ -18,6 +18,16 @@ brew install --cask monoterne/preview-pro-max/preview-pro-max
 
 To update, run `brew upgrade --cask preview-pro-max`.
 
+**Windows** (x64 and ARM64)
+
+Follow the [WinGet source setup](https://github.com/monoterne/preview-pro-max-winget#preview-pro-max-winget-source) to trust the signing certificate and add the source. WinGet selects the installer for your PC.
+
+```powershell
+winget install --id Monoterne.PreviewProMax --exact --source preview-pro-max
+```
+
+To update, run `winget upgrade --id Monoterne.PreviewProMax --exact --source preview-pro-max`.
+
 **Linux**
 
 Flatpak is available for x86-64 and ARM64.
