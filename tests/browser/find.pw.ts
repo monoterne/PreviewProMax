@@ -160,7 +160,7 @@ test('fit width can resize during the first render without hiding the document',
   expect((await screenshotColors(page, await text.screenshot())).hasWhiteInk).toBe(true);
 });
 
-test('document tabs scroll horizontally and keep their controls fully visible', async ({ page }) => {
+test('document tabs share available width and keep the last tab reachable', async ({ page }) => {
   await page.setViewportSize({ width: 760, height: 640 });
   // Give scrollbars physical space even on a host that uses overlay scrollbars.
   await page.addStyleTag({ content: `
@@ -168,21 +168,46 @@ test('document tabs scroll horizontally and keep their controls fully visible', 
     .document-tab-list::-webkit-scrollbar { width: 16px; height: 16px; }
   ` });
   const list = page.getByRole('tablist', { name: 'Open documents' });
-  for (const extraTabs of [0, 8]) {
+  const lastTab = list.locator('.document-tab').last();
+  for (const extraTabs of [0, 1, 5, 2]) {
     for (let i = 0; i < extraTabs; i++) await page.locator('#new-tab').click();
-    const metrics = await list.evaluate(el => ({
-      vertical: el.scrollHeight - el.clientHeight,
-      horizontal: el.scrollWidth - el.clientWidth,
-      tabHeight: el.firstElementChild!.getBoundingClientRect().height,
-      availableHeight: el.clientHeight,
-    }));
+    const metrics = await list.evaluate(el => {
+      const tabs = Array.from(el.children, tab => tab.getBoundingClientRect());
+      return {
+        vertical: el.scrollHeight - el.clientHeight,
+        horizontal: el.scrollWidth - el.clientWidth,
+        tabHeight: tabs[0].height,
+        availableHeight: el.clientHeight,
+        widths: tabs.map(tab => tab.width),
+        rightPadding: el.getBoundingClientRect().right - tabs.at(-1)!.right,
+        controlsGap: el.parentElement!.getBoundingClientRect().right - el.nextElementSibling!.getBoundingClientRect().right,
+        padding: parseFloat(getComputedStyle(el).paddingRight),
+      };
+    });
     expect(metrics.vertical).toBe(0);
     expect(metrics.availableHeight).toBeGreaterThanOrEqual(metrics.tabHeight);
-    if (extraTabs) expect(metrics.horizontal).toBeGreaterThan(0);
-    else expect(metrics.horizontal).toBe(0);
+    expect(metrics.controlsGap).toBe(0);
+    expect(Math.max(...metrics.widths) - Math.min(...metrics.widths)).toBeLessThan(1);
+    if (metrics.widths.length === 9) expect(metrics.horizontal).toBeGreaterThan(0);
+    else {
+      expect(metrics.horizontal).toBe(0);
+      expect(metrics.rightPadding).toBeCloseTo(metrics.padding, 0);
+    }
   }
-  await list.getByRole('tab').first().press('End');
+  await expect(lastTab).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ width: 1000, height: 640 });
+  expect(await list.evaluate(el => el.scrollWidth)).toBe(await list.evaluate(el => el.clientWidth));
+  await page.locator('#dark-mode-toggle').click();
+  await page.setViewportSize({ width: 760, height: 640 });
+  await expect(lastTab).toBeInViewport({ ratio: 1 });
+  const firstTitle = list.getByRole('tab').first();
+  await firstTitle.click();
+  await firstTitle.press('End');
   await expect(list.getByRole('tab').last()).toBeFocused();
+  await expect(lastTab).toBeInViewport({ ratio: 1 });
+  await lastTab.getByRole('button').click();
+  await expect(firstTitle).toHaveAttribute('aria-selected', 'true');
+  await expect(list.getByRole('tab')).toHaveCount(8);
   expect(await list.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
 });
 

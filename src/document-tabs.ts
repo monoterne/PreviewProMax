@@ -9,6 +9,8 @@ export function mountDocumentTabs(node: HTMLElement, onSelect: (id: string) => v
   const list = node.querySelector<HTMLElement>('.document-tab-list')!;
   shortcutHint(list, ['Ctrl+Tab', 'Ctrl+Shift+Tab']);
   const nodes = new Map<string, HTMLElement>();
+  const revealActiveTab = () => list.querySelector('.document-tab[data-active="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  new ResizeObserver(revealActiveTab).observe(list);
   list.onkeydown = event => {
     const buttons = Array.from(list.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
     const index = buttons.indexOf(event.target as HTMLButtonElement);
@@ -18,6 +20,7 @@ export function mountDocumentTabs(node: HTMLElement, onSelect: (id: string) => v
   };
   return {
     update(tabs: DocumentTabLabel[], active: string) {
+      const activeChanged = nodes.get(active)?.dataset.active !== 'true';
       for (const [id, element] of nodes) if (!tabs.some(tab => tab.id === id)) { element.remove(); nodes.delete(id); }
       for (const tab of tabs) {
         let element = nodes.get(tab.id);
@@ -39,6 +42,7 @@ export function mountDocumentTabs(node: HTMLElement, onSelect: (id: string) => v
         close.removeAttribute('aria-keyshortcuts');
         if (tab.id === active) shortcutHint(close, ['Mod+W']);
       }
+      if (activeChanged) revealActiveTab();
       document.querySelector('#viewer')?.setAttribute('aria-labelledby', `document-tab-${active}`);
     },
   };
