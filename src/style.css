@@ -131,14 +131,14 @@ svg { flex: none; }
 .document-bar { flex: none; display: flex; align-items: center; gap: var(--space-2); padding: 0 var(--space-3); background: transparent; border-bottom: 1px solid var(--border); }
 #document-tabs-root { flex: 1; min-width: 0; }
 .document-tabs { display: flex; align-items: center; gap: var(--space-1); }
-.document-tab-list { display: flex; align-items: center; gap: var(--space-1); overflow: auto hidden; scrollbar-width: thin; min-width: 0; padding: var(--space-1); }
-.document-tab { display: flex; flex: 0 1 200px; min-width: 120px; max-width: 200px; height: var(--control-size); align-items: center; border: 1px solid var(--border); border-radius: var(--radius-round); background: var(--surface-muted); }
+.document-tab-list { display: flex; flex: 1; align-items: center; gap: var(--space-1); overflow: auto hidden; scrollbar-width: thin; min-width: 0; padding: var(--space-1); }
+.document-tab { display: flex; flex: 1; min-width: 80px; height: var(--control-size); align-items: center; border: 1px solid var(--border); border-radius: var(--radius-round); background: var(--surface-muted); }
 .document-tab:hover { background: var(--surface-hover); }
 .document-tab[data-active="true"] { background: var(--surface); border-color: var(--border-strong); box-shadow: var(--control-shadow); }
-.document-tab-title { flex: 1; height: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; padding: 0 var(--space-1) 0 var(--space-3); border: 0; border-radius: inherit; background: transparent; color: var(--muted); font-size: 12px; }
+.document-tab-title { flex: 1; height: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; padding: 0 0 0 calc(var(--space-6) + var(--space-1)); border: 0; border-radius: inherit; background: transparent; color: var(--muted); font-size: 12px; }
 .document-tab-title:focus-visible { outline-offset: -2px; }
 .document-tab-title[data-state="active"] { color: var(--text); font-weight: 500; }
-.document-tab-close { flex: none; width: 24px; height: 24px; margin-right: var(--space-1); border: 0; border-radius: var(--radius-round); background: transparent; color: var(--muted); }
+.document-tab-close { flex: none; width: var(--space-6); height: var(--space-6); margin-right: var(--space-1); border: 0; border-radius: var(--radius-round); background: transparent; color: var(--muted); }
 .document-tab-close:hover { background: var(--surface-active); color: var(--text); }
 .workspace { flex: 1; min-height: 0; display: flex; min-width: 0; }
 .sidebar { width: 224px; flex: none; min-width: 0; min-height: 0; background: var(--surface-muted); border-right: 1px solid var(--border); }
