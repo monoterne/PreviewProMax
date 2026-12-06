@@ -99,11 +99,11 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator('.page-shell').first()).toHaveAttribute('data-rendered', 'true');
 });
 
-for (const [locale, language, pages, find, prompt, matches, firstMatch, welcome] of [
-  ['cs-CZ', 'cs', '24 stránek', 'Hledat', 'Zadejte hledaný text', '72 výsledků', 'Stránka 1, výsledek 1', 'Otevřete PDF'],
-  ['sk-SK', 'sk', '24 strán', 'Hľadať', 'Zadajte hľadaný text', '72 výsledkov', 'Strana 1, výsledok 1', 'Otvorte PDF'],
-  ['ru-RU', 'ru', '24 страницы', 'Поиск', 'Введите текст для поиска', '72 совпадения', 'Страница 1, совпадение 1', 'Откройте PDF'],
-  ['de-DE', 'en', '24 pages', 'Find', 'Enter text to search', '72 matches', 'Page 1, match 1', 'Open a PDF'],
+for (const [locale, language, pages, find, prompt, matches, firstMatch, welcome, newTabTitle] of [
+  ['cs-CZ', 'cs', '24 stránek', 'Hledat', 'Zadejte hledaný text', '72 výsledků', 'Stránka 1, výsledek 1', 'Otevřete PDF', 'Nový panel'],
+  ['sk-SK', 'sk', '24 strán', 'Hľadať', 'Zadajte hľadaný text', '72 výsledkov', 'Strana 1, výsledok 1', 'Otvorte PDF', 'Nová karta'],
+  ['ru-RU', 'ru', '24 страницы', 'Поиск', 'Введите текст для поиска', '72 совпадения', 'Страница 1, совпадение 1', 'Откройте PDF', 'Новая вкладка'],
+  ['de-DE', 'en', '24 pages', 'Find', 'Enter text to search', '72 matches', 'Page 1, match 1', 'Open a PDF', 'New tab'],
 ]) {
   test.describe(locale, () => {
     test.use({ locale, viewport: { width: 480, height: 600 } });
@@ -121,8 +121,14 @@ for (const [locale, language, pages, find, prompt, matches, firstMatch, welcome]
       await page.locator('#search-input').fill('target');
       await expect(page.locator('#search-status')).toHaveText(matches);
       await expect(page.locator('.search-result-location').first()).toHaveText(firstMatch);
-      await page.locator('#new-tab').click();
+      const newTab = page.getByRole('button', { name: newTabTitle, exact: true });
+      await newTab.click();
       await expect(page.getByRole('heading', { name: welcome, exact: true })).toBeVisible();
+      await newTab.click();
+      const emptyTabs = page.locator('.document-tab-list').getByRole('tab', { name: newTabTitle, exact: true });
+      await expect(emptyTabs).toHaveCount(2);
+      await expect(emptyTabs.first()).toHaveAttribute('aria-selected', 'false');
+      await expect(emptyTabs.last()).toHaveAttribute('aria-selected', 'true');
     });
   });
 }
