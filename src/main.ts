@@ -158,7 +158,7 @@ function queueSessionSave(delay = 250) {
 function saveDocumentTab() {
   const tab = documentTabs.find(tab => tab.id === activeDocumentId);
   if (!tab) return;
-  Object.assign(tab, { pdf, name: pdf ? documentName : 'New tab', page: currentPage, zoom,
+  Object.assign(tab, { pdf, name: pdf ? documentName : ui.newTab, page: currentPage, zoom,
     rotation, fit: fitWidth, dimensions, top: viewer.scrollTop, left: viewer.scrollLeft,
     query: $<HTMLInputElement>('#search-input').value, activeQuery: activeSearchQuery,
     hits, searchState, selected: selectedHitIndex, sidebarTab: activeTab,
