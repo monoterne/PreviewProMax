@@ -4,7 +4,9 @@ import { shortcutHint } from './shortcuts';
 export type DocumentTabLabel = { id: string; name: string };
 
 export function mountDocumentTabs(node: HTMLElement, onSelect: (id: string) => void, onClose: (id: string) => void, onNew: () => void) {
-  node.innerHTML = `<div class="document-tabs"><div class="document-tab-list" role="tablist" aria-label="${ui.openDocuments}"></div><button id="new-tab" class="icon-button" aria-label="${ui.newTab}">+</button></div>`;
+  const nativeAdaptiveTabs = (window as Window & { __PREVIEW_PRO_MAX_ADAPTIVE_TABS__?: boolean }).__PREVIEW_PRO_MAX_ADAPTIVE_TABS__;
+  const adaptiveTabs = nativeAdaptiveTabs ?? navigator.platform.startsWith('Mac');
+  node.innerHTML = `<div class="document-tabs"${adaptiveTabs ? ' data-layout="adaptive"' : ''}><div class="document-tab-list" role="tablist" aria-label="${ui.openDocuments}"></div><button id="new-tab" class="icon-button" aria-label="${ui.newTab}">+</button></div>`;
   node.querySelector<HTMLButtonElement>('#new-tab')!.onclick = onNew;
   const list = node.querySelector<HTMLElement>('.document-tab-list')!;
   shortcutHint(list, ['Ctrl+Tab', 'Ctrl+Shift+Tab']);
