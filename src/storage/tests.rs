@@ -46,6 +46,8 @@ fn restores_open_windows_in_launch_order_and_archives_last_nonempty_tabs() -> Re
     let frame = WindowFrame {
         position: Some([-1500., 80.]),
         size: [800., 600.],
+        display: Some([12; 16]),
+        ..Default::default()
     };
     a.tabs.clear();
     a.frame = Some(frame);
@@ -108,6 +110,41 @@ fn migrates_appkit_and_desktop_frames_without_touching_sessions() -> Result<()> 
 }
 
 #[test]
+fn scales_only_tauri_desktop_frames_once_including_recent_and_last() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let old = dir.path();
+    let desktop = r#"{"kind":"desktop","position":[-2560,200],"size":[1600,1000]}"#;
+    let snapshot = format!(
+        r#"{{"windows":[{{"id":"recent","tabs":[{{"path":"fixture.pdf"}}],
+        "active":0,"updated":12,"frame":{desktop}}}],"lastFrame":{desktop}}}"#
+    );
+    fs::write(old.join("sessions.json"), &snapshot)?;
+    let native = old.join("native");
+    // Interruption after import must not lose the source units.
+    drop(Storage::load(native.clone(), Some(old), None)?);
+    let store = Storage::load(native.clone(), Some(old), None)?;
+    store.migrate_frames(|frame| frame.logical(2.))?;
+    let expected = WindowFrame {
+        position: Some([-1280., 100.]),
+        size: [800., 500.],
+        ..Default::default()
+    };
+    assert_eq!(store.recent()[0].frame, Some(expected));
+    assert_eq!(store.last_frame(), Some(expected));
+    drop(store);
+    let reopened = Storage::load(native.clone(), Some(old), None)?;
+    reopened.migrate_frames(|_| panic!("converted a second time"))?;
+    assert_eq!(reopened.last_frame(), Some(expected));
+    drop(reopened);
+    fs::write(native.join("sessions.json"), &snapshot)?;
+    let existing = Storage::load(native, Some(old), None)?;
+    existing.migrate_frames(|_| panic!("converted a native frame"))?;
+    assert_eq!(existing.last_frame().unwrap().size, [1600., 1000.]);
+    assert_eq!(fs::read_to_string(old.join("sessions.json"))?, snapshot);
+    Ok(())
+}
+
+#[test]
 fn imports_webkit_wal_utf16_legacy_palette_and_rotated_strokes_once() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -159,6 +196,7 @@ fn imports_webkit_wal_utf16_legacy_palette_and_rotated_strokes_once() -> Result<
     assert_eq!(edits.markup()[0].style, Style::Highlight(0xff87b9));
     assert_eq!(edits.markup()[1].style, Style::Highlight(0x2672d9));
     let text = PageText {
+        item_starts: vec![0, 2],
         glyphs: vec![
             Glyph {
                 ch: 'A',

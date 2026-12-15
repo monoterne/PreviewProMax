@@ -16,6 +16,9 @@ if [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
   cat "$work/weston.log" >&2
   exit 1
 fi
+if [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]] && command -v dbus-update-activation-environment >/dev/null; then
+  dbus-update-activation-environment WAYLAND_DISPLAY XDG_RUNTIME_DIR
+fi
 
 app_id=preview-pro-max
 test -f "/usr/share/applications/$app_id.desktop"
@@ -27,5 +30,6 @@ for ((attempt=0; attempt<120; attempt++)); do
   sleep 0.5
 done
 echo "The viewer did not announce the Wayland app ID $app_id" >&2
+tail -n 30 "$work/weston.log" >&2
 tail -n 60 "$work/viewer.log" >&2
 exit 1

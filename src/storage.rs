@@ -35,10 +35,31 @@ impl Default for Preferences {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum LegacyFrame {
+    Physical,
+    AppKit([f32; 4]),
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename = "desktop")]
 pub struct WindowFrame {
     pub position: Option<[f32; 2]>,
     pub size: [f32; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<[u8; 16]>,
+    // Import runs before GPUI knows which displays (and scales) are available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy: Option<LegacyFrame>,
+}
+
+impl WindowFrame {
+    pub fn logical(mut self, scale: f32) -> Self {
+        if self.legacy.take() == Some(LegacyFrame::Physical) {
+            self.size = self.size.map(|v| v / scale);
+            self.position = self.position.map(|p| p.map(|v| v / scale));
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -122,6 +143,13 @@ struct Sessions {
 }
 
 impl Sessions {
+    fn frames_mut(&mut self) -> impl Iterator<Item = &mut WindowFrame> {
+        self.windows
+            .iter_mut()
+            .filter_map(|window| window.frame.as_mut())
+            .chain(&mut self.last_frame)
+    }
+
     fn normalize(&mut self) {
         self.windows.retain_mut(|window| {
             window.tabs.retain(|tab| !tab.path.as_os_str().is_empty());
@@ -281,6 +309,22 @@ impl Storage {
 
     pub fn save_preferences(&self, preferences: Preferences) -> Result<()> {
         self.update(|s| s.preferences = preferences)
+    }
+
+    /// Convert imported frames, including recent windows, in one snapshot.
+    pub fn migrate_frames(&self, convert: impl Fn(WindowFrame) -> WindowFrame) -> Result<()> {
+        if !self
+            .sessions()
+            .frames_mut()
+            .any(|frame| frame.legacy.is_some())
+        {
+            return Ok(());
+        }
+        self.update(|sessions| {
+            for frame in sessions.frames_mut().filter(|frame| frame.legacy.is_some()) {
+                *frame = convert(*frame);
+            }
+        })
     }
 
     pub fn last_frame(&self) -> Option<WindowFrame> {

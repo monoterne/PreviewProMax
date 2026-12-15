@@ -87,6 +87,7 @@ impl Viewer {
         if tab.info.is_none() {
             return;
         }
+        tab.pending_hit = None;
         let previous = tab.state.page;
         tab.layout.scroll(&mut tab.state, dx, dy);
         if previous != tab.state.page {
@@ -106,6 +107,7 @@ impl Viewer {
         w.focus(&self.focus, cx);
         self.popup = None;
         self.selection = None;
+        self.selecting = None;
         let pos = self.normalized(page, e.position);
         let tab = self.tab();
         match self.tool {
@@ -132,24 +134,19 @@ impl Viewer {
                 self.edit(w, cx, |edits| edits.erase(page, pos, size));
             }
             None => {
-                if let Some(link) = tab
-                    .links
-                    .get(&page)
-                    .and_then(|links| {
-                        links.iter().find(|l| {
-                            let [x, y, r, b] = l.rect;
-                            pos[0] >= x && pos[0] <= r && pos[1] >= y && pos[1] <= b
-                        })
-                    })
-                    .cloned()
-                {
-                    match link.target {
-                        Target::Url(url) => cx.open_url(&url),
-                        Target::Page(n) => self.go(n, link.position, w, cx),
-                    }
-                } else if let Some(text) = tab.text.get(&page)
+                if let Some(text) = tab.text.get(&page)
                     && let Some(i) = text.nearest(pos)
                 {
+                    let [left, top, right, bottom] = text.glyphs[i].rect;
+                    let slop = (bottom - top) * 0.25;
+                    if pos[0] < left - slop
+                        || pos[0] > right + slop
+                        || pos[1] < top - slop
+                        || pos[1] > bottom + slop
+                    {
+                        cx.notify();
+                        return;
+                    }
                     let mut a = i;
                     let mut b = i;
                     if e.click_count >= 2 {
@@ -165,11 +162,14 @@ impl Viewer {
                             b += 1;
                         }
                     }
-                    self.selection = Some(Selection {
-                        start: (page, a),
-                        end: (page, b),
-                    });
-                    self.selecting = e.click_count == 1;
+                    if e.click_count == 1 {
+                        self.selecting = Some((page, i));
+                    } else {
+                        self.selection = Some(Selection {
+                            start: (page, a),
+                            end: (page, b),
+                        });
+                    }
                 }
             }
         }
@@ -196,7 +196,7 @@ impl Viewer {
                 }
             }
             cx.notify();
-        } else if self.selecting {
+        } else if let Some(start) = self.selecting {
             let t = self.tab();
             let y = self.local(pos)[1];
             let Some(page) = t.layout.visible(&t.state).find(|n| {
@@ -206,16 +206,17 @@ impl Viewer {
                 return;
             };
             let p = self.normalized(page, pos);
-            if let Some(index) = t.text.get(&page).and_then(|text| text.nearest(p))
-                && let Some(sel) = &mut self.selection
-            {
-                sel.end = (page, index);
+            if let Some(index) = t.text.get(&page).and_then(|text| text.nearest(p)) {
+                self.selection = Some(Selection {
+                    start,
+                    end: (page, index),
+                });
                 cx.notify();
             }
         }
     }
     pub fn finish_drag(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.selecting = false;
+        self.selecting = None;
         if let Some(d) = self.stroke.take() {
             self.edit(w, cx, |edits| edits.draw(d));
         }
@@ -283,6 +284,7 @@ impl Viewer {
                 .unwrap_or_default();
             let mut page = div()
                 .id(("page", n))
+                .aria_label(tr("page").replace("{page}", &n.to_string()))
                 .absolute()
                 .left(px(p.x))
                 .top(px(p.y))
@@ -300,6 +302,44 @@ impl Viewer {
             } else if t.failed.iter().any(|k| k.page == n && !k.thumbnail) {
                 page = page.child(tr("unableToRenderPage"));
             }
+            if self.tool.is_none()
+                && let Some(links) = t.links.get(&n)
+            {
+                for (i, link) in links.iter().enumerate() {
+                    let [x, y, r, b] = link.rect;
+                    let a = rotate([x, y], t.state.rotation);
+                    let b = rotate([r, b], t.state.rotation);
+                    let target = link.target.clone();
+                    let position = link.position;
+                    let label = match &target {
+                        Target::Url(url) => url.clone(),
+                        Target::Page(page) => tr("page").replace("{page}", &page.to_string()),
+                    };
+                    page = page.child(
+                        div()
+                            .id(("link", i))
+                            .role(Role::Link)
+                            .aria_label(format!("{} · {label}", tr("pdfLink")))
+                            .absolute()
+                            .left(px(a[0].min(b[0]) * p.w))
+                            .top(px(a[1].min(b[1]) * p.h))
+                            .w(px((a[0] - b[0]).abs() * p.w))
+                            .h(px((a[1] - b[1]).abs() * p.h))
+                            .cursor_pointer()
+                            .focusable()
+                            .tab_stop(true)
+                            .border_1()
+                            .border_color(transparent_black())
+                            .hover(move |s| s.bg(rgba(0x739fea33)))
+                            .focus_visible(move |s| s.border_color(rgb(theme.accent)))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |v, _, w, cx| match &target {
+                                Target::Url(url) => cx.open_url(url),
+                                Target::Page(page) => v.go(*page, position, w, cx),
+                            })),
+                    );
+                }
+            }
             container = container.child(page.child(overlay(
                 n,
                 t.state.rotation,
@@ -309,6 +349,17 @@ impl Viewer {
                 &t.hits,
                 t.state.selected,
             )));
+            container = container.child(
+                div()
+                    .absolute()
+                    .left(px(p.x))
+                    .top(px(p.y + p.h + 4.))
+                    .w(px(p.w))
+                    .text_right()
+                    .text_size(px(12.))
+                    .text_color(rgb(theme.muted))
+                    .child(n.to_string()),
+            );
         }
         container.into_any_element()
     }

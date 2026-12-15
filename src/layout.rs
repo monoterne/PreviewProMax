@@ -66,9 +66,15 @@ impl Layout {
     pub fn scroll(&self, t: &mut SavedTab, dx: f32, dy: f32) {
         t.left = (t.left + dx).clamp(0., self.max[0]);
         t.top = (t.top + dy).clamp(0., self.max[1]);
-        t.page = self.nearest(t.top + 48.);
+        if !self.pages.is_empty() {
+            t.page = self.nearest(t.top + 48.);
+        }
     }
     pub fn go(&self, t: &mut SavedTab, n: usize, dest: Option<[f32; 2]>) {
+        if self.pages.is_empty() {
+            t.page = n.max(1);
+            return;
+        }
         let page = n.clamp(1, self.pages.len());
         let p = self.pages[page - 1];
         t.top = p.y - 24.;
@@ -90,9 +96,15 @@ impl Layout {
         view: [f32; 2],
         anchor: Option<[f32; 2]>,
     ) {
+        // Below 960 px the sidebar contracts from 224 to 200 px.
+        let margin = if view[0] + if t.sidebar { 200. } else { 0. } <= 960. {
+            48.
+        } else {
+            64.
+        };
         if t.fit {
             let width = oriented(sizes[0], t.rotation)[0];
-            t.zoom = (((view[0] - 64.) / width).clamp(0.4, 2.5) * 20.).round() / 20.;
+            t.zoom = (((view[0] - margin) / width).clamp(0.4, 2.5) * 20.).round() / 20.;
         }
         if self.viewport == view && self.zoom == t.zoom && self.rotation == t.rotation {
             return;
@@ -115,13 +127,13 @@ impl Layout {
         for &size in sizes {
             let [w, h] = oriented(size, t.rotation).map(|d| (d * t.zoom).max(1.));
             self.pages.push(Rect { x: 0., y, w, h });
-            width = width.max(w + 64.);
+            width = width.max(w + margin);
             y += h + 24.;
         }
         for p in &mut self.pages {
             p.x = (width - p.w) / 2.;
         }
-        self.max = [width - view[0], (y - view[1]).max(0.)];
+        self.max = [width - view[0], (y + 40. - view[1]).max(0.)];
         if rotated {
             t.left = 0.;
             self.go(t, t.page, None);

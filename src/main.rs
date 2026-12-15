@@ -2,6 +2,7 @@
 
 mod chrome;
 mod controls;
+mod frame;
 mod i18n;
 mod icons;
 mod input;
@@ -57,6 +58,8 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn start(store: Storage, paths: Vec<PathBuf>, test: Option<PathBuf>, cx: &mut App) {
+    #[cfg(not(target_os = "linux"))]
+    frame::migrate(&store, cx, 1.);
     let sessions = store.restore();
     cx.set_global(Profile(store));
     cx.on_window_closed(|cx, _| {
@@ -92,18 +95,12 @@ fn forward(paths: Vec<PathBuf>, cx: &mut App) {
     cx.activate(true);
 }
 
-fn open_window(session: SavedWindow, paths: Vec<PathBuf>, test: Option<PathBuf>, cx: &mut App) {
+fn open_window(mut session: SavedWindow, paths: Vec<PathBuf>, test: Option<PathBuf>, cx: &mut App) {
     let store = cx.global::<Profile>().0.clone();
     let frame = session.frame.or_else(|| store.last_frame());
-    let [width, height] = frame.map(|f| f.size).unwrap_or([1080., 760.]);
-    let mut bounds = Bounds::centered(None, size(px(width), px(height)), cx);
-    if let Some([x, y]) = frame.and_then(|f| f.position) {
-        let p = point(px(x), px(y));
-        if cx.displays().iter().any(|d| d.bounds().contains(&p)) {
-            bounds.origin = p;
-        }
-    }
+    let (display_id, bounds) = frame::placement(frame.filter(|f| f.legacy.is_none()), cx);
     let options = WindowOptions {
+        display_id,
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(680.), px(440.))),
         titlebar: Some(TitlebarOptions {
@@ -119,6 +116,25 @@ fn open_window(session: SavedWindow, paths: Vec<PathBuf>, test: Option<PathBuf>,
         ..Default::default()
     };
     cx.open_window(options, move |w, cx| {
+        #[cfg(target_os = "linux")]
+        {
+            // Linux's output scale is available only after mapping the surface.
+            // X11 also adds two pixels to x during GPUI window creation.
+            let store = store.clone();
+            w.on_next_frame(move |w, cx| {
+                frame::migrate(&store, cx, w.scale_factor());
+                if let Some(saved) = frame
+                    && (saved.legacy.is_some() || cx.compositor_name() == "X11")
+                {
+                    frame::apply(saved, w, cx);
+                }
+            });
+        }
+        #[cfg(target_os = "macos")]
+        if test.is_some() {
+            smoke::drive_hidden_window(w, cx);
+        }
+        session.frame = Some(frame::capture(w, cx));
         cx.new(|cx| Viewer::new(store, session, paths, test, w, cx))
     })
     .detach_and_log_err(cx);

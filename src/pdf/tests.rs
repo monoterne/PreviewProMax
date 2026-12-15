@@ -195,8 +195,7 @@ fn raster_cap_and_cancellation() {
     );
 }
 
-#[test]
-fn encrypted_retry_and_superseded_work() {
+fn encrypted_fixture() -> tempfile::NamedTempFile {
     use mupdf::pdf::{Encryption, PdfWriteOptions};
     let mut file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
     let mut options = PdfWriteOptions::default();
@@ -208,6 +207,12 @@ fn encrypted_retry_and_superseded_work() {
         .unwrap()
         .write_to_with_options(&mut file, options)
         .unwrap();
+    file
+}
+
+#[test]
+fn encrypted_retry_and_superseded_work() {
+    let file = encrypted_fixture();
     let (engine, events) = Engine::open(file.path().to_owned());
     assert!(matches!(next(&events), Event::Password { wrong: false }));
     engine.password("incorrect".into());
@@ -252,8 +257,53 @@ fn failed_open_and_blocked_schemes() {
 }
 
 #[test]
+fn legacy_items_split_on_font_or_size_without_adding_line_breaks() {
+    // The reference PDF.js text items are "First:", "BOLD", "Other line".
+    for font in ["/F2 20", "/F1 18"] {
+        let stream = format!(
+            "BT /F1 20 Tf 40 700 Td (First:) Tj {font} Tf (BOLD) Tj 0 -35 Td (Other line) Tj ET"
+        );
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>".to_string(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{stream}\nendstream",stream.len()),
+        ];
+        let mut data = "%PDF-1.6\n".to_string();
+        let mut xref = String::new();
+        for (index, object) in objects.iter().enumerate() {
+            xref.push_str(&format!("{:010} 00000 n \n", data.len()));
+            data.push_str(&format!("{} 0 obj\n{object}\nendobj\n", index + 1));
+        }
+        let start = data.len();
+        data.push_str(&format!("xref\n0 7\n0000000000 65535 f \n{xref}trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runs.pdf");
+        std::fs::write(&path, data).unwrap();
+        let (engine, events) = Engine::open(path);
+        opened(&events);
+        let text = render(&engine, &events, key(1)).text.unwrap();
+        assert_eq!(text.item_starts, [0, 6, 10]);
+        assert_eq!(text.copy(text.legacy_range(1, 0, 1, 4).unwrap()), "BOLD");
+        assert_eq!(
+            text.copy(text.legacy_range(2, 0, 2, 10).unwrap()),
+            "Other line"
+        );
+        assert!(text.legacy_range(1, 0, 1, 5).is_none());
+        assert_eq!(text.copy(0..20), "First:BOLD\nOther line");
+        engine.find(1, "first:bold".into());
+        assert!(
+            matches!(next(&events), Event::Found(1, hits) if hits.len() == 1 && hits[0].rects.len() == 1)
+        );
+    }
+}
+
+#[test]
 fn legacy_offsets_are_utf16_not_bytes_or_glyph_counts() {
     let text = PageText {
+        item_starts: vec![0],
         glyphs: "Č𐐷č"
             .chars()
             .map(|ch| Glyph {
@@ -353,6 +403,72 @@ fn short_pdfs_use_the_original_js_fingerprint_and_intrinsic_rotation() {
         assert!(raster.text.unwrap().glyphs.is_empty());
         assert_eq!(std::fs::read_to_string(path).unwrap(), pdf);
     }
+}
+
+#[test]
+fn find_completes_for_nonempty_queries_that_fold_to_nothing() {
+    let (engine, events) = Engine::open(fixture());
+    opened(&events);
+    engine.find(1, "\u{301}".into());
+    assert!(matches!(next(&events), Event::Found(1, hits) if hits.is_empty()));
+    engine.find(2, "  ".into());
+    render(&engine, &events, key(1));
+}
+
+#[test]
+fn pause_defers_find_and_cancels_an_in_progress_copy() {
+    let file = encrypted_fixture();
+    let (engine, events) = Engine::open(file.path().to_owned());
+    assert!(matches!(next(&events), Event::Password { wrong: false }));
+    // Queue both tasks with two rasters. Backpressure on raster #2 stops
+    // the worker immediately after the first page of each text task.
+    engine.request(vec![key(1), key(2)]);
+    engine.find(1, "target".into());
+    engine.copy(1, (1, 0), (24, usize::MAX));
+    engine.password("reader".into());
+    opened(&events);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !engine.pending.lock().unwrap().pages.is_empty() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(1));
+    }
+    engine.pause(true);
+    assert!(matches!(next(&events), Event::Rendered(raster) if raster.key == key(1)));
+    assert!(matches!(next(&events), Event::Rendered(raster) if raster.key == key(2)));
+    thread::sleep(Duration::from_millis(20));
+    assert!(events.is_empty());
+    engine.pause(false);
+    assert!(matches!(next(&events), Event::Found(1, hits) if hits.len() == 72));
+    engine.copy(2, (1, 0), (1, 5));
+    assert!(matches!(next(&events), Event::Copied(2, value) if value == "Page 1"));
+}
+
+#[test]
+fn markup_returns_all_selected_pages_together_without_rendering() {
+    let (engine, events) = Engine::open(fixture());
+    opened(&events);
+    let style = Style::Highlight(0xff87b9);
+    engine.markup(1, (24, usize::MAX), (1, 0), style);
+    let Event::Markup(1, marks) = next(&events) else {
+        panic!("Markup failed")
+    };
+    assert_eq!(marks.len(), 24);
+    for (index, mark) in marks.iter().enumerate() {
+        assert_eq!(mark.page, index + 1);
+        assert_eq!(mark.style, style);
+        assert!(!mark.rects.is_empty());
+        assert_eq!(mark.range.as_ref().unwrap().start, 0);
+    }
+    engine.markup(2, (1, 6), (2, 5), Style::Underline);
+    let Event::Markup(2, partial) = next(&events) else {
+        panic!("Partial markup failed")
+    };
+    assert_eq!(partial.len(), 2);
+    assert_eq!(partial[0].range.as_ref().unwrap().start, 6);
+    assert_eq!(partial[1].range, Some(0..6));
+    assert_eq!(partial[1].rects, marks[1].rects[..1]);
+    engine.markup(3, (1, 0), (25, 0), Style::Strike);
+    assert!(matches!(next(&events), Event::MarkupFailed(3, _)));
 }
 
 #[test]

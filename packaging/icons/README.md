@@ -26,6 +26,6 @@ bun run icons:mac
 ```
 
 The adaptive build compiles the source whenever full Xcode 26+ is available.
-The adaptive macOS job checks both icons in the bundle and saves `Assets.car`
+The adaptive app uses the catalog alone. Its packaging job checks the bundle and saves `Assets.car`
 and `catalog.json` in the `preview-pro-max-icon-catalog-adaptive` artifact.
 The legacy job builds and checks the flattened `.icns` icon.

@@ -23,6 +23,7 @@ impl Viewer {
         if tab.info.is_none() {
             return;
         }
+        tab.pending_hit = None;
         tab.layout.go(&mut tab.state, page, pos);
         sidebar::reveal(tab, height);
         w.focus(&self.focus, cx);
@@ -92,34 +93,46 @@ impl Viewer {
         }
     }
     fn markup(&mut self, style: Option<Style>, w: &Window, cx: &mut Context<Self>) {
-        let mut items = Vec::new();
-        if let Some(sel) = self.selection {
-            for (&page, text) in &self.tab().text {
-                if let Some(range) = sel.range(page, text.glyphs.len()) {
-                    let rects = text.rects(range.clone());
-                    items.push(Markup {
-                        page,
-                        style: style.unwrap_or_default(),
-                        rects,
-                        range: Some(range),
-                        ..Default::default()
-                    })
-                }
-            }
-        }
-        if items.is_empty() {
+        let Some(sel) = self.selection.take() else {
             self.message(tr("selectTextFirst"), w, cx);
             return;
-        }
-        self.edit(w, cx, |edits| {
-            if style.is_some() {
-                edits.mark(items)
-            } else {
-                edits.remove(&items)
-            }
-        });
+        };
         self.popup = None;
-        self.selection = None;
+        let tab = self.tab_mut();
+        tab.markup_id += 1;
+        let page = sel.start.0;
+        if style.is_none()
+            && sel.start == (1, 0)
+            && sel.end == (tab.info.as_ref().unwrap().pages.len(), usize::MAX)
+        {
+            self.edit(w, cx, Annotations::remove_all);
+        } else if page == sel.end.0
+            && let Some(text) = tab.text.get(&page)
+            && let Some(range) = sel.range(page, text.glyphs.len())
+        {
+            let item = Markup {
+                page,
+                style: style.unwrap_or_default(),
+                rects: text.rects(range.clone()),
+                range: Some(range),
+                ..Default::default()
+            };
+            self.edit(w, cx, |edits| {
+                if style.is_none() {
+                    edits.remove(&[item])
+                } else {
+                    edits.mark(vec![item])
+                }
+            });
+        } else {
+            tab.removing = style.is_none();
+            tab.engine.as_ref().unwrap().markup(
+                tab.markup_id,
+                sel.start,
+                sel.end,
+                style.unwrap_or_default(),
+            );
+        }
     }
     fn copy(&mut self, cx: &mut App) {
         let Some(sel) = self.selection else { return };
@@ -132,13 +145,12 @@ impl Viewer {
                 .copy(tab.copy_id, sel.start, sel.end);
             return;
         }
-        let mut pages = self.tab().text.iter().collect::<Vec<_>>();
-        pages.sort_by_key(|(p, _)| **p);
-        let text = pages
-            .into_iter()
-            .filter_map(|(&p, t)| sel.range(p, t.glyphs.len()).map(|r| t.copy(r)))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let page = sel.start.0;
+        let text = &tab.text[&page];
+        let Some(range) = sel.range(page, text.glyphs.len()) else {
+            return;
+        };
+        let text = text.copy(range);
         if !text.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
@@ -316,9 +328,23 @@ impl Viewer {
         {
             return;
         }
-        if matches!(k, "tab" | "escape" | "f3")
-            || (k == "enter" && (number || search || self.modal.is_some()))
-        {
+        if self.modal.is_some() {
+            let input = &self.password.read(cx).focus_handle;
+            match k {
+                "tab" => {
+                    let order = [input, &self.cancel_focus, &self.submit_focus];
+                    let index = order.iter().position(|f| f.is_focused(w)).unwrap_or(0);
+                    let next = order[(index + if m.shift { 2 } else { 1 }) % 3].clone();
+                    w.focus(&next, cx);
+                }
+                "enter" if input.is_focused(w) => self.submit(w, cx),
+                "escape" => self.finish_open(w, cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if matches!(k, "tab" | "escape" | "f3") || (k == "enter" && (number || search)) {
             cx.stop_propagation();
         }
         if k == "tab" && !m.control {
@@ -326,16 +352,6 @@ impl Viewer {
                 w.focus_prev(cx)
             } else {
                 w.focus_next(cx)
-            }
-            return;
-        }
-        if self.modal.is_some() {
-            if !self.password.read(cx).composing() {
-                match k {
-                    "enter" => self.submit(w, cx),
-                    "escape" => self.finish_open(w, cx),
-                    _ => {}
-                }
             }
             return;
         }
@@ -370,7 +386,7 @@ impl Viewer {
             self.move_hit(if m.shift { -1 } else { 1 }, w, cx);
             return;
         }
-        if search || number || m.alt {
+        if search || number || m.alt || (k == "space" && !self.focus.is_focused(w)) {
             return;
         }
         let name = if m.platform || m.control {

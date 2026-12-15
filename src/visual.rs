@@ -132,6 +132,18 @@ impl Capture {
             self.pixel(&image, [4., top + 55.]),
             Theme::new(self.dark).subtle
         );
+        // The middle of the active sidebar button must contain an SVG
+        // stroke. A tinted circular background alone used to pass this test.
+        let fill = Theme::new(self.dark).soft;
+        let mut strokes = 0;
+        for y in 16..32 {
+            for x in 88..104 {
+                if self.pixel(&image, [x as f32, y as f32]) != fill {
+                    strokes += 1;
+                }
+            }
+        }
+        ensure!(strokes > 15, "Missing toolbar icon");
         let page = self.page_point(1, [0.65, 0.12])?;
         assert_eq!(
             self.pixel(&image, page),
@@ -144,7 +156,18 @@ impl Capture {
         })?;
         self.wait(|v| v.tab().hits.len() == 72)?;
         let find = self.capture("find")?;
-        assert_ne!(image, find);
+        let rect = self
+            .window
+            .update(&mut self.app, |v, _, _| v.tab().hits[0].rects[0])?;
+        let [left, top] = self.page_point(1, [rect[0], rect[1]])?;
+        let [right, bottom] = self.page_point(1, [rect[2], rect[3]])?;
+        let painted = (top as u32..bottom as u32).any(|y| {
+            (left as u32..right as u32).any(|x| {
+                let p = [x as f32, y as f32];
+                self.pixel(&find, p) != self.pixel(&image, p)
+            })
+        });
+        ensure!(painted, "First search hit was not highlighted");
         Ok(())
     }
 
@@ -189,7 +212,7 @@ impl Capture {
 #[test]
 fn viewer() -> Result<()> {
     fs::create_dir_all(".tmp/visual")?;
-    for width in [760, 960, 1320] {
+    for width in [760, 820, 960, 961, 1320] {
         for scale in [1, 2] {
             for dark in [false, true] {
                 let root = tempfile::tempdir()?;
@@ -202,5 +225,101 @@ fn viewer() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// Synchronous, simulated scrolling on the real scene and Metal renderer.
+/// Set PPM_BENCH_PDF to a synthetic document, optionally PPM_BENCH_THEME=dark.
+/// cargo test --release --features visual --bin preview-pro-max visual::scroll -- --ignored --nocapture
+#[test]
+#[ignore = "manual scrolling and raster retention measurement"]
+fn scroll() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("1.pdf");
+    if let Some(source) = std::env::var_os("PPM_BENCH_PDF") {
+        fs::copy(source, path)?;
+    } else {
+        fs::write(path, smoke::PDF)?;
+    }
+    let dark = std::env::var("PPM_BENCH_THEME").as_deref() == Ok("dark");
+
+    // Include isolated profile, window and renderer setup, document open and
+    // the first GPU readback. Exclude fixture generation and PNG encoding.
+    let start = Instant::now();
+    let mut capture = Capture::open(dir.path(), 1080, 1, dark)?;
+    let ready = |view: &Viewer| {
+        let tab = view.tab();
+        tab.info.is_some()
+            && !tab.wanted.is_empty()
+            && tab.image(tab.state.page, true).is_some()
+            && tab
+                .layout
+                .visible(&tab.state)
+                .all(|n| tab.image(n, false).is_some())
+    };
+    capture.wait(ready)?;
+    let first = capture.app.capture_screenshot(capture.window.into())?;
+    let first_ms = start.elapsed().as_secs_f64() * 1000.;
+    assert_eq!(first.dimensions(), (1080, 760));
+    drop(first);
+
+    let mut frames = Vec::new();
+    let mut peak_images = 0;
+    let mut peak_bytes = 0;
+    let mut peak_text = 0;
+    loop {
+        let start = Instant::now();
+        let moved = capture.window.update(&mut capture.app, |v, _, cx| {
+            let previous = v.tab().state.top;
+            v.scroll(0., v.view[1] * 0.88, cx);
+            v.tab().state.top > previous
+        })?;
+        if !moved {
+            break;
+        }
+
+        // Rebuild the scene until the page and its current thumbnail are
+        // present. Readback synchronizes GPU completion, unlike draw() alone.
+        capture.wait(ready)?;
+        let frame = capture.app.capture_screenshot(capture.window.into())?;
+        frames.push(start.elapsed().as_secs_f64() * 1000.);
+        assert_eq!(frame.dimensions(), (1080, 760));
+        capture.window.update(&mut capture.app, |v, _, _| {
+            let tab = v.tab();
+            assert!(tab.rasters.keys().all(|key| tab.wanted.contains(key)));
+            assert!(tab.text.keys().chain(tab.links.keys()).all(|page| {
+                tab.wanted
+                    .iter()
+                    .any(|key| !key.thumbnail && key.page == *page)
+            }));
+            let bytes = tab
+                .rasters
+                .values()
+                .map(|img| img.as_bytes(0).unwrap().len())
+                .sum::<usize>();
+            peak_images = peak_images.max(tab.rasters.len());
+            peak_bytes = peak_bytes.max(bytes);
+            peak_text = peak_text.max(tab.text.len());
+        })?;
+    }
+    let count = capture.window.update(&mut capture.app, |v, _, _| {
+        let tab = v.tab();
+        let count = tab.info.as_ref().unwrap().pages.len();
+        assert!(tab.layout.visible(&tab.state).contains(&count));
+        if count > 10 {
+            assert!(tab.rasters.keys().all(|key| key.page != 1));
+            assert!(!tab.text.contains_key(&1));
+        }
+        count
+    })?;
+    ensure!(!frames.is_empty(), "Document does not scroll");
+    frames.sort_by(f64::total_cmp);
+    let p95 = frames[(frames.len() * 95).div_ceil(100) - 1];
+    let peak_mib = peak_bytes as f64 / (1024. * 1024.);
+    eprintln!(
+        "{count} pages, dark={dark}, first {first_ms:.2} ms, {} steps, p50 {:.2} ms, p95 {p95:.2} ms, peak {peak_images} rasters ({peak_mib:.2} MiB) and {peak_text} text pages",
+        frames.len(),
+        frames[frames.len() / 2]
+    );
     Ok(())
 }

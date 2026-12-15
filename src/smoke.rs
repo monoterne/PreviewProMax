@@ -39,7 +39,31 @@ pub fn engine() -> Result<()> {
 }
 
 use crate::viewer::Viewer;
-use gpui::{Context, Window};
+use gpui::{App, Context, Window};
+
+// A sleeping display suspends GPUI's display link. Only in --ui-test,
+// keep laying out the real window while macOS withholds presentation.
+#[cfg(target_os = "macos")]
+pub fn drive_hidden_window(w: &Window, cx: &App) {
+    w.spawn(cx, async |cx| {
+        loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(100))
+                .await;
+            if cx
+                .update(|w, cx| {
+                    if !w.is_visible() {
+                        w.draw(cx).clear(cx);
+                    }
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+    .detach();
+}
 
 impl Viewer {
     pub fn test_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -57,8 +81,13 @@ impl Viewer {
             return;
         }
         self.test_step += 1;
+        println!(
+            "UI check {} passed on page {}",
+            self.test_step,
+            self.tab().state.page
+        );
         let weak = cx.weak_entity();
-        w.on_next_frame(move |w, cx| {
+        let advance = move |w: &mut Window, cx: &mut App| {
             let _ = weak.update(cx, |v, cx| match v.test_step {
                 1 => {
                     v.go(24, None, w, cx);
@@ -84,7 +113,13 @@ impl Viewer {
                 }
                 _ => {}
             });
-        });
+        };
+        if w.is_visible() {
+            w.on_next_frame(advance);
+        } else {
+            println!("Window occluded, checked offscreen layout");
+            w.defer(cx, advance);
+        }
         cx.notify();
     }
 }

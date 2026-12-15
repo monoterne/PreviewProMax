@@ -11,6 +11,7 @@ pub use document::{Info, Link, Outline, Target};
 pub use raster::{Raster, RenderKey};
 pub use text::{Glyph, Hit, PageText};
 
+use crate::annotations::{Markup, Style};
 use anyhow::{Result, ensure};
 use async_channel::{Receiver, Sender};
 use mupdf::pdf::PdfDocument;
@@ -19,7 +20,7 @@ use std::{
     sync::{Arc, Mutex, mpsc},
     thread,
 };
-use text::{CopySelection, Search};
+use text::{Output, Search, Selection};
 
 // This resource store is shared across documents and windows. Configure it
 // before any worker obtains a context, even during concurrent startup opens.
@@ -42,6 +43,8 @@ pub enum Event {
     RenderFailed(RenderKey, String),
     Copied(u64, String),
     CopyFailed(u64, String),
+    Markup(u64, Vec<Markup>),
+    MarkupFailed(u64, String),
     Found(u64, Vec<Hit>),
     FindFailed(u64, String),
 }
@@ -51,7 +54,19 @@ struct Requests {
     password: Option<String>,
     pages: Vec<RenderKey>,
     find: Option<(u64, String)>,
-    copy: Option<CopySelection>,
+    copy: Option<Selection>,
+    markup: Option<Selection>,
+    paused: bool,
+    cancel_copy: bool,
+}
+
+impl Requests {
+    fn superseded(&self, job: &Selection) -> bool {
+        match job.output {
+            Output::Copy(_) => self.cancel_copy || self.copy.is_some(),
+            Output::Markup(..) => self.markup.is_some(),
+        }
+    }
 }
 
 pub struct Engine {
@@ -108,7 +123,34 @@ impl Engine {
     /// Inclusive page/glyph endpoints. usize::MAX selects through page end.
     /// The selection may span pages that have never been rendered.
     pub fn copy(&self, id: u64, start: (usize, usize), end: (usize, usize)) {
-        self.pending.lock().unwrap().copy = Some(CopySelection::new(id, start, end));
+        let mut pending = self.pending.lock().unwrap();
+        if !pending.paused {
+            pending.copy = Some(Selection::new(id, start, end, Output::Copy(String::new())));
+            let _ = self.wake.try_send(());
+        }
+    }
+
+    /// Resolve every page in the selection before delivering a single edit.
+    pub fn markup(&self, id: u64, start: (usize, usize), end: (usize, usize), style: Style) {
+        self.pending.lock().unwrap().markup = Some(Selection::new(
+            id,
+            start,
+            end,
+            Output::Markup(style, Vec::new()),
+        ));
+        let _ = self.wake.try_send(());
+    }
+
+    /// A background tab retains Find and markup progress. Clipboard writes
+    /// expire on deactivation even if the user immediately reopens the tab.
+    pub fn pause(&self, paused: bool) {
+        let mut pending = self.pending.lock().unwrap();
+        pending.paused = paused;
+        if paused {
+            pending.pages.clear();
+            pending.copy = None;
+            pending.cancel_copy = true;
+        }
         let _ = self.wake.try_send(());
     }
 
@@ -164,20 +206,31 @@ impl Worker {
         self.post(Event::Opened(info))?;
         let mut search = None;
         let mut copy = None;
+        let mut markup = None;
         while !self.events.is_closed() {
-            let (page, query, selection) = {
+            let (page, query) = {
                 let mut pending = self.pending.lock().unwrap();
-                (
-                    pending.pages.first().copied(),
-                    pending.find.take(),
-                    pending.copy.take(),
-                )
+                if std::mem::take(&mut pending.cancel_copy) {
+                    copy = None;
+                }
+                if pending.paused {
+                    drop(pending);
+                    self.ready.recv()?;
+                    continue;
+                }
+                if pending.copy.is_some() {
+                    copy = pending.copy.take();
+                }
+                if pending.markup.is_some() {
+                    markup = pending.markup.take();
+                }
+                (pending.pages.first().copied(), pending.find.take())
             };
             if let Some((id, query)) = query {
                 search = Search::new(id, &query);
-            }
-            if selection.is_some() {
-                copy = selection;
+                if search.is_none() && !query.trim().is_empty() {
+                    self.post(Event::Found(id, Vec::new()))?;
+                }
             }
             if let Some(key) = page {
                 let wanted = || {
@@ -195,21 +248,25 @@ impl Worker {
 
             // Each text job gets one page per turn. Scrolling never queues
             // behind an entire document's worth of extraction.
-            if let Some(active) = &mut copy {
-                let step = active.step(&document, pages.len());
-                if !matches!(step, Ok(false)) {
-                    let finished = copy.take().unwrap();
-                    if self.pending.lock().unwrap().copy.is_none() {
-                        self.post(match step {
-                            Ok(_) => Event::Copied(finished.id, finished.value),
-                            Err(error) => Event::CopyFailed(finished.id, error.to_string()),
-                        })?;
+            for job in [&mut copy, &mut markup] {
+                let Some(active) = job else { continue };
+                {
+                    let pending = self.pending.lock().unwrap();
+                    if pending.paused || pending.superseded(active) {
+                        continue;
                     }
+                }
+                let step = active.step(&document, pages.len());
+                if !matches!(step, Ok(false)) && !self.pending.lock().unwrap().superseded(active) {
+                    self.post(job.take().unwrap().finish(step))?;
                 }
             }
             if let Some(active) = &mut search {
-                if self.pending.lock().unwrap().find.is_some() {
-                    continue;
+                {
+                    let pending = self.pending.lock().unwrap();
+                    if pending.paused || pending.find.is_some() {
+                        continue;
+                    }
                 }
                 let done = active.step(&document);
                 if done.is_err() || active.next_page > pages.len() {
@@ -221,7 +278,7 @@ impl Worker {
                         })?;
                     }
                 }
-            } else if page.is_none() && copy.is_none() {
+            } else if page.is_none() && copy.is_none() && markup.is_none() {
                 self.ready.recv()?;
             }
         }

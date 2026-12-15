@@ -172,6 +172,7 @@ fn action(
     row()
         .id(id)
         .role(Role::Button)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .aria_label(title)
         .focusable()
         .tab_stop(true)
@@ -235,6 +236,7 @@ impl Viewer {
         };
         row()
             .id("navigation")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .gap(px(0.))
             .rounded_full()
             .h(px(38.))
@@ -345,6 +347,13 @@ impl Viewer {
         } else {
             width / 2. - traffic - 228.
         };
+        // Leave room for the localized Open button on mid-sized windows.
+        let right = if width <= 960. { 312. } else { 392. };
+        let shift = if narrow {
+            0.
+        } else {
+            (right + 158. - width / 2.).max(0.)
+        };
         let mut bar = row()
             .relative()
             .w_full()
@@ -363,7 +372,12 @@ impl Viewer {
                         doc,
                         cx,
                     ))
-                    .child(div().max_w(px(title_width.max(0.))).truncate().child(title)),
+                    .child(
+                        div()
+                            .max_w(px((title_width - shift).max(0.)))
+                            .truncate()
+                            .child(title),
+                    ),
             )
             .child(
                 row()
@@ -400,6 +414,7 @@ impl Viewer {
             .child(
                 row()
                     .absolute()
+                    .left(px(-shift))
                     .top(px(if narrow { 47. } else { 5. }))
                     .w_full()
                     .justify_center()
@@ -419,9 +434,12 @@ impl Viewer {
     fn tab_bar(&mut self, width: f32, t: Theme, cx: &mut Context<Self>) -> Div {
         let avail = width - 108.;
         let count = self.tabs.len() as f32;
-        let each = ((avail + 4.) / count - 4.).clamp(120., if *ADAPTIVE { width } else { 200. });
+        let each = ((avail + 4.) / count - 4.).clamp(
+            if *ADAPTIVE { 80. } else { 120. },
+            if *ADAPTIVE { width } else { 200. },
+        );
         let max = ((each + 4.) * count - 4. - avail).max(0.);
-        let active = self.active as f32 * (each + 4.);
+        let active = self.tab_cursor as f32 * (each + 4.);
         if self.reveal_tab {
             self.tab_offset = self
                 .tab_offset
@@ -432,6 +450,21 @@ impl Viewer {
         let mut tabs = row()
             .id("tabs")
             .role(Role::TabList)
+            .on_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
+                let len = v.tabs.len();
+                let next = match e.keystroke.key.as_str() {
+                    "home" => 0,
+                    "end" => len - 1,
+                    "left" => (v.tab_cursor + len - 1) % len,
+                    "right" => (v.tab_cursor + 1) % len,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                v.tab_cursor = next;
+                v.reveal_tab = true;
+                cx.notify();
+                w.focus(&v.tab_focus, cx);
+            }))
             .aria_label(tr("openDocuments"))
             .w(px(avail))
             .h(px(40.))
@@ -452,14 +485,14 @@ impl Viewer {
             let item = row()
                 .id(("tab", i))
                 .role(Role::Tab)
+                .aria_selected(is_active)
                 .aria_label(title.clone())
                 .absolute()
                 .left(px(x))
                 .top(px(4.))
                 .w(px(each))
                 .h(px(32.))
-                .focusable()
-                .tab_stop(true)
+                .when(i == self.tab_cursor, |el| el.track_focus(&self.tab_focus))
                 .cursor_pointer()
                 .border_color(rgb(t.border))
                 .bg(rgb(t.subtle))
@@ -474,7 +507,10 @@ impl Viewer {
                         .shadow_sm()
                 })
                 .focus_visible(move |s| s.border_color(rgb(t.accent)))
-                .on_click(cx.listener(move |v, _, w, cx| v.activate(i, w, cx)))
+                .on_click(cx.listener(move |v, _, w, cx| {
+                    v.activate(i, w, cx);
+                    w.focus(&v.tab_focus, cx);
+                }))
                 .child(
                     div()
                         .flex_1()
@@ -488,6 +524,9 @@ impl Viewer {
                     row()
                         .id(("close", i))
                         .aria_label(close)
+                        .focusable()
+                        .tab_stop(i == self.tab_cursor)
+                        .focus_visible(move |s| s.bg(rgb(t.soft)).text_color(rgb(t.accent)))
                         .role(Role::Button)
                         .size(px(22.))
                         .justify_center()
@@ -749,6 +788,8 @@ impl Viewer {
         row()
             .id("prompt")
             .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_pinch(|_, _, cx| cx.stop_propagation())
             .absolute()
             .inset_0()
             .bg(rgba(0x00000060))
@@ -775,7 +816,16 @@ impl Viewer {
                         "enterPassword"
                     }))
                     .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(t.muted))
+                            .child(tr("password")),
+                    )
+                    .child(
                         row()
+                            .id("password-field")
+                            .role(Role::TextInput)
+                            .aria_label(tr("password"))
                             .h(px(34.))
                             .px(px(12.))
                             .rounded(px(8.))
@@ -788,12 +838,14 @@ impl Viewer {
                             .justify_end()
                             .child(
                                 action("cancel", "cancel", t, cx)
+                                    .track_focus(&self.cancel_focus)
                                     .h(px(32.))
                                     .px(px(12.))
                                     .child(tr("cancel")),
                             )
                             .child(
                                 action("submit", "open", t, cx)
+                                    .track_focus(&self.submit_focus)
                                     .h(px(32.))
                                     .px(px(12.))
                                     .bg(rgb(t.soft))
@@ -845,7 +897,7 @@ impl Render for Viewer {
                     v.open_paths(paths.paths().to_vec(), w, cx);
                 }
             }));
-        if self.modal.is_none() {
+        {
             root = root
                 .child(self.toolbar(width, t, w, cx))
                 .child(self.tab_bar(width, t, cx));
@@ -880,7 +932,8 @@ impl Render for Viewer {
                     )
                     .child(self.popup(t, width <= 960., cx));
             }
-        } else if let Some(wrong) = self.modal {
+        }
+        if let Some(wrong) = self.modal {
             root = root.child(self.dialog(t, wrong, cx));
         }
         if cx.has_active_drag() {

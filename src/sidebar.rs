@@ -64,13 +64,45 @@ pub fn thumbnails(tab: &Tab, height: f32) -> Vec<(usize, f32)> {
         .collect()
 }
 
-fn hit_rows(tab: &Tab) -> impl Iterator<Item = (usize, &Hit, f32, f32)> {
-    tab.hits.iter().enumerate().scan(4., |y, (index, hit)| {
-        let height = if hit.snippet.len() > 64 { 99. } else { 81. };
-        let row = (index, hit, *y, height);
-        *y += height;
-        Some(row)
-    })
+#[derive(Clone, Copy)]
+struct Row {
+    y: f32,
+    h: f32,
+}
+
+// Index both line-wrap thresholds when a search finishes, including the
+// narrower sidebar. Accumulate in integers so very long lists don't drift.
+#[derive(Default)]
+pub struct HitRows([Vec<Row>; 2]);
+
+impl HitRows {
+    pub fn new(hits: &[Hit]) -> Self {
+        let mut rows = Self(std::array::from_fn(|_| Vec::with_capacity(hits.len())));
+        let mut offsets = [4usize; 2];
+        for hit in hits {
+            for (i, two_lines) in [64, 50].into_iter().enumerate() {
+                let h = if hit.snippet.len() > two_lines {
+                    99
+                } else {
+                    81
+                };
+                rows.0[i].push(Row {
+                    y: offsets[i] as f32,
+                    h: h as f32,
+                });
+                offsets[i] += h;
+            }
+        }
+        rows
+    }
+}
+
+fn hit_rows(tab: &Tab) -> &[Row] {
+    &tab.hit_rows.0[usize::from(tab.layout.viewport[0] <= 760.)]
+}
+
+fn visible(rows: &[Row], top: f32, height: f32) -> std::ops::Range<usize> {
+    rows.partition_point(|r| r.y + r.h <= top)..rows.partition_point(|r| r.y < top + height)
 }
 
 fn reveal_row(top: &mut f32, y: f32, h: f32, view: f32) {
@@ -95,11 +127,7 @@ pub fn reveal(tab: &mut Tab, height: f32) {
             }
         }
         "find" => {
-            let item = tab
-                .state
-                .selected
-                .and_then(|selected| hit_rows(tab).nth(selected));
-            if let Some((_, _, y, h)) = item {
+            if let Some(&Row { y, h }) = tab.state.selected.and_then(|i| hit_rows(tab).get(i)) {
                 reveal_row(&mut tab.state.results_top, y, h, height - RESULTS_TOP);
             }
         }
@@ -120,15 +148,133 @@ fn action(id: impl Into<ElementId>, name: impl Into<SharedString>, theme: &Theme
         .focus_visible(move |style| style.border_color(accent))
 }
 
-fn scroll_area(tab: &Tab, height: f32, bottom: f32, cx: &mut Context<Viewer>) -> Stateful<Div> {
-    let name = panel(tab);
-    let offset = match name {
+fn offset(tab: &Tab) -> f32 {
+    match panel(tab) {
         "pages" => PAGES_TOP,
         "find" => RESULTS_TOP,
         _ => OUTLINE_TOP,
-    };
-    let max = (bottom + 16. - (height - offset)).max(0.);
-    div()
+    }
+}
+
+fn scroll_top(tab: &mut Tab) -> &mut f32 {
+    match panel(tab) {
+        "pages" => &mut tab.state.thumbnail_top,
+        "find" => &mut tab.state.results_top,
+        _ => &mut tab.outline_top,
+    }
+}
+
+// One focus handle travels with the destination button, even when it didn't
+// exist in the previous frame. Only the visible buttons have GPUI elements.
+struct Navigation {
+    focus: FocusHandle,
+    index: usize,
+    grab: Option<f32>,
+}
+
+fn keyboard_rows(tab: &Tab, width: f32) -> std::borrow::Cow<'_, [Row]> {
+    match panel(tab) {
+        "find" => hit_rows(tab).into(),
+        "pages" => page_rows(tab)
+            .map(|(_, size, y)| Row {
+                y,
+                h: size[1] + CARD_EXTRA,
+            })
+            .collect::<Vec<_>>()
+            .into(),
+        _ => {
+            let mut rows = Vec::new();
+            outline_rows(tab, width, |chapter| {
+                if !chapter.item.children.is_empty() {
+                    rows.push(chapter.bounds);
+                }
+                rows.push(chapter.bounds);
+            });
+            rows.into()
+        }
+    }
+}
+
+fn row_action(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    theme: &Theme,
+    index: usize,
+    nav: &Entity<Navigation>,
+    cx: &mut Context<Viewer>,
+) -> Stateful<Div> {
+    let mut button = action(id, name, theme);
+    if nav.read(cx).index == index {
+        button = button.track_focus(&nav.read(cx).focus);
+    }
+    let nav = nav.clone();
+    button.on_key_down(cx.listener(move |view, e: &KeyDownEvent, w, cx| {
+        let m = e.keystroke.modifiers;
+        let key = e.keystroke.key.as_str();
+        if m.control
+            || m.platform
+            || m.alt
+            || (m.shift && key != "tab")
+            || !matches!(
+                key,
+                "tab" | "up" | "down" | "home" | "end" | "pageup" | "pagedown"
+            )
+        {
+            return;
+        }
+        let viewport = view.view[1] - offset(view.tab());
+        let rows = keyboard_rows(view.tab(), view.side);
+        let Some(row) = rows.get(index) else { return };
+        let last = rows.len() - 1;
+        let next = match key {
+            // At either end, let the window continue its normal Tab order.
+            "tab" if (m.shift && index == 0) || (!m.shift && index == last) => return,
+            "home" => 0,
+            "end" => last,
+            "pageup" => rows
+                .partition_point(|r| r.y < row.y - viewport)
+                .min(index.saturating_sub(1)),
+            "pagedown" => rows
+                .partition_point(|r| r.y < row.y + viewport)
+                .max(index + 1)
+                .min(last),
+            "up" => index.saturating_sub(1),
+            "tab" if m.shift => index - 1,
+            _ => (index + 1).min(last),
+        };
+        cx.stop_propagation();
+        let Row { y, h } = rows[next];
+        let shift = if matches!(key, "pageup" | "pagedown") {
+            y - row.y
+        } else {
+            0.
+        };
+        let max = (rows[last].y + rows[last].h + 16. - viewport).max(0.);
+        let top = scroll_top(view.tab_mut());
+        *top = (*top + shift).clamp(0., max);
+        reveal_row(top, y, h, viewport);
+        nav.update(cx, |state, cx| {
+            state.index = next;
+            w.focus(&state.focus, cx);
+        });
+        view.changed(cx);
+    }))
+}
+
+fn scroll_area(
+    tab: &Tab,
+    height: f32,
+    bottom: f32,
+    nav: &Entity<Navigation>,
+    theme: &Theme,
+    rows: impl IntoIterator<Item = impl IntoElement>,
+    cx: &mut Context<Viewer>,
+) -> Stateful<Div> {
+    let name = panel(tab);
+    let offset = offset(tab);
+    let view = height - offset;
+    let max = (bottom + 16. - view).max(0.);
+    let body = div()
         .id(("sidebar-body", offset as usize))
         .role(Role::TabPanel)
         .aria_label(tr(name))
@@ -138,18 +284,95 @@ fn scroll_area(tab: &Tab, height: f32, bottom: f32, cx: &mut Context<Viewer>) ->
         .left_0()
         .right_0()
         .overflow_hidden()
+        .children(rows)
+        .on_key_down(|e, _, cx| {
+            // Space activates the focused button on key-up. Don't scroll the PDF too.
+            if e.keystroke.key == "space" {
+                cx.stop_propagation();
+            }
+        })
         .on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
             cx.stop_propagation();
             let delta = f32::from(event.delta.pixel_delta(px(36.)).y);
-            let tab = view.tab_mut();
-            let top = match name {
-                "pages" => &mut tab.state.thumbnail_top,
-                "find" => &mut tab.state.results_top,
-                _ => &mut tab.outline_top,
-            };
+            let top = scroll_top(view.tab_mut());
             *top = (top.min(max) - delta).clamp(0., max);
             view.changed(cx);
-        }))
+        }));
+    if max == 0. || view <= 0. {
+        return body;
+    }
+    let top = match name {
+        "pages" => tab.state.thumbnail_top,
+        "find" => tab.state.results_top,
+        _ => tab.outline_top,
+    }
+    .clamp(0., max);
+    let thumb = (view * view / (view + max)).max(24.).min(view * 0.9);
+    let scale = (view - thumb) / max;
+    let y = top * scale;
+    let state = nav.clone();
+    let press = cx.listener(move |viewer, e: &MouseDownEvent, _, cx| {
+        cx.stop_propagation();
+        let local = f32::from(e.position.y) - viewer.top - offset;
+        let grab = if (y..=y + thumb).contains(&local) {
+            local - y
+        } else {
+            thumb / 2.
+        };
+        state.update(cx, |state, _| state.grab = Some(grab));
+        *scroll_top(viewer.tab_mut()) = ((local - grab) / scale).clamp(0., max);
+        viewer.changed(cx);
+    });
+    let state = nav.clone();
+    let drag = cx.listener(move |viewer, e: &MouseMoveEvent, _, cx| {
+        if let Some(grab) = state.read(cx).grab {
+            let local = f32::from(e.position.y) - viewer.top - offset;
+            *scroll_top(viewer.tab_mut()) = ((local - grab) / scale).clamp(0., max);
+            viewer.changed(cx);
+        }
+    });
+    let state = nav.clone();
+    let release = move |_: &MouseUpEvent, _: &mut Window, cx: &mut App| {
+        state.update(cx, |state, _| state.grab = None);
+    };
+    let hover = rgb(theme.muted);
+    body.child(
+        div()
+            .absolute()
+            .right_0()
+            .top_0()
+            .bottom_0()
+            .w(px(9.))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, press)
+            .on_mouse_up(MouseButton::Left, release.clone())
+            .on_mouse_up_out(MouseButton::Left, release)
+            .child(
+                div()
+                    .absolute()
+                    .right(px(2.))
+                    .top(px(y))
+                    .w(px(5.))
+                    .h(px(thumb))
+                    .rounded_full()
+                    .bg(rgb(theme.strong))
+                    .hover(move |s| s.bg(hover)),
+            )
+            // Continue tracking a drag when the pointer leaves the narrow track.
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, w, _| {
+                        w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
+                            if phase.bubble() && e.dragging() {
+                                drag(e, w, cx);
+                            }
+                        });
+                    },
+                )
+                .size_full(),
+            ),
+    )
 }
 
 fn page_panel(
@@ -158,6 +381,7 @@ fn page_panel(
     height: f32,
     dark_paper: bool,
     theme: &Theme,
+    nav: &Entity<Navigation>,
     cx: &mut Context<Viewer>,
 ) -> Div {
     let top = thumbnail_offset(tab, height);
@@ -188,10 +412,13 @@ fn page_panel(
             );
         }
         cards.push(
-            action(
+            row_action(
                 ("thumbnail", page),
                 tr("page").replace("{page}", &page.to_string()),
                 theme,
+                page - 1,
+                nav,
+                cx,
             )
             .aria_selected(current)
             .absolute()
@@ -228,7 +455,7 @@ fn page_panel(
                 .text_color(rgb(theme.muted))
                 .child(plural("pageCount", count)),
         )
-        .child(scroll_area(tab, height, bottom, cx).children(cards))
+        .child(scroll_area(tab, height, bottom, nav, theme, cards, cx))
 }
 
 fn status(tab: &Tab) -> String {
@@ -252,16 +479,24 @@ fn status(tab: &Tab) -> String {
     }
 }
 
-fn results(tab: &Tab, height: f32, theme: &Theme, cx: &mut Context<Viewer>) -> Stateful<Div> {
-    let top = tab.state.results_top;
+fn results(
+    tab: &Tab,
+    height: f32,
+    theme: &Theme,
+    nav: &Entity<Navigation>,
+    cx: &mut Context<Viewer>,
+) -> Stateful<Div> {
+    let positions = hit_rows(tab);
+    let bottom = positions.last().map_or(0., |r| r.y + r.h);
+    let top = tab
+        .state
+        .results_top
+        .min((bottom + 16. - (height - RESULTS_TOP)).max(0.));
     let mut rows = Vec::new();
-    let mut bottom = 0.;
     let hover = rgb(theme.hover);
-    for (index, hit, y, h) in hit_rows(tab) {
-        bottom = y + h;
-        if bottom < top || y > top + height - RESULTS_TOP {
-            continue;
-        }
+    for index in visible(positions, top, height - RESULTS_TOP) {
+        let Row { y, h } = positions[index];
+        let hit = &tab.hits[index];
         let current = tab.state.selected == Some(index);
         let label = tr("pageMatch")
             .replace("{page}", &hit.page.to_string())
@@ -275,7 +510,7 @@ fn results(tab: &Tab, height: f32, theme: &Theme, cx: &mut Context<Viewer>) -> S
             },
         )]);
         rows.push(
-            action(("result", index), label.clone(), theme)
+            row_action(("result", index), label.clone(), theme, index, nav, cx)
                 .aria_description(hit.snippet.clone())
                 .aria_selected(current)
                 .absolute()
@@ -314,7 +549,7 @@ fn results(tab: &Tab, height: f32, theme: &Theme, cx: &mut Context<Viewer>) -> S
                 })),
         );
     }
-    scroll_area(tab, height, bottom, cx).children(rows)
+    scroll_area(tab, height, bottom, nav, theme, rows, cx)
 }
 
 fn toggle_outline(tab: &mut Tab, path: &[usize]) {
@@ -346,30 +581,21 @@ fn visit_outline(
     }
 }
 
-fn contents(
-    tab: &Tab,
-    width: f32,
-    height: f32,
-    theme: &Theme,
-    cx: &mut Context<Viewer>,
-) -> Stateful<Div> {
-    let Some(info) = &tab.info else {
-        return scroll_area(tab, height, 0., cx)
-            .p(px(8.))
-            .child(tr("openToSeeContents"));
-    };
-    if info.outline.is_empty() {
-        return scroll_area(tab, height, 0., cx)
-            .p(px(8.))
-            .child(tr("noContents"));
-    }
-    let top = tab.outline_top;
-    let hover = rgb(theme.hover);
+struct Chapter<'a> {
+    item: &'a Outline,
+    path: &'a [usize],
+    name: &'a str,
+    indent: f32,
+    lines: usize,
+    bounds: Row,
+    index: usize,
+}
+
+fn outline_rows(tab: &Tab, width: f32, mut visit: impl FnMut(Chapter<'_>)) -> f32 {
+    let Some(info) = &tab.info else { return 0. };
     let mut y = 8.;
-    let mut rows = Vec::new();
-    let mut row_id = 0usize;
+    let mut index = 0;
     visit_outline(&info.outline, &mut vec![], &mut |item, path| {
-        row_id += 1;
         let expandable = !item.children.is_empty();
         let name = if item.title.is_empty() {
             tr("untitled")
@@ -380,9 +606,52 @@ fn contents(
         let available = width - indent - 25. - if expandable { 24. } else { 0. };
         let lines = ((name.chars().count() as f32 * 6.5 / available).ceil() as usize).clamp(1, 3);
         let h = 16. + lines as f32 * 16.;
-        let row_top = y;
+        visit(Chapter {
+            item,
+            path,
+            name,
+            indent,
+            lines,
+            bounds: Row { y, h },
+            index,
+        });
         y += h;
-        if y < top || row_top > top + height - OUTLINE_TOP {
+        index += 1 + usize::from(expandable);
+    });
+    y
+}
+
+fn contents(
+    tab: &Tab,
+    width: f32,
+    height: f32,
+    theme: &Theme,
+    nav: &Entity<Navigation>,
+    cx: &mut Context<Viewer>,
+) -> Stateful<Div> {
+    if tab.info.as_ref().is_none_or(|info| info.outline.is_empty()) {
+        let label = if tab.info.is_none() {
+            "openToSeeContents"
+        } else {
+            "noContents"
+        };
+        return scroll_area(tab, height, 0., nav, theme, [tr(label)], cx).p(px(8.));
+    }
+    let top = tab.outline_top;
+    let hover = rgb(theme.hover);
+    let mut rows = Vec::new();
+    let bottom = outline_rows(tab, width, |chapter| {
+        let Chapter {
+            item,
+            path,
+            name,
+            indent,
+            lines,
+            bounds: Row { y: row_top, h },
+            index,
+        } = chapter;
+        let expandable = !item.children.is_empty();
+        if row_top + h < top || row_top > top + height - OUTLINE_TOP {
             return;
         }
         let mut row = div()
@@ -402,7 +671,7 @@ fn contents(
             })
             .replace("{name}", name);
             row = row.child(
-                action(("expand", row_id), label, theme)
+                row_action(("expand", index), label, theme, index, nav, cx)
                     .w(px(24.))
                     .h(px(28.))
                     .flex_none()
@@ -417,12 +686,17 @@ fn contents(
                     .on_click(cx.listener(move |view, _, _, cx| {
                         let tab = view.tab_mut();
                         toggle_outline(tab, &path);
+                        let bottom = outline_rows(tab, width, |_| {});
+                        tab.outline_top = tab
+                            .outline_top
+                            .min((bottom + 16. - (height - OUTLINE_TOP)).max(0.));
                         view.changed(cx);
                     })),
             );
         }
         let position = item.position;
-        let label = action(("outline", row_id), name.to_owned(), theme)
+        let index = index + usize::from(expandable);
+        let label = row_action(("outline", index), name.to_owned(), theme, index, nav, cx)
             .flex_1()
             .min_w_0()
             .rounded(px(8.))
@@ -441,14 +715,21 @@ fn contents(
                     },
                 ))
             })
-            .when(item.page.is_none(), |el| el.tab_stop(false).opacity(0.4));
+            .when(item.page.is_none(), |el| el.role(Role::Label).opacity(0.4));
         rows.push(row.child(label));
     });
-    scroll_area(tab, height, y, cx).children(rows)
+    scroll_area(tab, height, bottom, nav, theme, rows, cx)
 }
 
 impl Viewer {
-    fn search_panel(&self, height: f32, theme: &Theme, w: &Window, cx: &mut Context<Self>) -> Div {
+    fn search_panel(
+        &self,
+        height: f32,
+        theme: &Theme,
+        navigation: &Entity<Navigation>,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let tab = self.tab();
         let hover = rgb(theme.hover);
         let input = self.search.read(cx);
@@ -552,7 +833,7 @@ impl Viewer {
             })
             .child(field)
             .child(nav)
-            .child(results(tab, height, theme, cx))
+            .child(results(tab, height, theme, navigation, cx))
     }
 
     pub fn sidebar(
@@ -620,10 +901,19 @@ impl Viewer {
                     }))
                     .on_click(cx.listener(move |view, _, w, cx| view.command(name, w, cx)))
             }));
+        let nav = w.use_keyed_state((active, tab.id as usize), cx, |_, cx| Navigation {
+            focus: cx.focus_handle().tab_stop(true),
+            index: 0,
+            grab: None,
+        });
         let panel = match active {
-            "find" => self.search_panel(height, &theme, w, cx).into_any_element(),
-            "contents" => contents(tab, width, height, &theme, cx).into_any_element(),
-            _ => page_panel(tab, width, height, self.dark_paper, &theme, cx).into_any_element(),
+            "find" => self
+                .search_panel(height, &theme, &nav, w, cx)
+                .into_any_element(),
+            "contents" => contents(tab, width, height, &theme, &nav, cx).into_any_element(),
+            _ => {
+                page_panel(tab, width, height, self.dark_paper, &theme, &nav, cx).into_any_element()
+            }
         };
         div()
             .id("sidebar")
@@ -682,22 +972,24 @@ mod tests {
         assert!(thumbnails(&tab, 660.).is_empty());
     }
 
+    fn hit(page: usize) -> Hit {
+        Hit {
+            page,
+            occurrence: 1,
+            range: 0..1,
+            snippet: "a".repeat(55),
+            matched: 0..1,
+            rects: vec![],
+        }
+    }
+
     #[test]
     fn wrapped_results_scroll_independently_of_pages() {
         let mut tab = tab();
         tab.state.panel = "search".into();
         tab.state.thumbnail_top = 250.;
-        tab.hits = vec![
-            Hit {
-                page: 1,
-                occurrence: 1,
-                range: 0..1,
-                snippet: "a".into(),
-                matched: 0..1,
-                rects: vec![],
-            };
-            100
-        ];
+        tab.hits = vec![hit(1); 100];
+        tab.hit_rows = super::HitRows::new(&tab.hits);
         tab.state.selected = Some(99);
         reveal(&mut tab, 500.);
         assert!(tab.state.results_top > 7500.);
@@ -706,6 +998,113 @@ mod tests {
         assert_eq!(tab.state.results_top, 0.);
         assert_eq!(tab.state.thumbnail_top, 250.);
         assert!(thumbnails(&tab, 500.).is_empty());
+    }
+
+    #[test]
+    fn find_index_handles_both_widths_and_deep_results() {
+        let mut tab = tab();
+        tab.hits = vec![hit(1); 10_000];
+        tab.hit_rows = super::HitRows::new(&tab.hits);
+        for (width, h) in [(720., 99.), (900., 81.)] {
+            tab.layout.viewport[0] = width;
+            let rows = super::hit_rows(&tab);
+            assert_eq!(rows[9_999].y, 4. + 9_999. * h);
+            assert_eq!(super::visible(rows, rows[9_991].y, 3. * h), 9_991..9_994);
+        }
+    }
+
+    fn activate(cx: &mut gpui::VisualTestContext, key: &'static str) {
+        // GPUI buttons click on release. simulate_keystrokes only sends key down.
+        cx.simulate_keystrokes(key);
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+        });
+    }
+
+    #[gpui::test]
+    fn keyboard_reaches_unmounted_chapters(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = crate::viewer::tests::mount(cx);
+        view.update(cx, |v, cx| {
+            let tab = v.tab_mut();
+            tab.info.as_mut().unwrap().outline = (1..=24)
+                .map(|page| Outline {
+                    title: format!("Chapter {page}"),
+                    page: Some(page),
+                    position: None,
+                    children: vec![],
+                    open: false,
+                })
+                .collect();
+            tab.links.clear();
+            cx.notify();
+        });
+        cx.simulate_keystrokes("o");
+        cx.simulate_keystrokes("shift-tab");
+        cx.simulate_keystrokes("tab");
+        assert!(view.read_with(cx, |v, _| v.tab().outline_top > 0.));
+        cx.simulate_keystrokes("home");
+        assert_eq!(view.read_with(cx, |v, _| v.tab().outline_top), 0.);
+        cx.simulate_keystrokes("pagedown");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.tab().state.page, 1);
+            assert!(v.tab().outline_top > 0.);
+        });
+        cx.simulate_keystrokes("end");
+        cx.simulate_keystrokes("shift-tab");
+        activate(cx, "enter");
+        assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 23);
+    }
+
+    #[gpui::test]
+    fn keyboard_reaches_unmounted_thumbnails_and_results(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = crate::viewer::tests::mount(cx);
+        view.update(cx, |v, cx| {
+            v.tab_mut().links.clear();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-tab");
+        cx.simulate_keystrokes("end");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.tab().state.page, 1);
+            assert!(v.tab().state.thumbnail_top > 0.);
+        });
+        activate(cx, "enter");
+        assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 24);
+        view.update(cx, |v, cx| {
+            let tab = v.tab_mut();
+            tab.links.clear();
+            tab.state.panel = "search".into();
+            tab.hits = (1..=24).map(hit).collect();
+            tab.hit_rows = super::HitRows::new(&tab.hits);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-tab");
+        cx.simulate_keystrokes("end");
+        cx.simulate_keystrokes("up");
+        activate(cx, "space");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.tab().state.selected, Some(22));
+            assert_eq!(v.tab().state.page, 23);
+        });
+    }
+
+    #[gpui::test]
+    fn scrollbar_tracks_drag_outside_track(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point, px};
+        let (_dir, view, cx) = crate::viewer::tests::mount(cx);
+        let start = view.read_with(cx, |v, _| {
+            point(px(v.side - 5.), px(v.top + super::PAGES_TOP + 10.))
+        });
+        let end = point(px(420.), px(756.));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.tab().state.page, 1);
+            assert_eq!(super::thumbnails(v.tab(), v.view[1]).last().unwrap().0, 24);
+        });
     }
 
     #[test]

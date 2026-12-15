@@ -12,7 +12,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use std::time::Instant;
 use tempfile::TempDir;
 
-fn mount(cx: &mut TestAppContext) -> (TempDir, Entity<Viewer>, &mut VisualTestContext) {
+pub(crate) fn mount(cx: &mut TestAppContext) -> (TempDir, Entity<Viewer>, &mut VisualTestContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("viewer.pdf");
     std::fs::write(&path, PDF).unwrap();
@@ -224,7 +224,9 @@ fn invalid_files_and_canceled_passwords_keep_the_active_pdf(cx: &mut TestAppCont
     assert_eq!(view.read_with(cx, |v, _| v.modal), Some(false));
     cx.simulate_keystrokes("b a d enter");
     wait(&view, cx, "wrong password retry", |v| v.modal == Some(true));
-    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("r e a d e r tab");
+    enter(cx);
+    wait(&view, cx, "Cancel via keyboard", |v| v.pending.is_none());
     view.read_with(cx, |v, cx| {
         assert!(v.modal.is_none());
         assert!(v.password.read(cx).content.is_empty());
@@ -274,18 +276,6 @@ fn palette_width_shapes_and_eraser_on_rotated_paper(cx: &mut TestAppContext) {
     });
     let rotated = location(&view, cx, crate::layout::rotate(center, 90));
     cx.simulate_keystrokes("e");
-    view.read_with(cx, |v, _| {
-        eprintln!(
-            "input {:?} -> {:?} ... {:?} {:?} {:?} {:?} {:?}",
-            center,
-            rotated,
-            v.tab().state,
-            v.tab().layout.page(1, &v.tab().state),
-            v.top,
-            v.side,
-            v.tool == Some(crate::viewer::Tool::Erase)
-        )
-    });
     cx.simulate_click(rotated, Modifiers::none());
     view.read_with(cx, |v, _| {
         let drawings = v.tab().edits.as_ref().unwrap().drawings();
@@ -297,4 +287,161 @@ fn palette_width_shapes_and_eraser_on_rotated_paper(cx: &mut TestAppContext) {
         view.read_with(cx, |v, _| v.tab().edits.as_ref().unwrap().drawings().len()),
         2
     );
+}
+
+// GPUI's simulate_keystrokes sends key-down only. Buttons activate on key-up.
+pub(crate) fn enter(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn markup_covers_unloaded_pages_and_undo_is_atomic(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    let count = |v: &Viewer| v.tab().edits.as_ref().unwrap().markup().len();
+    assert!(view.read_with(cx, |v, _| !v.tab().text.contains_key(&24)));
+    primary(cx, "a");
+    cx.simulate_keystrokes("shift-y");
+    wait(&view, cx, "all selected pages", |v| count(v) == 24);
+    primary(cx, "z");
+    assert_eq!(view.read_with(cx, |v, _| count(v)), 0);
+    primary(cx, "shift-z");
+    assert_eq!(view.read_with(cx, |v, _| count(v)), 24);
+    primary(cx, "a");
+    cx.simulate_keystrokes("shift-backspace");
+    assert_eq!(view.read_with(cx, |v, _| count(v)), 0);
+    primary(cx, "z");
+    assert_eq!(view.read_with(cx, |v, _| count(v)), 24);
+}
+
+#[gpui::test]
+fn restore_tracks_the_original_slot_when_files_are_missing(cx: &mut TestAppContext) {
+    let (dir, view, cx) = mount(cx);
+    let tab = |name: &str| super::SavedTab {
+        path: dir.path().join(name),
+        ..Default::default()
+    };
+    for name in ["first.pdf", "last.pdf"] {
+        std::fs::write(dir.path().join(name), PDF).unwrap();
+    }
+    for tabs in [
+        vec![tab("gone.pdf"), tab("first.pdf"), tab("last.pdf")],
+        vec![tab("gone.pdf")],
+    ] {
+        view.update_in(cx, |v, w, cx| {
+            v.restore(
+                SavedWindow {
+                    frame: Some(super::WindowFrame {
+                        size: if tabs.len() > 1 {
+                            [900., 600.]
+                        } else {
+                            [800., 500.]
+                        },
+                        ..Default::default()
+                    }),
+                    tabs,
+                    active: 1,
+                    ..Default::default()
+                },
+                w,
+                cx,
+            )
+        });
+        wait(&view, cx, "restored documents", |v| {
+            v.pending.is_none() && v.restoring.is_none()
+        });
+        cx.update(|w, _| {
+            assert_eq!(
+                w.window_bounds().get_bounds().size,
+                size(px(900.), px(600.))
+            )
+        });
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.tabs.len(), 3);
+            assert_eq!(v.tab().state.path, dir.path().join("first.pdf"));
+        });
+    }
+}
+
+#[gpui::test]
+fn later_navigation_cancels_pending_find_and_tabs_disarm_tools(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    view.update_in(cx, |v, w, cx| {
+        v.tab_mut().searching = true;
+        v.move_hit(1, w, cx);
+        assert!(v.tab().pending_hit.is_some());
+        v.go(3, None, w, cx);
+        assert!(v.tab().pending_hit.is_none());
+        v.move_hit(1, w, cx);
+    });
+    cx.simulate_keystrokes("e");
+    assert!(view.read_with(cx, |v, _| v.tool.is_some()));
+    primary(cx, "t");
+    view.read_with(cx, |v, _| {
+        assert!(v.tool.is_none());
+        assert!(v.tabs[0].pending_hit.is_none());
+    });
+}
+
+#[gpui::test]
+fn roving_focus_reveals_tabs_before_activation(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    cx.simulate_resize(size(px(760.), px(600.)));
+    for _ in 0..9 {
+        primary(cx, "t");
+    }
+    view.update_in(cx, |v, w, cx| w.focus(&v.tab_focus, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("home right left");
+    view.read_with(cx, |v, _| {
+        assert_eq!((v.active, v.tab_cursor), (9, 0));
+        assert_eq!(v.tab_offset, 0.);
+    });
+    enter(cx);
+    assert_eq!(view.read_with(cx, |v, _| v.active), 0);
+    cx.simulate_keystrokes("end");
+    view.read_with(cx, |v, _| {
+        assert_eq!((v.active, v.tab_cursor), (0, 9));
+        assert!(v.tab_offset > 0.);
+        assert_eq!(v.tab().state.page, 1);
+    });
+}
+
+#[gpui::test]
+fn blank_paper_and_cancelled_link_click_do_nothing(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    let blank = location(&view, cx, [0.65, 0.24]);
+    cx.simulate_click(blank, Modifiers::none());
+    assert!(view.read_with(cx, |v, _| v.selection.is_none()));
+    let center = view.read_with(cx, |v, _| {
+        let [x, y, r, b] = v.tab().links[&1]
+            .iter()
+            .find(|l| l.target == crate::pdf::Target::Page(12))
+            .unwrap()
+            .rect;
+        [(x + r) / 2., (y + b) / 2.]
+    });
+    let link = location(&view, cx, center);
+    drag(cx, link, blank);
+    assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 1);
+    cx.simulate_click(link, Modifiers::none());
+    assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 12);
+}
+
+#[gpui::test]
+fn compact_toolbar_drawing_button_accepts_clicks(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    for width in [801., 820., 960.] {
+        cx.simulate_resize(size(px(width), px(760.)));
+        cx.simulate_click(point(px(width - 248.), px(24.)), Modifiers::none());
+        assert!(
+            view.read_with(cx, |v, _| v.popup.is_some()),
+            "toolbar width {width}"
+        );
+        cx.simulate_keystrokes("escape");
+    }
 }

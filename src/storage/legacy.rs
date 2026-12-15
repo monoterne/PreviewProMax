@@ -1,7 +1,7 @@
 //! Import the reference viewer's sessions and localStorage keys. All lookups
 //! stay within application-specific directories. SQLite opens disposable copies
 //! so even WAL recovery cannot touch the previous installation's data.
-use super::{Preferences, Sessions, WindowFrame};
+use super::{LegacyFrame, Preferences, Sessions, WindowFrame};
 use crate::annotations::Layers;
 use anyhow::Result;
 use rusqlite::{Connection, OpenFlags, params};
@@ -27,6 +27,8 @@ pub(super) fn frame<'de, D: Deserializer<'de>>(d: D) -> Result<Option<WindowFram
             return Ok(Some(WindowFrame {
                 position: Some([v[0] - v[4], v[5] + v[7] - v[1] - v[3]]),
                 size: [v[2], v[3]],
+                legacy: Some(LegacyFrame::AppKit([v[4], v[5], v[6], v[7]])),
+                display: None,
             }));
         }
         return Ok(None);
@@ -41,7 +43,13 @@ pub(super) fn sessions(root: &Path) -> Option<Sessions> {
     if root.is_symlink() || path.is_symlink() {
         return None;
     }
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
+    let mut sessions: Sessions = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    // Only the old Tauri profile used physical desktop coordinates. Existing
+    // native sessions also use "kind": "desktop" but already contain points.
+    for frame in sessions.frames_mut() {
+        frame.legacy.get_or_insert(LegacyFrame::Physical);
+    }
+    Some(sessions)
 }
 
 type Items = BTreeMap<String, String>;

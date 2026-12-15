@@ -1,6 +1,6 @@
 use crate::{
     annotations::{Annotations, Drawing, Shape},
-    i18n::tr,
+    i18n::{plural, tr},
     input::TextInput,
     layout::Layout,
     pdf::{Engine, Event, Hit, Info, Link, PageText, RenderKey},
@@ -23,11 +23,14 @@ pub struct Tab {
     pub edits: Option<Annotations>,
     pub layout: Layout,
     pub hits: Vec<Hit>,
+    pub hit_rows: crate::sidebar::HitRows,
     pub searching: bool,
     pub search_error: bool,
     pub outline_top: f32,
     pub query_id: u64,
     pub copy_id: u64,
+    pub markup_id: u64,
+    pub removing: bool,
     pub pending_hit: Option<isize>,
     pub rasters: HashMap<RenderKey, Arc<RenderImage>>,
     pub wanted: Vec<RenderKey>,
@@ -51,12 +54,14 @@ impl Tab {
     }
     pub fn release(&mut self, w: &mut Window) {
         if let Some(engine) = &self.engine {
+            engine.pause(true);
             engine.request(vec![]);
         }
         for (_, image) in self.rasters.drain() {
             let _ = w.drop_image(image);
         }
         self.copy_id += 1;
+        self.pending_hit = None;
         self.wanted.clear();
         self.text.clear();
         self.links.clear();
@@ -66,6 +71,7 @@ impl Tab {
         self.query_id += 1;
         self.pending_hit = None;
         self.hits.clear();
+        self.hit_rows = Default::default();
         self.searching = !self.state.query.trim().is_empty();
         self.search_error = false;
         self.engine
@@ -106,11 +112,37 @@ impl Selection {
         (start < end).then_some(start..end)
     }
 }
+// Keep the saved slot separate from the live tab index. A missing file
+// (or a canceled password) must not select the document after it.
+struct Restore {
+    total: usize,
+    active: usize,
+    next: usize,
+    selected: Option<u64>,
+    missing: usize,
+    frame: Option<WindowFrame>,
+}
+impl Restore {
+    fn new(total: usize, active: usize, frame: Option<WindowFrame>) -> Option<Self> {
+        (total > 0).then_some(Self {
+            total,
+            active,
+            next: 0,
+            selected: None,
+            missing: 0,
+            frame,
+        })
+    }
+}
 pub struct Viewer {
     pub store: Storage,
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub focus: FocusHandle,
+    pub tab_focus: FocusHandle,
+    pub tab_cursor: usize,
+    pub cancel_focus: FocusHandle,
+    pub submit_focus: FocusHandle,
     pub search: Entity<TextInput>,
     pub number: Entity<TextInput>,
     pub password: Entity<TextInput>,
@@ -122,7 +154,7 @@ pub struct Viewer {
     pub width: f32,
     pub popup: Option<Popup>,
     pub selection: Option<Selection>,
-    pub selecting: bool,
+    pub selecting: Option<(usize, usize)>,
     pub stroke: Option<Drawing>,
     pub modal: Option<bool>,
     pub toast: Option<String>,
@@ -137,8 +169,7 @@ pub struct Viewer {
     serial: u64,
     queued: VecDeque<SavedTab>,
     pending: Option<Tab>,
-    restoring: usize,
-    restore_index: usize,
+    restoring: Option<Restore>,
     save_timer: Option<Task<()>>,
     toast_timer: Option<Task<()>>,
 }
@@ -186,11 +217,7 @@ impl Viewer {
         .detach();
         cx.observe_window_bounds(w, |v, w, cx| {
             if !w.is_fullscreen() {
-                let b = w.window_bounds().get_bounds();
-                v.session.frame = Some(WindowFrame {
-                    position: Some([b.origin.x.into(), b.origin.y.into()]),
-                    size: [b.size.width.into(), b.size.height.into()],
-                });
+                v.session.frame = Some(crate::frame::capture(w, cx));
             }
             v.changed(cx)
         })
@@ -209,6 +236,10 @@ impl Viewer {
         let mut v = Self {
             store,
             focus,
+            tab_focus: cx.focus_handle().tab_stop(true),
+            tab_cursor: 0,
+            cancel_focus: cx.focus_handle().tab_stop(true),
+            submit_focus: cx.focus_handle().tab_stop(true),
             search,
             number,
             password,
@@ -222,7 +253,7 @@ impl Viewer {
             width: 4.,
             popup: None,
             selection: None,
-            selecting: false,
+            selecting: None,
             stroke: None,
             modal: None,
             toast: None,
@@ -233,8 +264,7 @@ impl Viewer {
             reveal_tab: true,
             test,
             test_step: 0,
-            restore_index: session.active,
-            restoring: VecDeque::len(&queued),
+            restoring: Restore::new(VecDeque::len(&queued), session.active, None),
             queued,
             session,
             serial: 0,
@@ -280,7 +310,7 @@ impl Viewer {
         cx.notify();
     }
     fn save(&mut self, archive: bool) {
-        if self.restoring != 0 || self.test.is_some() {
+        if self.restoring.is_some() || self.test.is_some() {
             return;
         }
         self.session.tabs = self
@@ -327,9 +357,14 @@ impl Viewer {
             self.tab_mut().release(w);
         }
         self.active = index;
+        if let Some(engine) = &self.tab().engine {
+            engine.pause(false);
+        }
+        self.tab_cursor = index;
+        self.tool = None;
         self.reveal_tab = true;
         self.selection = None;
-        self.selecting = false;
+        self.selecting = None;
         self.stroke = None;
         self.popup = None;
         self.sync(w, cx);
@@ -361,8 +396,7 @@ impl Viewer {
         if self.pending.is_some() {
             return;
         }
-        self.restore_index = saved.active + self.tabs.iter().filter(|t| t.info.is_some()).count();
-        self.restoring = saved.tabs.len();
+        self.restoring = Restore::new(saved.tabs.len(), saved.active, saved.frame);
         self.queued.extend(saved.tabs);
         self.next(w, cx);
     }
@@ -403,15 +437,35 @@ impl Viewer {
         cx.notify();
     }
     pub fn finish_open(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.pending = None;
+        let opened = self.pending.take().is_none();
         self.modal = None;
         self.password
             .update(cx, |i, cx| i.set(String::new(), w, cx));
         w.focus(&self.focus, cx);
-        if self.restoring > 0 {
-            self.restoring -= 1;
-            if self.restoring == 0 {
-                self.activate(self.restore_index.min(self.tabs.len() - 1), w, cx);
+        if let Some(mut restore) = self.restoring.take() {
+            if !opened {
+                restore.missing += 1;
+            } else if restore.next == restore.active || restore.selected.is_none() {
+                restore.selected = Some(self.tab().id);
+            }
+            restore.next += 1;
+            if restore.next < restore.total {
+                self.restoring = Some(restore);
+            } else {
+                if let Some(id) = restore.selected
+                    && let Some(index) = self.tabs.iter().position(|t| t.id == id)
+                {
+                    if let Some(frame) = restore.frame
+                        && !w.is_fullscreen()
+                    {
+                        crate::frame::apply(frame, w, cx);
+                    }
+                    self.activate(index, w, cx);
+                }
+                if restore.missing > 0 {
+                    self.message(&plural("unavailableFiles", restore.missing), w, cx);
+                }
+                self.changed(cx);
             }
         }
         self.next(w, cx);
@@ -455,13 +509,18 @@ impl Viewer {
                     self.finish_open(w, cx);
                 }
                 Event::Password { wrong } => {
+                    self.popup = None;
+                    self.stroke = None;
+                    self.selecting = None;
                     self.modal = Some(wrong);
                     self.password.update(cx, |i, cx| i.select(w, cx));
                     cx.notify();
                 }
                 Event::Failed(error) => {
                     eprintln!("{error}");
-                    self.message(tr("unsupportedPdf"), w, cx);
+                    if self.restoring.is_none() {
+                        self.message(tr("unsupportedPdf"), w, cx);
+                    }
                     self.finish_open(w, cx);
                 }
                 _ => {}
@@ -474,6 +533,27 @@ impl Viewer {
         let active = index == self.active;
         let tab = &mut self.tabs[index];
         match event {
+            Event::Markup(generation, items) if generation == tab.markup_id => {
+                let result = tab
+                    .edits
+                    .as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("annotations unavailable"))
+                    .and_then(|edits| {
+                        if tab.removing {
+                            edits.remove(&items)
+                        } else {
+                            edits.mark(items)
+                        }
+                    });
+                if let Err(e) = result {
+                    eprintln!("{e}");
+                    self.message(tr("unableToSaveMarkup"), w, cx);
+                }
+            }
+            Event::MarkupFailed(generation, error) if generation == tab.markup_id => {
+                eprintln!("{error}");
+                self.message(tr("unableToSaveMarkup"), w, cx);
+            }
             Event::Copied(generation, text) if active && generation == tab.copy_id => {
                 if !text.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -484,6 +564,7 @@ impl Viewer {
                 self.message(tr("unableToCopy"), w, cx);
             }
             Event::Found(generation, hits) if generation == tab.query_id => {
+                tab.hit_rows = crate::sidebar::HitRows::new(&hits);
                 tab.hits = hits;
                 tab.searching = false;
                 tab.state.selected = tab.state.selected.filter(|i| *i < tab.hits.len());
@@ -532,4 +613,4 @@ impl Viewer {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

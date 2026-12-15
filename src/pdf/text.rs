@@ -1,4 +1,5 @@
-use super::document::normalized;
+use super::{Event, document::normalized};
+use crate::annotations::{Markup, Style};
 use anyhow::Result;
 use mupdf::{Page, Rect, TextPageFlags, pdf::PdfDocument};
 use std::ops::Range;
@@ -14,12 +15,48 @@ pub struct Glyph {
 #[derive(Clone, Debug, Default)]
 pub struct PageText {
     pub glyphs: Vec<Glyph>,
+    /// Glyph indices of text runs used only for imported PDF.js selections.
+    pub item_starts: Vec<usize>,
 }
 
 impl PageText {
+    pub(super) fn read(page: &Page) -> Result<Self> {
+        let mut text = Self::extract(page)?;
+        if !text.glyphs.is_empty() {
+            text.item_starts = text.legacy_items(page).unwrap_or_default();
+        }
+        Ok(text)
+    }
+
+    // Preserve font and size changes in a second pass only for displayed
+    // pages. This flag forces new lines at each span, so using those lines for
+    // copy, Find, and markup rectangles would split words and phrases.
+    fn legacy_items(&self, page: &Page) -> Option<Vec<usize>> {
+        let spans = page
+            .to_text_page(TextPageFlags::CLIP | TextPageFlags::PRESERVE_SPANS)
+            .ok()?;
+        let mut starts = Vec::new();
+        let mut index = 0;
+        for block in spans.blocks() {
+            for run in block.lines() {
+                let start = index;
+                for ch in run.chars().filter_map(|glyph| glyph.char()) {
+                    if self.glyphs.get(index)?.ch != ch {
+                        return None;
+                    }
+                    index += 1;
+                }
+                if index > start {
+                    starts.push(start);
+                }
+            }
+        }
+        (index == self.glyphs.len()).then_some(starts)
+    }
+
     // Extract the same page contents for selection and Find. Annotation
     // appearances belong to the raster and must not shift saved text offsets.
-    pub(super) fn read(page: &Page) -> Result<Self> {
+    fn extract(page: &Page) -> Result<Self> {
         let bounds = page.bounds()?;
         let text = page.to_text_page(TextPageFlags::CLIP)?;
         let mut glyphs = Vec::new();
@@ -41,7 +78,10 @@ impl PageText {
                 }
             }
         }
-        Ok(Self { glyphs })
+        Ok(Self {
+            glyphs,
+            item_starts: Vec::new(),
+        })
     }
 
     pub fn copy(&self, range: Range<usize>) -> String {
@@ -85,8 +125,8 @@ impl PageText {
     }
 
     /// The web viewer saved a PDF.js text item and a DOM UTF-16 offset.
-    /// MuPDF can group runs differently. Use its lines as items and reject
-    /// offsets outside the line instead of guessing at unrelated text.
+    /// MuPDF can group runs differently. Reject offsets outside a run
+    /// instead of crossing into unrelated text.
     pub fn legacy_range(
         &self,
         start_item: usize,
@@ -95,17 +135,19 @@ impl PageText {
         end_offset: usize,
     ) -> Option<Range<usize>> {
         let index = |item: usize, offset: usize| {
-            let first = self.glyphs.partition_point(|g| g.line < item);
-            if self.glyphs.get(first)?.line != item {
-                return None;
-            }
+            let first = *self.item_starts.get(item)?;
+            let end = self
+                .item_starts
+                .get(item + 1)
+                .copied()
+                .unwrap_or(self.glyphs.len());
             let mut remaining = offset;
             let mut cursor = first;
             while remaining != 0 {
-                let glyph = self.glyphs.get(cursor)?;
-                if glyph.line != item {
+                if cursor == end {
                     return None;
                 }
+                let glyph = self.glyphs.get(cursor)?;
                 remaining = remaining.checked_sub(glyph.ch.len_utf16())?;
                 cursor += 1;
             }
@@ -252,7 +294,7 @@ impl Search {
 
     pub fn step(&mut self, document: &PdfDocument) -> Result<()> {
         let page = document.load_page((self.next_page - 1) as i32)?;
-        let text = PageText::read(&page)?;
+        let text = PageText::extract(&page)?;
         let folded = Folded::from_page(&text);
         for (occurrence, (start, found)) in folded.value.match_indices(&self.query).enumerate() {
             let range = folded.source[start]..folded.source[start + found.len() - 1] + 1;
@@ -264,18 +306,23 @@ impl Search {
     }
 }
 
-pub(super) struct CopySelection {
-    pub id: u64,
-    pub value: String,
+pub(super) enum Output {
+    Copy(String),
+    Markup(Style, Vec<Markup>),
+}
+
+pub(super) struct Selection {
+    id: u64,
+    pub output: Output,
     next: (usize, usize),
     end: (usize, usize),
 }
 
-impl CopySelection {
-    pub fn new(id: u64, a: (usize, usize), b: (usize, usize)) -> Self {
+impl Selection {
+    pub fn new(id: u64, a: (usize, usize), b: (usize, usize), output: Output) -> Self {
         Self {
             id,
-            value: String::new(),
+            output,
             next: a.min(b),
             end: a.max(b),
         }
@@ -284,7 +331,7 @@ impl CopySelection {
     pub fn step(&mut self, document: &PdfDocument, page_count: usize) -> Result<bool> {
         let (page, start) = self.next;
         anyhow::ensure!(page > 0 && self.end.0 <= page_count, "Invalid page range");
-        let text = PageText::read(&document.load_page((page - 1) as i32)?)?;
+        let text = PageText::extract(&document.load_page((page - 1) as i32)?)?;
         let last = page == self.end.0;
         let end = if last {
             self.end.1.saturating_add(1).min(text.glyphs.len())
@@ -292,12 +339,37 @@ impl CopySelection {
             text.glyphs.len()
         };
         if start < end {
-            if !self.value.is_empty() {
-                self.value.push('\n');
+            match &mut self.output {
+                Output::Copy(value) => {
+                    if !value.is_empty() {
+                        value.push('\n');
+                    }
+                    value.push_str(&text.copy(start..end));
+                }
+                Output::Markup(style, marks) => {
+                    let rects = text.rects(start..end);
+                    if !rects.is_empty() {
+                        marks.push(Markup {
+                            page,
+                            style: *style,
+                            range: Some(start..end),
+                            rects,
+                            legacy: None,
+                        });
+                    }
+                }
             }
-            self.value.push_str(&text.copy(start..end));
         }
         self.next = (page + 1, 0);
         Ok(last)
+    }
+
+    pub fn finish(self, result: Result<bool>) -> Event {
+        match (self.output, result) {
+            (Output::Copy(value), Ok(_)) => Event::Copied(self.id, value),
+            (Output::Markup(_, marks), Ok(_)) => Event::Markup(self.id, marks),
+            (Output::Copy(_), Err(error)) => Event::CopyFailed(self.id, error.to_string()),
+            (Output::Markup(..), Err(error)) => Event::MarkupFailed(self.id, error.to_string()),
+        }
     }
 }

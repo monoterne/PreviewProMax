@@ -292,13 +292,22 @@ impl Annotations {
     }
 
     pub fn remove(&mut self, selection: &[Markup]) -> Result<bool> {
+        self.remove_matching(|mark| selection.iter().any(|s| mark.overlaps(s)))
+    }
+
+    /// Select All covers old text marks even when their page has never been displayed.
+    pub fn remove_all(&mut self) -> Result<bool> {
+        self.remove_matching(|_| true)
+    }
+
+    fn remove_matching(&mut self, matches: impl Fn(&Markup) -> bool) -> Result<bool> {
         self.sync()?;
         let removed: Vec<_> = self
             .markup()
             .iter()
+            .cloned()
             .enumerate()
-            .filter(|(_, m)| selection.iter().any(|s| m.overlaps(s)))
-            .map(|(i, m)| (i, m.clone()))
+            .filter(|(_, m)| matches(m))
             .collect();
         if removed.is_empty() {
             return Ok(false);
