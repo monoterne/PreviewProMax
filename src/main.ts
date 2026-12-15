@@ -3,7 +3,8 @@ import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs' with { type: 'file' };
+import workerUrl from '../.tmp/pdfjs/pdf.worker.mjs' with { type: 'file' };
+import rendererUrl from '../.tmp/pdfjs/pdf.renderer.mjs' with { type: 'file' };
 import './style.css';
 import { pickDocumentPaths, readDocument, onOpenPath, onMenuAction, newWindow, closeWindow, windowReady, getSessions, saveSession, archiveSession, restoreSessionFrame, type OpenedDocument, type SavedTab, type SavedWindow } from './desktop';
 import { format, plural, ui } from './i18n';
@@ -21,6 +22,7 @@ import { isEditing, mountShortcuts, shortcutHint, shortcutKeycap } from './short
 import type { SidebarTab } from './controls';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+pdfjs.GlobalWorkerOptions.rendererSrc = rendererUrl;
 
 type PdfDocument = pdfjs.PDFDocumentProxy;
 type Dimensions = { width: number; height: number };

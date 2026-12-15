@@ -1,5 +1,7 @@
 import { rm } from 'node:fs/promises';
+import { preparePdfjs } from './prepare-pdfjs';
 
+await preparePdfjs();
 await rm('dist', { recursive: true, force: true });
 
 const { outputs } = await Bun.build({
