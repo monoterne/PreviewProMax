@@ -6,7 +6,9 @@ export function fixture() {
   const kids: number[] = [];
   for (let page = 1; page <= 24; page++) {
     const heading = page === 12 ? ' BT /F1 20 Tf 32 110 Td (Destination heading) Tj ET' : '';
-    const content = `BT /F1 20 Tf 32 720 Td (Page ${page}) Tj 0 -40 Td (alpha target) Tj 0 -40 Td (beta target) Tj 0 -40 Td (split) Tj 0 -28 Td (target) Tj 0 -40 Td (inter-) Tj 0 -28 Td (national) Tj ET${heading}`;
+    // A red inline image centered on page two exercises image-preserving dark mode.
+    const image = page === 2 ? ' q 100 0 0 100 200 346 cm BI /W 2 /H 2 /BPC 8 /CS /RGB /F /AHx ID ff0000ff0000ff0000ff0000> EI Q' : '';
+    const content = `BT /F1 20 Tf 32 720 Td (Page ${page}) Tj 0 -40 Td (alpha target) Tj 0 -40 Td (beta target) Tj 0 -40 Td (split) Tj 0 -28 Td (target) Tj 0 -40 Td (inter-) Tj 0 -28 Td (national) Tj ET${heading}${image}`;
     const stream = objects.push(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`) - 1;
     kids.push(objects.push(`<< /Type /Page /Parent 0 0 R /MediaBox [0 0 ${page % 2 ? 612 : 500} 792] /Resources << /Font << /F1 1 0 R >> >> /Contents ${stream} 0 R >>`) - 1);
   }

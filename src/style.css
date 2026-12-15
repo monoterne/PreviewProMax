@@ -202,7 +202,7 @@ svg { flex: none; }
 .page-number-label { position: absolute; right: 0; bottom: -22px; color: var(--muted); font-size: 12px; }
 :root[data-page-theme="dark"][data-invert-images="true"] .page-shell canvas,
 :root[data-page-theme="dark"][data-invert-images="true"] .thumbnail-paper canvas,
-:root[data-page-theme="dark"] canvas.dark-filter-fallback { filter: invert(1) hue-rotate(180deg) brightness(1.15); mix-blend-mode: screen; }
+:root[data-page-theme="dark"] canvas.dark-filter { filter: invert(1) hue-rotate(180deg) brightness(1.15); mix-blend-mode: screen; }
 .textLayer { position: absolute; inset: 0; z-index: 2; overflow: hidden; opacity: 1; line-height: 1; text-align: initial; transform-origin: 0 0; -webkit-text-size-adjust: none; text-size-adjust: none; --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); --scale-round-x: 1px; --scale-round-y: 1px; }
 .textLayer span, .textLayer br { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0 0; }
 .textLayer > :not(.markedContent), .textLayer .markedContent span:not(.markedContent) { font-size: calc(var(--text-scale-factor) * var(--font-height)); --scale-x: 1; --rotate: 0deg; transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }

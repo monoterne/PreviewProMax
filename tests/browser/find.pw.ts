@@ -36,8 +36,14 @@ test.beforeEach(async ({ page }) => {
     delete (ReadableStream.prototype as any)[Symbol.asyncIterator];
     (Math as any).sumPrecise = undefined;
     (Promise as any).withResolvers = undefined;
+    const stats = { renders: 0, extractions: 0 };
+    Object.assign(window, { __pdfStats: stats });
     const NativeWorker = window.Worker;
     window.Worker = class extends NativeWorker {
+      override postMessage(message: any, options?: any) {
+        if (message?.action === 'GetTextContent' && message.data.pageIndex === 10) stats.extractions++;
+        super.postMessage(message, options);
+      }
       constructor(url: string | URL, options?: WorkerOptions) {
         const source = `
           Math.sumPrecise = undefined;
@@ -48,6 +54,9 @@ test.beforeEach(async ({ page }) => {
         `;
         const blobUrl = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
         super(blobUrl, options);
+        this.addEventListener('message', event => {
+          if (event.data?.action === 'RenderFrame') stats.renders++;
+        });
         // The module URL is retained until the first PDF.js message confirms loading.
         this.addEventListener('message', () => URL.revokeObjectURL(blobUrl), { once: true });
       }
@@ -671,6 +680,14 @@ test('restores every tab and its active page from a saved window', async ({ page
   await expect(page.locator('.document-tab')).toHaveCount(4);
 });
 
+test('the renderer worker draws pages and falls back without OffscreenCanvas', async ({ page }) => {
+  expect(await page.evaluate(() => (window as any).__pdfStats.renders)).toBeGreaterThan(0);
+  await page.addInitScript(() => { Reflect.deleteProperty(window, 'OffscreenCanvas'); });
+  await page.reload();
+  await expect(page.locator('.page-shell canvas').first()).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__pdfStats.renders)).toBe(0);
+});
+
 test('find lists all matches and highlights the actual PDF glyphs at the correct scale', async ({ page }) => {
   // The shared setup disables newer APIs in the window and PDF worker.
   await expect.poll(() => page.evaluate(() =>
@@ -678,6 +695,8 @@ test('find lists all matches and highlights the actual PDF glyphs at the correct
   await page.locator('#search-toggle').click();
   await page.locator('#search-input').fill('target');
   await expect(page.locator('.search-result')).toHaveCount(72);
+  // Page 11 is offscreen. Only Find asks for its text, including all three snippets.
+  expect(await page.evaluate(() => (window as any).__pdfStats.extractions)).toBe(1);
   expect((await page.locator('#search-input').boundingBox())!.height).toBeGreaterThanOrEqual(32);
   const metrics = await page.locator('.page-shell').first().locator('.textLayer span[role="presentation"]').first().evaluate(el => ({
     font: parseFloat(getComputedStyle(el).fontSize),
@@ -806,22 +825,30 @@ test('dark pages and thumbnails use the ui tint and white text', async ({ page }
   await expect(page.locator('.page-shell').first()).toHaveAttribute('data-rendered', 'true');
   await expect(page.locator('.thumbnail-paper canvas').first()).toBeVisible();
 
-  const colors = await page.evaluate(() => {
-    const pageCanvas = document.querySelector<HTMLCanvasElement>('.page-shell canvas')!;
-    const thumbCanvas = document.querySelector<HTMLCanvasElement>('.thumbnail-paper canvas')!;
-    const pageColor = getComputedStyle(document.documentElement).getPropertyValue('--page').trim();
-    const corner = (canvas: HTMLCanvasElement) => Array.from(canvas.getContext('2d')!.getImageData(canvas.width - 2, canvas.height - 2, 1, 1).data).slice(0, 3);
-    const pixels = pageCanvas.getContext('2d')!.getImageData(0, 0, pageCanvas.width, Math.ceil(pageCanvas.height * .25)).data;
-    let hasWhiteText = false;
-    for (let index = 0; index < pixels.length; index += 4) {
-      if (pixels[index] >= 250 && pixels[index + 1] >= 250 && pixels[index + 2] >= 250) { hasWhiteText = true; break; }
-    }
-    return { pageColor, pageCorner: corner(pageCanvas), thumbCorner: corner(thumbCanvas), hasWhiteText };
-  });
-  const background = [1, 3, 5].map(index => parseInt(colors.pageColor.slice(index, index + 2), 16));
-  expect(colors.pageCorner).toEqual(background);
-  expect(colors.thumbCorner).toEqual(background);
-  expect(colors.hasWhiteText).toBe(true);
+  for (const selector of ['.page-shell', '.thumbnail-paper']) {
+    const canvas = page.locator(selector).first().locator('canvas');
+    await expect(canvas).toHaveCSS('filter', /invert/);
+    const clip = await canvas.evaluate(el => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return { x: x + 4, y: y + 4, width: width - 8, height: height / 4 };
+    });
+    const colors = await screenshotColors(page, await page.screenshot({ clip }));
+    expect(colors.corner).toEqual([35, 36, 40]);
+    if (selector === '.page-shell') expect(colors.hasWhiteInk).toBe(true);
+  }
+
+  await page.locator('#page-number').fill('2');
+  await page.locator('#page-number').press('Enter');
+  for (const selector of ['.page-shell', '.thumbnail']) {
+    const canvas = page.locator(`${selector}[data-page="2"] canvas`);
+    await expect(canvas).toHaveCSS('filter', 'none');
+    const colors = await canvas.evaluate((el: HTMLCanvasElement) => {
+      const ctx = el.getContext('2d')!;
+      return [ctx.getImageData(0, 0, 1, 1), ctx.getImageData(el.width / 2, el.height / 2, 1, 1)]
+        .map(pixel => Array.from(pixel.data));
+    });
+    expect(colors).toEqual([[35, 36, 40, 255], [255, 0, 0, 255]]);
+  }
 });
 
 test('dark page fill stays consistent across zoom compositing and raster replacement', async ({ page }) => {

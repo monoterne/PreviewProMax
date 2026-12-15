@@ -23,11 +23,10 @@ export async function renderRaster(page: PDFPageProxy, viewport: Viewport, ratio
   canvas.height = Math.max(1, Math.floor(viewport.height * ratio));
   canvas.style.width = `${viewport.width}px`;
   canvas.style.height = `${viewport.height}px`;
-  const context = canvas.getContext('2d', { alpha: false });
-  if (!context) throw new Error('Canvas is unavailable.');
   try {
     if (preserveImages) page.imageCoordinates = null;
-    const task = page.render({ canvasContext: context, canvas, viewport,
+    // Let PDF.js choose the renderer worker or its main-thread fallback.
+    const task = page.render({ canvas, viewport,
       transform: ratio === 1 ? undefined : [ratio, 0, 0, ratio, 0, 0], recordImages: preserveImages });
     const cancel = () => task.cancel();
     signal.addEventListener('abort', cancel, { once: true });
@@ -38,8 +37,8 @@ export async function renderRaster(page: PDFPageProxy, viewport: Viewport, ratio
       signal.removeEventListener('abort', cancel);
     }
     if (preserveImages) {
-      try { darkenOutsideImages(canvas, page.imageCoordinates); }
-      catch (error) { canvas.classList.add('dark-filter-fallback'); console.error('Unable to preserve image colors:', error); }
+      try { darkenOutsideImages(canvas, task.imageCoordinates); }
+      catch (error) { canvas.classList.add('dark-filter'); console.error('Unable to preserve image colors:', error); }
     }
     return canvas;
   } catch (error) {
