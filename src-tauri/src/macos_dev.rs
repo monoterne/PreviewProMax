@@ -1,6 +1,6 @@
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
-use objc2_foundation::{NSDictionary, NSMutableCopying, NSObject, NSProcessInfo, NSString, NSURL};
+use objc2_foundation::{NSDictionary, NSMutableCopying, NSObject, NSString, NSURL};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::{env, fs, io, process};
@@ -24,17 +24,7 @@ pub fn launch_in_bundle(context: &Context<Wry>) -> io::Result<()> {
     let config = context.config();
     let package = context.package_info();
     let source = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let catalog = config
-        .bundle
-        .icon
-        .iter()
-        .find(|icon| icon.ends_with("/Assets.car"));
-    let catalog = catalog.filter(|_| {
-        NSProcessInfo::processInfo()
-            .operatingSystemVersion()
-            .majorVersion
-            >= 26
-    });
+    let catalog = super::macos::adaptive_icon(config);
     let flavor = if catalog.is_some() {
         "adaptive"
     } else {

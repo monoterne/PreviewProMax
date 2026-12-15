@@ -166,56 +166,80 @@ test('fit width can resize during the first render without hiding the document',
   expect((await screenshotColors(page, await text.screenshot())).hasWhiteInk).toBe(true);
 });
 
-test('document tabs share available width and keep the last tab reachable', async ({ page }) => {
-  await page.setViewportSize({ width: 760, height: 640 });
-  // Give scrollbars physical space even on a host that uses overlay scrollbars.
-  await page.addStyleTag({ content: `
-    .document-tab-list { scrollbar-width: auto; }
-    .document-tab-list::-webkit-scrollbar { width: 16px; height: 16px; }
-  ` });
-  const list = page.getByRole('tablist', { name: 'Open documents' });
-  const lastTab = list.locator('.document-tab').last();
-  for (const extraTabs of [0, 1, 5, 2]) {
-    for (let i = 0; i < extraTabs; i++) await page.locator('#new-tab').click();
-    const metrics = await list.evaluate(el => {
-      const tabs = Array.from(el.children, tab => tab.getBoundingClientRect());
-      return {
-        vertical: el.scrollHeight - el.clientHeight,
-        horizontal: el.scrollWidth - el.clientWidth,
-        tabHeight: tabs[0].height,
-        availableHeight: el.clientHeight,
-        widths: tabs.map(tab => tab.width),
-        rightPadding: el.getBoundingClientRect().right - tabs.at(-1)!.right,
-        controlsGap: el.parentElement!.getBoundingClientRect().right - el.nextElementSibling!.getBoundingClientRect().right,
-        padding: parseFloat(getComputedStyle(el).paddingRight),
-      };
-    });
-    expect(metrics.vertical).toBe(0);
-    expect(metrics.availableHeight).toBeGreaterThanOrEqual(metrics.tabHeight);
-    expect(metrics.controlsGap).toBe(0);
-    expect(Math.max(...metrics.widths) - Math.min(...metrics.widths)).toBeLessThan(1);
-    if (metrics.widths.length === 9) expect(metrics.horizontal).toBeGreaterThan(0);
-    else {
-      expect(metrics.horizontal).toBe(0);
-      expect(metrics.rightPadding).toBeCloseTo(metrics.padding, 0);
+for (const { platformName, platform, nativeAdaptiveTabs } of [
+  { platformName: 'adaptive macOS (26 and later)', platform: 'Mac', nativeAdaptiveTabs: true },
+  { platformName: 'legacy macOS (15 and earlier)', platform: 'Mac', nativeAdaptiveTabs: false },
+  { platformName: 'Windows', platform: 'Win32' },
+  { platformName: 'Linux', platform: 'Linux x86_64' },
+]) {
+  test(`document tabs use the ${platformName} layout and keep the last tab reachable`, async ({ page }) => {
+    await page.addInitScript(({ platform, nativeAdaptiveTabs }) => {
+      Object.defineProperty(navigator, 'platform', { value: platform });
+      Object.assign(window, { __PREVIEW_PRO_MAX_ADAPTIVE_TABS__: nativeAdaptiveTabs });
+    }, { platform, nativeAdaptiveTabs });
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.setViewportSize({ width: 760, height: 640 });
+    await page.reload();
+    await expect(page.locator('.page-shell').first()).toHaveAttribute('data-rendered', 'true');
+    // Give scrollbars physical space even on a host that uses overlay scrollbars.
+    await page.addStyleTag({ content: `
+      .document-tab-list { scrollbar-width: auto; }
+      .document-tab-list::-webkit-scrollbar { width: 16px; height: 16px; }
+    ` });
+    const list = page.getByRole('tablist', { name: 'Open documents' });
+    const firstTab = list.locator('.document-tab').first();
+    const lastTab = list.locator('.document-tab').last();
+    const firstTitle = list.getByRole('tab').first();
+    for (const extraTabs of [0, 1, 3, 2, 2]) {
+      for (let i = 0; i < extraTabs; i++) await page.locator('#new-tab').click();
+      const metrics = await list.evaluate(el => {
+        const tabs = Array.from(el.children, tab => tab.getBoundingClientRect());
+        return {
+          vertical: el.scrollHeight - el.clientHeight,
+          horizontal: el.scrollWidth - el.clientWidth,
+          tabHeight: tabs[0].height,
+          availableHeight: el.clientHeight,
+          widths: tabs.map(tab => tab.width),
+          rightPadding: el.getBoundingClientRect().right - tabs.at(-1)!.right,
+          controlsGap: el.parentElement!.getBoundingClientRect().right - el.nextElementSibling!.getBoundingClientRect().right,
+          padding: parseFloat(getComputedStyle(el).paddingRight),
+        };
+      });
+      expect(metrics.vertical).toBe(0);
+      expect(metrics.availableHeight).toBeGreaterThanOrEqual(metrics.tabHeight);
+      expect(Math.max(...metrics.widths) - Math.min(...metrics.widths)).toBeLessThan(1);
+      if (metrics.widths.length >= (nativeAdaptiveTabs ? 9 : 7)) {
+        expect(metrics.horizontal).toBeGreaterThan(0);
+      } else {
+        expect(metrics.horizontal).toBe(0);
+        expect(metrics.rightPadding).toBeCloseTo(metrics.padding, 0);
+      }
+      if (!nativeAdaptiveTabs && metrics.widths.length <= 2) {
+        expect(metrics.widths[0]).toBe(200);
+        expect(metrics.controlsGap).toBeGreaterThan(0);
+      } else {
+        expect(metrics.controlsGap).toBe(0);
+      }
     }
-  }
-  await expect(lastTab).toBeInViewport({ ratio: 1 });
-  await page.setViewportSize({ width: 1000, height: 640 });
-  expect(await list.evaluate(el => el.scrollWidth)).toBe(await list.evaluate(el => el.clientWidth));
-  await page.locator('#dark-mode-toggle').click();
-  await page.setViewportSize({ width: 760, height: 640 });
-  await expect(lastTab).toBeInViewport({ ratio: 1 });
-  const firstTitle = list.getByRole('tab').first();
-  await firstTitle.click();
-  await firstTitle.press('End');
-  await expect(list.getByRole('tab').last()).toBeFocused();
-  await expect(lastTab).toBeInViewport({ ratio: 1 });
-  await lastTab.getByRole('button').click();
-  await expect(firstTitle).toHaveAttribute('aria-selected', 'true');
-  await expect(list.getByRole('tab')).toHaveCount(8);
-  expect(await list.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
-});
+    await expect(lastTab).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width: nativeAdaptiveTabs ? 1000 : 1280, height: 640 });
+    expect(await list.evaluate(el => el.scrollWidth)).toBe(await list.evaluate(el => el.clientWidth));
+    await page.locator('#dark-mode-toggle').click();
+    await page.setViewportSize({ width: 760, height: 640 });
+    await expect(lastTab).toBeInViewport({ ratio: 1 });
+    await expect(firstTab).toHaveCSS('border-top-width', nativeAdaptiveTabs ? '1px' : '2px');
+    await expect(firstTab).toHaveCSS('border-top-left-radius', nativeAdaptiveTabs ? '999px' : '8px');
+    await expect(firstTitle).toHaveCSS('text-align', nativeAdaptiveTabs ? 'center' : 'left');
+    await firstTitle.click();
+    await firstTitle.press('End');
+    await expect(list.getByRole('tab').last()).toBeFocused();
+    await expect(lastTab).toBeInViewport({ ratio: 1 });
+    await lastTab.getByRole('button').click();
+    await expect(firstTitle).toHaveAttribute('aria-selected', 'true');
+    await expect(list.getByRole('tab')).toHaveCount(8);
+    expect(await list.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+  });
+}
 
 test('a PDF opened from Finder at launch stays selected after session restore', async ({ page }) => {
   await page.evaluate(() => {
@@ -532,7 +556,7 @@ for (const { width, height, macHeader } of [
   test(`toolbar fits a ${width} × ${height} window with the ${frame} header in both themes`, async ({ page }) => {
     if (macHeader) await page.addInitScript(() => {
       Object.assign(window, { isTauri: true });
-      Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+      Object.defineProperty(navigator, 'platform', { value: 'Mac' });
     });
     await page.emulateMedia({ colorScheme: 'light' });
     await page.setViewportSize({ width, height });

@@ -363,10 +363,12 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let language = objc2::rc::autoreleasepool(|_| macos_menu::language());
     #[cfg(target_os = "macos")]
+    let adaptive_tabs = macos::adaptive_icon(context.config()).is_some();
+    #[cfg(target_os = "macos")]
     let builder = builder.plugin(
         tauri::plugin::Builder::<tauri::Wry>::new("app-language")
             .js_init_script(format!(
-                "window.__PREVIEW_PRO_MAX_LANGUAGE__ = {language:?};"
+                "window.__PREVIEW_PRO_MAX_LANGUAGE__ = {language:?}; window.__PREVIEW_PRO_MAX_ADAPTIVE_TABS__ = {adaptive_tabs};"
             ))
             .build(),
     );

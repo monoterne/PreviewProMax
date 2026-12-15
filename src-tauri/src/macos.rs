@@ -4,12 +4,28 @@ use objc2_app_kit::{NSApplication, NSEvent, NSEventMask, NSWindow, NSWindowStyle
 use objc2_core_graphics::{CGEvent, CGEventFlags as Modifiers};
 use objc2_foundation::{NSPoint, NSProcessInfo, NSRect, NSString};
 use std::ptr::{self, NonNull};
-use tauri::{AppHandle, Manager, Window};
+use tauri::{AppHandle, Config, Manager, Window};
+
+fn supports_adaptive_appearance() -> bool {
+    NSProcessInfo::processInfo()
+        .operatingSystemVersion()
+        .majorVersion
+        >= 26
+}
+
+pub fn adaptive_icon(config: &Config) -> Option<&str> {
+    config
+        .bundle
+        .icon
+        .iter()
+        .find(|icon| icon.ends_with("/Assets.car"))
+        .filter(|_| supports_adaptive_appearance())
+        .map(String::as_str)
+}
 
 pub fn align_traffic_lights(mut context: tauri::Context<tauri::Wry>) -> tauri::Context<tauri::Wry> {
-    let version = NSProcessInfo::processInfo().operatingSystemVersion();
     // Older AppKit needs a smaller inset to center the buttons 24 points from the top.
-    if version.majorVersion < 26 {
+    if !supports_adaptive_appearance() {
         for window in &mut context.config_mut().app.windows {
             if let Some(position) = &mut window.traffic_light_position {
                 position.y = 22.0;
