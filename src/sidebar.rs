@@ -1078,6 +1078,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn rotating_a_middle_page_keeps_its_thumbnail_in_view(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = crate::viewer::tests::mount(cx);
+        view.update_in(cx, |v, w, cx| v.go(12, None, w, cx));
+        cx.run_until_parked();
+        for rotation in [90, 180] {
+            cx.simulate_keystrokes("shift-r");
+            view.read_with(cx, |v, _| {
+                let t = v.tab();
+                assert_eq!((t.state.page, t.state.rotation), (12, rotation));
+                assert!(
+                    t.wanted
+                        .iter()
+                        .any(|k| k.thumbnail && k.page == 12 && k.rotation == rotation)
+                );
+                let (_, [_, h], y) = super::page_cards(t, v.view[1], 0.)
+                    .find(|row| row.0 == 12)
+                    .unwrap();
+                assert!(y >= 0. && y + h + super::CARD_EXTRA <= v.view[1] - super::PAGES_TOP);
+            });
+        }
+    }
+
+    #[gpui::test]
     fn scrollbar_tracks_drag_outside_track(cx: &mut gpui::TestAppContext) {
         use gpui::{Modifiers, MouseButton, point, px};
         let (_dir, view, cx) = crate::viewer::tests::mount(cx);

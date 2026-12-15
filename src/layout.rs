@@ -49,6 +49,9 @@ impl Layout {
     pub fn max_scroll(&self) -> [f32; 2] {
         self.max
     }
+    pub fn rotation_changed(&self, rotation: u16) -> bool {
+        !self.pages.is_empty() && self.rotation != rotation
+    }
     pub fn visible(&self, t: &SavedTab) -> Range<usize> {
         let start = self.pages.partition_point(|p| p.y + p.h <= t.top);
         let end = self
@@ -56,10 +59,19 @@ impl Layout {
             .partition_point(|p| p.y <= t.top + self.viewport[1]);
         start + 1..end + 1
     }
+    // A single horizontal scrollbar spans the widest page. Map its travel
+    // to each page's own overflow so both edges remain reachable at any width.
+    fn pan_scale(&self, p: Rect) -> f32 {
+        if p.w <= self.viewport[0] {
+            0.
+        } else {
+            (p.w + 2. * p.x - self.viewport[0]) / self.max[0]
+        }
+    }
     pub fn page(&self, n: usize, t: &SavedTab) -> Rect {
         let p = self.pages[n - 1];
         Rect {
-            x: p.x - t.left,
+            x: p.x - t.left * self.pan_scale(p),
             y: p.y - t.top,
             ..p
         }
@@ -89,8 +101,9 @@ impl Layout {
             let [x, y] = p.at(rotate(pos, t.rotation));
             let limit = (p.h - self.viewport[1] * ACTIVE_PAGE_OFFSET).max(0.);
             t.top += (y - p.y).clamp(0., limit);
-            if p.w > self.viewport[0] {
-                t.left = x - 24.;
+            let scale = self.pan_scale(p);
+            if scale > 0. {
+                t.left = (x - 24.) / scale;
             }
         }
         self.scroll(t, 0., 0.);
@@ -106,8 +119,10 @@ impl Layout {
         let b = p.at(rotate([rect[2], rect[3]], t.rotation));
         t.top = a[1].min(b[1]) - self.viewport[1] * ACTIVE_PAGE_OFFSET;
         let (left, right) = (a[0].min(b[0]), a[0].max(b[0]));
-        if left < t.left || right > t.left + self.viewport[0] {
-            t.left = left - 24.;
+        let scale = self.pan_scale(*p);
+        let offset = t.left * scale;
+        if scale > 0. && (left < offset || right > offset + self.viewport[0]) {
+            t.left = (left - 24.) / scale;
         }
         self.scroll(t, 0., 0.);
         t.page = page;
@@ -128,6 +143,7 @@ impl Layout {
         } else {
             64.
         };
+        let saved_zoom = t.zoom;
         if t.fit {
             let width = oriented(sizes[0], t.rotation)[0];
             t.zoom = (((view[0] - margin) / width).clamp(0.4, 2.5) * 20.).round() / 20.;
@@ -135,7 +151,7 @@ impl Layout {
         if self.viewport == view && self.zoom == t.zoom && self.rotation == t.rotation {
             return;
         }
-        let rotated = !self.pages.is_empty() && self.rotation != t.rotation;
+        let rotated = self.rotation_changed(t.rotation);
         let anchor = anchor.unwrap_or([self.viewport[0] / 2., 24.]);
         let old = if self.pages.is_empty() {
             None
@@ -148,33 +164,55 @@ impl Layout {
         self.rotation = t.rotation;
         self.zoom = t.zoom;
         self.pages.clear();
+        let saved = t.page.clamp(1, sizes.len());
+        let rescaled = old.is_none() && saved_zoom > 0. && saved_zoom != t.zoom;
+        let mut old_y = 24.;
         let mut y = 24.;
-        let mut width = view[0];
-        for &size in sizes {
-            let [w, h] = oriented(size, t.rotation).map(|d| (d * t.zoom).max(1.));
-            self.pages.push(Rect { x: 0., y, w, h });
-            width = width.max(w + margin);
+        let mut overflow = 0_f32;
+        for (i, &size) in sizes.iter().enumerate() {
+            let [width, height] = oriented(size, t.rotation);
+            let [w, h] = [width, height].map(|d| (d * t.zoom).max(1.));
+            if rescaled && i < saved {
+                // Only page content scales. Rebuild the old page origin with
+                // its fixed gaps and preserve the offset inside the saved page.
+                let old_h = (height * saved_zoom).max(1.);
+                if i + 1 == saved {
+                    t.top = y - 24. + (t.top + 24. - old_y) * (h / old_h);
+                    t.left *= t.zoom / saved_zoom;
+                }
+                old_y += old_h + 24.;
+            }
+            let x = if w <= view[0] {
+                (view[0] - w) / 2.
+            } else {
+                overflow = overflow.max(w + margin - view[0]);
+                margin / 2.
+            };
+            self.pages.push(Rect { x, y, w, h });
             y += h + 24.;
         }
-        for p in &mut self.pages {
-            p.x = (width - p.w) / 2.;
-        }
-        self.max = [width - view[0], (y + 40. - view[1]).max(0.)];
+        self.max = [overflow, (y + 40. - view[1]).max(0.)];
         if rotated {
             t.left = 0.;
-            self.go(t, t.page, None);
+            self.go(t, saved, None);
             return;
-        } else if let Some((n, pos)) = old {
-            let [x, y] = self.pages[n - 1].at(rotate(pos, self.rotation));
-            t.left = x - anchor[0];
-            t.top = y - anchor[1];
-        } else if t.top == 0. && t.page > 1 {
-            self.go(t, t.page, None);
         }
-        let saved = t.page;
+        if let Some((n, pos)) = old {
+            let p = self.pages[n - 1];
+            let [x, y] = p.at(rotate(pos, self.rotation));
+            let scale = self.pan_scale(p);
+            if scale > 0. {
+                t.left = (x - anchor[0]) / scale;
+            }
+            t.top = y - anchor[1];
+        }
         self.scroll(t, 0., 0.);
-        if old.is_none() && self.visible(t).contains(&saved) {
-            t.page = saved;
+        if old.is_none() {
+            if self.visible(t).contains(&saved) {
+                t.page = saved;
+            } else {
+                self.go(t, saved, None);
+            }
         }
     }
 }
@@ -209,6 +247,59 @@ mod tests {
         }
         layout.scroll(&mut tab, 0., f32::MAX);
         assert_eq!(tab.page, 10000);
+    }
+
+    #[test]
+    fn foldout_pan_keeps_narrow_pages_centered_and_destinations_visible() {
+        let pages = [[612., 792.], [2304., 1296.], [1000., 1000.]];
+        let mut layout = Layout::default();
+        let mut tab = SavedTab::default();
+        layout.update(&pages, &mut tab, [760., 671.], None);
+        let cover = layout.page(1, &tab);
+        assert!(cover.x >= 0.);
+        assert_eq!(cover.x + cover.w / 2., 380.);
+        layout.scroll(&mut tab, f32::MAX, 0.);
+        assert_eq!(layout.page(1, &tab), cover);
+        for n in [2, 3] {
+            let page = layout.page(n, &tab);
+            assert!((page.x + page.w - 736.).abs() < 0.001);
+        }
+
+        layout.go(&mut tab, 2, Some([0.6, 0.4]));
+        let foldout = layout.page(2, &tab);
+        let link = foldout.at([0.6, 0.4]);
+        assert!((link[0] - 24.).abs() < 0.001);
+        assert!((foldout.relative(link)[0] - 0.6).abs() < 0.001);
+        layout.reveal_match(&mut tab, 3, [0.2, 0.1, 0.3, 0.2]);
+        let found = layout.page(3, &tab);
+        assert!(found.at([0.2, 0.1])[0] >= 0. && found.at([0.3, 0.2])[0] <= 760.);
+        assert_eq!(layout.page(1, &tab).x, cover.x);
+    }
+
+    #[test]
+    fn restoring_fit_width_after_a_display_change_keeps_the_reading_position() {
+        let pages = [[612., 792.]; 24];
+        let mut tab = SavedTab::default();
+        let mut layout = Layout::default();
+        layout.update(&pages, &mut tab, [1096., 800.], None);
+        assert_eq!(tab.zoom, 1.7);
+        layout.go(&mut tab, 12, None);
+        layout.scroll(&mut tab, 0., 220.);
+        let position = layout.page(12, &tab).relative([0., 24.])[1];
+        for (width, zoom) in [(560., 0.85), (1096., 1.7)] {
+            let mut restored = Layout::default();
+            restored.update(&pages, &mut tab, [width, 580.], None);
+            assert_eq!(tab.zoom, zoom);
+            assert_eq!(tab.page, 12);
+            assert!(restored.visible(&tab).contains(&12));
+            assert!((restored.page(12, &tab).relative([0., 24.])[1] - position).abs() < 0.001);
+        }
+        // A stale position from a replaced file cannot override its saved page.
+        tab.top = 10.;
+        let mut restored = Layout::default();
+        restored.update(&pages, &mut tab, [1096., 580.], None);
+        assert_eq!(tab.page, 12);
+        assert!(restored.visible(&tab).contains(&12));
     }
 
     #[test]

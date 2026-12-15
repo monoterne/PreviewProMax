@@ -1,5 +1,7 @@
 use crate::{input, viewer::Viewer};
-use gpui::{App, Context, Div, KeyBinding, Stateful, actions, prelude::*};
+use gpui::{
+    App, Context, Div, KeyBinding, KeyContext, KeyDownEvent, Stateful, Window, actions, prelude::*,
+};
 
 actions!(
     viewer,
@@ -15,39 +17,61 @@ actions!(
 // KeyBinding::new parses static, explicit modifiers. These are also used to
 // populate the native menu's displayed shortcut equivalents.
 macro_rules! primary {
-    ($key:literal, $action:expr) => {
-        KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                concat!("cmd-", $key)
-            } else {
-                concat!("ctrl-", $key)
-            },
-            $action,
-            None,
-        )
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
     };
 }
 
+// GPUI dispatches global bindings before KeyDownEvent and drops is_held.
+// Keep menu equivalents in the keymap, but activate this context only in
+// the viewer's key-down handler, where the repeat flag is still available.
+const MENU: &str = "ViewerMenu";
+
 pub fn setup(cx: &mut App) {
     input::setup(cx);
+    let menu = Some(MENU);
+    let edit = Some("ViewerMenu || TextInput");
     cx.bind_keys([
-        primary!("t", NewTab),
-        primary!("n", NewWindow),
-        primary!("o", Open),
-        primary!("w", CloseTab),
-        primary!("shift-w", CloseWindow),
-        primary!("f", Find),
-        primary!("z", input::Undo),
-        primary!("shift-z", input::Redo),
-        primary!("x", input::Cut),
-        primary!("c", input::Copy),
-        primary!("v", input::Paste),
-        primary!("a", input::SelectAll),
+        KeyBinding::new(primary!("t"), NewTab, menu),
+        KeyBinding::new(primary!("n"), NewWindow, menu),
+        KeyBinding::new(primary!("o"), Open, menu),
+        KeyBinding::new(primary!("w"), CloseTab, menu),
+        KeyBinding::new(primary!("shift-w"), CloseWindow, menu),
+        KeyBinding::new(primary!("f"), Find, menu),
+        KeyBinding::new(primary!("z"), input::Undo, edit),
+        KeyBinding::new(primary!("shift-z"), input::Redo, edit),
+        KeyBinding::new(primary!("x"), input::Cut, Some("TextInput")),
+        KeyBinding::new(primary!("c"), input::Copy, edit),
+        KeyBinding::new(primary!("v"), input::Paste, Some("TextInput")),
+        KeyBinding::new(primary!("a"), input::SelectAll, edit),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new(primary!("y"), input::Redo, edit),
     ]);
-    #[cfg(not(target_os = "macos"))]
-    cx.bind_keys([primary!("y", input::Redo)]);
     #[cfg(target_os = "macos")]
     macos(cx);
+}
+
+fn shortcut(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+    let modifiers = event.keystroke.modifiers;
+    if event.prefer_character_input || !(modifiers.platform || modifiers.control) {
+        return;
+    }
+    let mut menu = KeyContext::default();
+    menu.add(MENU);
+    let (bindings, _) = cx
+        .key_bindings()
+        .borrow()
+        .bindings_for_input(std::slice::from_ref(&event.keystroke), &[menu]);
+    if let Some(binding) = bindings.first() {
+        cx.stop_propagation();
+        if !event.is_held {
+            window.dispatch_action(binding.action().boxed_clone(), cx);
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -67,11 +91,11 @@ fn macos(cx: &mut App) {
     .on_action(|_: &Quit, cx| cx.quit());
 
     cx.bind_keys([
-        KeyBinding::new("cmd-h", Hide, None),
-        KeyBinding::new("cmd-alt-h", HideOthers, None),
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-m", Minimize, None),
-        KeyBinding::new("ctrl-cmd-f", Fullscreen, None),
+        KeyBinding::new("cmd-h", Hide, Some(MENU)),
+        KeyBinding::new("cmd-alt-h", HideOthers, Some(MENU)),
+        KeyBinding::new("cmd-q", Quit, Some(MENU)),
+        KeyBinding::new("cmd-m", Minimize, Some(MENU)),
+        KeyBinding::new("ctrl-cmd-f", Fullscreen, Some(MENU)),
     ]);
     cx.set_menus([
         Menu::new(crate::TITLE).items([
@@ -119,7 +143,8 @@ pub fn bind(root: Stateful<Div>, cx: &mut Context<Viewer>) -> Stateful<Div> {
         .on_action(|_: &Fullscreen, window, _| window.toggle_fullscreen());
 
     // TextInput consumes the editing actions first when it has focus.
-    root.on_action(cx.listener(|v, _: &NewTab, w, cx| v.command("newTab", w, cx)))
+    root.capture_key_down(shortcut)
+        .on_action(cx.listener(|v, _: &NewTab, w, cx| v.command("newTab", w, cx)))
         .on_action(cx.listener(|v, _: &NewWindow, w, cx| v.command("newWindow", w, cx)))
         .on_action(cx.listener(|v, _: &Open, w, cx| {
             if v.modal.is_none() {
@@ -133,4 +158,71 @@ pub fn bind(root: Stateful<Div>, cx: &mut Context<Viewer>) -> Stateful<Div> {
         .on_action(cx.listener(|v, _: &input::Redo, w, cx| v.command("redo", w, cx)))
         .on_action(cx.listener(|v, _: &input::Copy, w, cx| v.command("copy", w, cx)))
         .on_action(cx.listener(|v, _: &input::SelectAll, w, cx| v.command("selectAll", w, cx)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::viewer::tests::mount;
+    use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+
+    fn held(cx: &mut VisualTestContext, key: &'static str) {
+        let keystroke = Keystroke::parse(key).unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke });
+    }
+
+    #[gpui::test]
+    fn tab_shortcuts_act_once_and_menu_actions_still_work(cx: &mut TestAppContext) {
+        let (_dir, view, cx) = mount(cx);
+        cx.dispatch_action(NewTab);
+        cx.simulate_keystrokes(primary!("t"));
+        assert_eq!(view.read_with(cx, |v, _| v.tabs.len()), 3);
+        for key in [
+            primary!("t"),
+            primary!("w"),
+            primary!("shift-w"),
+            primary!("n"),
+            primary!("o"),
+        ] {
+            held(cx, key);
+            assert_eq!(view.read_with(cx, |v, _| v.tabs.len()), 3, "held {key}");
+        }
+        cx.simulate_keystrokes(primary!("w"));
+        assert_eq!(view.read_with(cx, |v, _| v.tabs.len()), 2);
+        cx.dispatch_action(CloseTab);
+        assert_eq!(view.read_with(cx, |v, _| v.tabs.len()), 1);
+    }
+
+    #[gpui::test]
+    fn text_editing_keeps_repeat_without_repeating_viewer_commands(cx: &mut TestAppContext) {
+        let (_dir, view, cx) = mount(cx);
+        held(cx, primary!("a"));
+        assert!(view.read_with(cx, |v, _| v.selection.is_none()));
+        held(cx, primary!("f"));
+        assert_ne!(
+            view.read_with(cx, |v, _| v.tab().state.panel.clone()),
+            "search"
+        );
+        cx.simulate_keystrokes(primary!("f"));
+        cx.simulate_keystrokes("a b c");
+        held(cx, "backspace");
+        assert_eq!(view.read_with(cx, |v, _| v.tab().state.query.clone()), "ab");
+        held(cx, primary!("t"));
+        assert_eq!(view.read_with(cx, |v, _| v.tabs.len()), 1);
+        held(cx, primary!("w"));
+        assert_eq!(view.read_with(cx, |v, _| v.tabs.len()), 1);
+        cx.simulate_keystrokes(primary!("z"));
+        assert_eq!(
+            view.read_with(cx, |v, _| v.tab().state.query.clone()),
+            "abc"
+        );
+        cx.dispatch_action(input::SelectAll);
+        cx.dispatch_action(input::Copy);
+        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "abc");
+    }
 }

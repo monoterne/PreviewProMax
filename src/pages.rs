@@ -18,6 +18,7 @@ impl Tab {
         let t = &mut self.state;
         let count = info.pages.len();
         let old_page = t.page;
+        let rotated = self.layout.rotation_changed(t.rotation);
         self.layout.update(&info.pages, t, view, None);
         let visible = self.layout.visible(t);
         let scale = w.scale_factor();
@@ -36,7 +37,7 @@ impl Tab {
             .map(|n| key(n, self.layout.page(n, t).w, false))
             .collect::<Vec<_>>();
         let neighbors = [visible.end, visible.start.saturating_sub(1)];
-        if old_page != t.page {
+        if old_page != t.page || (rotated && thumbnails) {
             sidebar::reveal(self, view[1]);
         }
         if thumbnails {
@@ -228,9 +229,14 @@ impl Viewer {
         let view = self.view;
         let dark = self.dark_paper;
         let invert = self.invert;
+        // GPUI reports blur after drawing, too late to preserve the input here.
+        let editing = self.number.read(cx).focus_handle.is_focused(w);
+        if !editing {
+            self.commit_number(w, cx);
+        }
         self.tab_mut().schedule(view, dark, invert, w);
         let t = self.tab();
-        if !self.number.read(cx).focus_handle.is_focused(w) {
+        if !editing {
             let page = t.state.page.to_string();
             if self.number.read(cx).content.as_ref() != page.as_str() {
                 self.number.update(cx, |field, cx| field.set(page, w, cx));

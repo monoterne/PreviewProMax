@@ -72,7 +72,14 @@ pub struct TextInput {
     is_selecting: bool,
 }
 
+pub struct ClipboardWrite;
+impl gpui::EventEmitter<ClipboardWrite> for TextInput {}
+
 impl TextInput {
+    pub fn edited(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
     fn snapshot(&self) -> Snapshot {
         Snapshot {
             content: self.content.clone(),
@@ -261,13 +268,12 @@ impl TextInput {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
+            cx.emit(ClipboardWrite);
         }
     }
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
         if !self.secret && !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_string(),
-            ));
+            self.copy(&Copy, window, cx);
             self.replace_text_in_range(None, "", window, cx)
         }
     }

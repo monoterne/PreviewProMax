@@ -71,6 +71,12 @@ impl Tab {
         self.links.clear();
         self.failed.clear();
     }
+    fn cancel_copy(&mut self) {
+        self.copy_id += 1;
+        if let Some(engine) = &self.engine {
+            engine.cancel_copy();
+        }
+    }
     pub fn search(&mut self) {
         self.query_id += 1;
         self.pending_hit = None;
@@ -201,6 +207,12 @@ impl Viewer {
         let search = TextInput::new(tr("searchText"), false, cx);
         let number = TextInput::new("", false, cx);
         let password = TextInput::new(tr("password"), true, cx);
+        for field in [&search, &number] {
+            cx.subscribe(field, |v, _, _: &crate::input::ClipboardWrite, _| {
+                v.tab_mut().cancel_copy()
+            })
+            .detach();
+        }
         cx.observe_in(&search, w, |v, input, _, cx| {
             let text = input.read(cx).content.to_string();
             let tab = v.tab_mut();
@@ -311,11 +323,7 @@ impl Viewer {
         &mut self.tabs[self.active]
     }
     fn deactivate(&mut self) {
-        let tab = self.tab_mut();
-        tab.copy_id += 1;
-        if let Some(engine) = &tab.engine {
-            engine.cancel_copy();
-        }
+        self.tab_mut().cancel_copy();
         self.save(false);
     }
     pub fn appearance(&mut self, w: &Window) {
@@ -395,10 +403,20 @@ impl Viewer {
         if index >= self.tabs.len() {
             return;
         }
-        if self.active != index {
-            self.tab_mut().release(w);
+        if self.active == index {
+            self.tab_cursor = index;
+            self.reveal_tab = true;
+            cx.notify();
+            return;
         }
+        self.commit_number(w, cx);
+        self.tab_mut().release(w);
         self.active = index;
+        self.show_active(w, cx);
+    }
+
+    fn show_active(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let index = self.active;
         if let Some(engine) = &self.tab().engine {
             engine.pause(false);
         }
@@ -418,9 +436,8 @@ impl Viewer {
         };
         w.set_window_title(&title);
         let query = tab.state.query.clone();
-        let page = tab.state.page.to_string();
         self.search.update(cx, |i, cx| i.set(query, w, cx));
-        self.number.update(cx, |i, cx| i.set(page, w, cx));
+        self.reset_number(w, cx);
         w.focus(&self.focus, cx);
         self.changed(cx);
     }
@@ -456,7 +473,7 @@ impl Viewer {
         self.tabs.remove(index).release(w);
         self.active = (self.active - usize::from(index < self.active)).min(self.tabs.len() - 1);
         if switching {
-            self.activate(self.active, w, cx);
+            self.show_active(w, cx);
         } else {
             self.tab_cursor =
                 (self.tab_cursor - usize::from(index < self.tab_cursor)).min(self.tabs.len() - 1);
@@ -587,14 +604,13 @@ impl Viewer {
                     if !tab.state.query.is_empty() {
                         tab.search();
                     }
-                    let index = if self.tab().info.is_none() {
+                    if self.tab().info.is_none() {
                         self.tabs[self.active] = tab;
-                        self.active
+                        self.show_active(w, cx);
                     } else {
                         self.tabs.push(tab);
-                        self.tabs.len() - 1
-                    };
-                    self.activate(index, w, cx);
+                        self.activate(self.tabs.len() - 1, w, cx);
+                    }
                     self.finish_open(w, cx);
                 }
                 Event::Password { wrong } => {

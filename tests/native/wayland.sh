@@ -16,10 +16,11 @@ cleanup() {
 trap cleanup EXIT
 export XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache"
 export XDG_RUNTIME_DIR="$work/runtime" WAYLAND_DISPLAY=preview-wayland PPM_PROFILE_DIR="$work/profile"
-unset DISPLAY
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 
-weston --backend=headless-backend.so --shell=kiosk-shell.so --socket="$WAYLAND_DISPLAY" --idle-time=0 >"$work/weston.log" 2>&1 &
+# The headless backend has no wl_seat. Give Weston a virtual input seat
+# on Xvfb, then restrict the viewer itself to the Wayland socket.
+weston --backend=x11-backend.so --renderer=pixman --shell=kiosk-shell.so --socket="$WAYLAND_DISPLAY" --idle-time=0 >"$work/weston.log" 2>&1 &
 for ((attempt=0; attempt<100; attempt++)); do
   if [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then break; fi
   sleep 0.1
@@ -32,6 +33,7 @@ if [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]] && command -v dbus-update-activation
   dbus-update-activation-environment WAYLAND_DISPLAY XDG_RUNTIME_DIR
 fi
 
+unset DISPLAY
 app_id=preview-pro-max
 test -f "/usr/share/applications/$app_id.desktop"
 WAYLAND_DEBUG=client "$app_id" >"$work/viewer.log" 2>&1 &

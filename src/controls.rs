@@ -11,6 +11,10 @@ pub const SWATCHES: [&str; 7] = ["red", "green", "blue", "yellow", "pink", "blac
 pub const WIDTHS: [&str; 3] = ["thin", "medium", "thick"];
 
 impl Viewer {
+    pub(super) fn reset_number(&self, w: &Window, cx: &mut Context<Self>) {
+        let page = self.tab().state.page.to_string();
+        self.number.update(cx, |field, cx| field.set(page, w, cx));
+    }
     pub fn go(
         &mut self,
         page: usize,
@@ -18,6 +22,22 @@ impl Viewer {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.jump(page, pos, cx);
+        if self.number.read(cx).edited() {
+            self.reset_number(w, cx);
+        }
+        w.focus(&self.focus, cx);
+    }
+    pub(super) fn commit_number(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let input = self.number.read(cx);
+        if input.edited() {
+            if let Ok(page) = input.content.trim().parse() {
+                self.jump(page, None, cx);
+            }
+            self.reset_number(w, cx);
+        }
+    }
+    fn jump(&mut self, page: usize, pos: Option<[f32; 2]>, cx: &mut Context<Self>) {
         let height = self.view[1];
         let tab = self.tab_mut();
         if tab.info.is_none() {
@@ -26,7 +46,6 @@ impl Viewer {
         tab.pending_hit = None;
         tab.layout.go(&mut tab.state, page, pos);
         sidebar::reveal(tab, height);
-        w.focus(&self.focus, cx);
         self.changed(cx);
     }
     pub fn move_hit(&mut self, step: isize, w: &mut Window, cx: &mut Context<Self>) {
@@ -67,6 +86,16 @@ impl Viewer {
         t.state.fit = false;
         t.layout.update(&info.pages, &mut t.state, view, anchor);
         self.changed(cx);
+    }
+    fn show_highlighter(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.tool = None;
+        self.stroke = None;
+        self.popup = Some(Popup::Markup);
+        let current = COLORS
+            .iter()
+            .position(|&c| Some(c) == self.color)
+            .unwrap_or(0);
+        w.focus(&self.swatches[current], cx);
     }
     fn markup(&mut self, style: Option<Style>, w: &mut Window, cx: &mut Context<Self>) {
         let Some(sel) = self.selection.take() else {
@@ -187,12 +216,19 @@ impl Viewer {
                 });
             }
             "toggleSidebar" => {
-                self.tab_mut().state.sidebar = !self.tab().state.sidebar;
+                let t = self.tab_mut();
+                t.state.sidebar = !t.state.sidebar;
+                if !t.state.sidebar {
+                    t.pending_hit = None;
+                }
                 w.focus(&self.focus, cx);
             }
             "pages" | "contents" | "find" => {
                 let t = self.tab_mut();
                 t.state.sidebar = true;
+                if name != "find" {
+                    t.pending_hit = None;
+                }
                 t.state.panel = if name == "find" { "search" } else { name }.into();
                 sidebar::reveal(t, h);
                 if name == "find" {
@@ -229,14 +265,7 @@ impl Viewer {
                 w.focus(&self.highlighter, cx);
             }
             "highlighter" => {
-                self.tool = None;
-                self.stroke = None;
-                self.popup = Some(Popup::Markup);
-                let current = COLORS
-                    .iter()
-                    .position(|&c| Some(c) == self.color)
-                    .unwrap_or(0);
-                w.focus(&self.swatches[current], cx);
+                self.show_highlighter(w, cx);
             }
             "lineWidth" => {
                 self.popup = Some(Popup::Width);
@@ -371,7 +400,10 @@ impl Viewer {
             }
             if search {
                 self.command("pages", w, cx);
-            } else if !number {
+            } else if number {
+                self.reset_number(w, cx);
+            } else {
+                self.tab_mut().pending_hit = None;
                 self.tool = None;
                 self.selection = None;
                 self.stroke = None;
@@ -381,9 +413,7 @@ impl Viewer {
             return;
         }
         if k == "enter" && number && !self.number.read(cx).composing() {
-            if let Ok(p) = self.number.read(cx).content.trim().parse() {
-                self.go(p, None, w, cx);
-            }
+            // Enter and Tab share the page field's blur handler.
             w.focus(&self.focus, cx);
             cx.notify();
             return;
@@ -392,7 +422,7 @@ impl Viewer {
             self.move_hit(if m.shift { -1 } else { 1 }, w, cx);
             return;
         }
-        if search || number || m.alt || (k == "space" && !self.focus.is_focused(w)) {
+        if m.alt || (k == "space" && !self.focus.is_focused(w)) {
             return;
         }
         let name = if m.platform || m.control {
@@ -401,12 +431,14 @@ impl Viewer {
                 "-" => "zoomOut",
                 _ => return,
             }
+        } else if search || number {
+            return;
         } else if m.shift {
             match k {
                 "r" => "rotatePages",
                 "backspace" => "removeMarkup",
                 "b" | "g" | "y" | "p" if self.tab().info.is_some() => {
-                    self.popup = Some(Popup::Markup);
+                    self.show_highlighter(w, cx);
                     match k {
                         "b" => "blue",
                         "g" => "green",

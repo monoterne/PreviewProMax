@@ -174,6 +174,16 @@ fn action(
     t: Theme,
     cx: &mut Context<Viewer>,
 ) -> Stateful<Div> {
+    action_if(id, name, t, true, cx)
+}
+
+fn action_if(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    t: Theme,
+    enabled: bool,
+    cx: &mut Context<Viewer>,
+) -> Stateful<Div> {
     let label = match name {
         "undo" => "menu.undo",
         "redo" => "menu.redo",
@@ -187,25 +197,28 @@ fn action(
         .role(Role::Button)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .aria_label(title)
-        .focusable()
-        .tab_stop(true)
-        .cursor_pointer()
         .justify_center()
         .border_1()
         .border_color(transparent_black())
         .rounded(px(12.))
         .text_color(rgb(t.text))
-        .hover(move |el| {
-            if SWATCHES.contains(&name) {
-                el.border_color(rgb(t.text))
-            } else {
-                el.bg(rgb(t.hover))
-            }
-        })
-        .active(move |el| el.bg(rgb(t.active)))
-        .focus_visible(move |s| s.border_color(rgb(t.accent)))
         .tooltip(tooltip(name, title, t))
-        .on_click(cx.listener(move |v, _, w, cx| v.command(name, w, cx)))
+        .when(!enabled, |el| el.opacity(0.4).cursor_default())
+        .when(enabled, |el| {
+            el.focusable()
+                .tab_stop(true)
+                .cursor_pointer()
+                .hover(move |el| {
+                    if SWATCHES.contains(&name) {
+                        el.border_color(rgb(t.text))
+                    } else {
+                        el.bg(rgb(t.hover))
+                    }
+                })
+                .active(move |el| el.bg(rgb(t.active)))
+                .focus_visible(move |s| s.border_color(rgb(t.accent)))
+                .on_click(cx.listener(move |v, _, w, cx| v.command(name, w, cx)))
+        })
 }
 
 fn button(
@@ -213,9 +226,10 @@ fn button(
     symbol: &'static str,
     t: Theme,
     tint: u32,
+    enabled: bool,
     cx: &mut Context<Viewer>,
 ) -> Stateful<Div> {
-    action(name, name, t, cx)
+    action_if(name, name, t, enabled, cx)
         .size(px(32.))
         .flex_shrink_0()
         .rounded_full()
@@ -230,8 +244,7 @@ fn button(
 impl Viewer {
     fn navigation(&self, t: Theme, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let tab = self.tab();
-        let info = tab.info.as_ref();
-        let total = info.map_or(0, |i| i.pages.len());
+        let total = tab.info.as_ref().unwrap().pages.len();
         let current = tab.state.page;
         let nav = |name, symbol, cx: &mut Context<Self>| {
             button(
@@ -242,6 +255,13 @@ impl Viewer {
                     t.accent
                 } else {
                     t.muted
+                },
+                match name {
+                    "previousPage" => current > 1,
+                    "nextPage" => current < total,
+                    "zoomIn" => tab.state.zoom < 3.,
+                    "zoomOut" => tab.state.zoom > 0.4,
+                    _ => true,
                 },
                 cx,
             )
@@ -258,8 +278,7 @@ impl Viewer {
             .border_1()
             .border_color(rgb(t.border))
             .shadow_sm()
-            .when(info.is_none(), |el| el.opacity(0.55))
-            .child(nav("previousPage", "chevronLeft", cx).when(current <= 1, |el| el.opacity(0.4)))
+            .child(nav("previousPage", "chevronLeft", cx))
             .child(
                 row()
                     .id("page-field")
@@ -274,10 +293,10 @@ impl Viewer {
                         el.border_1().border_color(rgb(t.accent))
                     })
                     .on_click(cx.listener(|v, _, w, cx| v.command("pageNumber", w, cx)))
-                    .when(info.is_some(), |el| el.child(self.number.clone())),
+                    .child(self.number.clone()),
             )
             .child(div().text_color(rgb(t.muted)).child(format!("/  {total}")))
-            .child(nav("nextPage", "chevronRight", cx).when(current >= total, |el| el.opacity(0.4)))
+            .child(nav("nextPage", "chevronRight", cx))
             .child(div().w(px(1.)).h(px(16.)).mx(px(8.)).bg(rgb(t.border)))
             .child(nav("zoomOut", "minus", cx))
             .child(
@@ -287,11 +306,15 @@ impl Viewer {
                     .child(format!("{:.0}%", 100. * tab.state.zoom)),
             )
             .child(nav("zoomIn", "plus", cx))
-            .child(nav("fitWidth", "fit", cx).when(tab.state.fit, |el| {
-                el.bg(rgb(t.soft))
-                    .border_color(rgb(t.strong))
-                    .text_color(rgb(t.accent))
-            }))
+            .child(
+                nav("fitWidth", "fit", cx)
+                    .aria_toggled(tab.state.fit.into())
+                    .when(tab.state.fit, |el| {
+                        el.bg(rgb(t.soft))
+                            .border_color(rgb(t.strong))
+                            .text_color(rgb(t.accent))
+                    }),
+            )
     }
     fn toolbar(&self, width: f32, t: Theme, w: &Window, cx: &mut Context<Self>) -> Div {
         let tab = self.tab();
@@ -320,8 +343,17 @@ impl Viewer {
                 } else {
                     t.muted
                 },
+                enabled,
                 cx,
             )
+            .map(|el| match name {
+                "toggleSidebar" | "find" => el.aria_expanded(selected),
+                "drawingTools" => el
+                    .aria_expanded(self.popup.is_some())
+                    .aria_toggled(self.tool.is_some().into()),
+                "darkMode" | "lightPages" | "invertImages" => el.aria_toggled(selected.into()),
+                _ => el,
+            })
             .shadow_sm()
             .border_color(rgb(t.border))
             .bg(rgb(t.panel))
@@ -331,7 +363,6 @@ impl Viewer {
                     .text_color(rgb(t.accent))
                     .border_color(rgb(t.strong))
             })
-            .when(!enabled, |el| el.opacity(0.4).cursor_default())
         };
         let open = control("open", "folder", false, true, cx)
             .text_color(rgb(t.text))
@@ -363,7 +394,9 @@ impl Viewer {
                     .child(icon("noColor").text_color(rgb(t.muted)).size(px(24.)))
             });
         let title = if doc { tab.name() } else { crate::TITLE.into() };
-        let title_width = if narrow {
+        let title_width = if !doc {
+            width - traffic - 245.
+        } else if narrow {
             width - traffic - 370.
         } else {
             width / 2. - traffic - 228.
@@ -386,13 +419,15 @@ impl Viewer {
                     .left(px(traffic))
                     .top(px(8.))
                     .gap(px(8.))
-                    .child(control(
-                        "toggleSidebar",
-                        "panel",
-                        doc && tab.state.sidebar,
-                        doc,
-                        cx,
-                    ))
+                    .when(doc, |el| {
+                        el.child(control(
+                            "toggleSidebar",
+                            "panel",
+                            tab.state.sidebar,
+                            true,
+                            cx,
+                        ))
+                    })
                     .child(
                         div()
                             .max_w(px((title_width - shift).max(0.)))
@@ -405,19 +440,27 @@ impl Viewer {
                     .absolute()
                     .right(px(16.))
                     .top(px(8.))
-                    .child(swatch.when(!doc, |el| el.opacity(0.4)))
-                    .child(
-                        control(
-                            "drawingTools",
-                            tool,
-                            self.popup.is_some() || self.tool.is_some(),
-                            doc,
-                            cx,
-                        )
-                        .track_focus(&self.tools_button),
-                    )
-                    .child(control("find", "search", false, doc, cx))
-                    .child(control("rotatePages", "rotate", false, doc, cx))
+                    .when(doc, |el| {
+                        el.child(swatch)
+                            .child(
+                                control(
+                                    "drawingTools",
+                                    tool,
+                                    self.popup.is_some() || self.tool.is_some(),
+                                    true,
+                                    cx,
+                                )
+                                .track_focus(&self.tools_button),
+                            )
+                            .child(control(
+                                "find",
+                                "search",
+                                tab.state.sidebar && tab.state.panel == "search",
+                                true,
+                                cx,
+                            ))
+                            .child(control("rotatePages", "rotate", false, true, cx))
+                    })
                     .child(control("darkMode", "moon", self.dark, true, cx))
                     .child(control(
                         "lightPages",
@@ -435,15 +478,17 @@ impl Viewer {
                     ))
                     .child(open),
             )
-            .child(
-                row()
-                    .absolute()
-                    .left(px(-shift))
-                    .top(px(if narrow { 47. } else { 5. }))
-                    .w_full()
-                    .justify_center()
-                    .child(self.navigation(t, w, cx)),
-            );
+            .when(doc, |el| {
+                el.child(
+                    row()
+                        .absolute()
+                        .left(px(-shift))
+                        .top(px(if narrow { 47. } else { 5. }))
+                        .w_full()
+                        .justify_center()
+                        .child(self.navigation(t, w, cx)),
+                )
+            });
         if cfg!(target_os = "macos") {
             bar = bar.on_mouse_down(MouseButton::Left, |e, w, _| {
                 if e.click_count == 2 {
@@ -574,8 +619,8 @@ impl Viewer {
             .border_b_1()
             .border_color(rgb(t.border))
             .child(tabs)
-            .child(button("newTab", "plus", t, t.muted, cx).text_color(rgb(t.muted)))
-            .child(button("newWindow", "window", t, t.muted, cx).text_color(rgb(t.muted)))
+            .child(button("newTab", "plus", t, t.muted, true, cx).text_color(rgb(t.muted)))
+            .child(button("newWindow", "window", t, t.muted, true, cx).text_color(rgb(t.muted)))
     }
 }
 
@@ -732,14 +777,26 @@ impl Viewer {
                 .child(
                     row()
                         .child(
-                            button("undo", "undo", t, t.muted, cx)
-                                .size(px(24.))
-                                .when(!edits.is_some_and(|e| e.can_undo()), |el| el.opacity(0.35)),
+                            button(
+                                "undo",
+                                "undo",
+                                t,
+                                t.muted,
+                                edits.is_some_and(|e| e.can_undo()),
+                                cx,
+                            )
+                            .size(px(24.)),
                         )
                         .child(
-                            button("redo", "redo", t, t.muted, cx)
-                                .size(px(24.))
-                                .when(!edits.is_some_and(|e| e.can_redo()), |el| el.opacity(0.35)),
+                            button(
+                                "redo",
+                                "redo",
+                                t,
+                                t.muted,
+                                edits.is_some_and(|e| e.can_redo()),
+                                cx,
+                            )
+                            .size(px(24.)),
                         ),
                 ),
         );
@@ -768,7 +825,7 @@ impl Viewer {
         }
         panel = panel.child(
             colors.child(
-                button("resetColor", "noColor", t, t.muted, cx)
+                button("resetColor", "noColor", t, t.muted, true, cx)
                     .size(px(24.))
                     .border_color(rgb(t.strong))
                     .mb(px(18.)),
@@ -903,7 +960,17 @@ impl Render for Viewer {
         let width = f32::from(size.width);
         let height = f32::from(size.height);
         let t = Theme::new(self.dark);
-        self.top = if width <= 800. { 129. } else { 89. };
+        if self.view[0] + self.side != width {
+            if !self.tab_focus.is_focused(w) {
+                self.tab_cursor = self.active;
+            }
+            self.reveal_tab = true;
+        }
+        self.top = if width <= 800. && self.tab().info.is_some() {
+            129.
+        } else {
+            89.
+        };
         self.side = if self.tab().info.is_none() || !self.tab().state.sidebar {
             0.
         } else if width <= 960. {

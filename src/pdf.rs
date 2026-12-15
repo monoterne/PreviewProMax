@@ -15,7 +15,7 @@ pub use text::{Glyph, Hit, PageText};
 use crate::annotations::{Markup, Style};
 use anyhow::{Result, ensure};
 use async_channel::{Receiver, Sender};
-use mupdf::pdf::PdfDocument;
+use mupdf::{Font, FontHints, FontLoader, pdf::PdfDocument};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -24,10 +24,44 @@ use std::{
 };
 use text::{Output, Search, Selection};
 
-// This resource store is shared across documents and windows. Configure it
-// before any worker obtains a context, even during concurrent startup opens.
-static CONFIGURED: std::sync::LazyLock<bool> =
-    std::sync::LazyLock::new(|| mupdf::set_store_max_size(64 << 20).is_ok());
+// MuPDF asks the system for these names before falling back to its bundled
+// fonts. On Windows a missing PostScript name triggers a scan of every family.
+const BASE14: [&str; 14] = [
+    "Courier",
+    "Courier-Bold",
+    "Courier-Oblique",
+    "Courier-BoldOblique",
+    "Helvetica",
+    "Helvetica-Bold",
+    "Helvetica-Oblique",
+    "Helvetica-BoldOblique",
+    "Times-Roman",
+    "Times-Bold",
+    "Times-Italic",
+    "Times-BoldItalic",
+    "Symbol",
+    "ZapfDingbats",
+];
+
+struct Base14Fonts;
+
+impl FontLoader for Base14Fonts {
+    fn load_font(&self, name: &str, hints: FontHints) -> Option<Font> {
+        // Font::new treats unknown names as file paths. Pass only constants.
+        let builtin = BASE14.into_iter().find(|&font| font == name)?;
+        let font = Font::new(builtin).ok()?;
+        if (hints.bold && !font.is_bold()) || (hints.italic && !font.is_italic()) {
+            return None;
+        }
+        Some(font)
+    }
+}
+
+// Configure the shared store and loader before any worker obtains a context.
+static CONFIGURED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+    mupdf::set_font_loader(Base14Fonts);
+    mupdf::set_store_max_size(64 << 20).is_ok()
+});
 
 fn open_document(path: &Path) -> Result<PdfDocument> {
     // Stat before MuPDF or fingerprinting opens the path. Opening a FIFO for

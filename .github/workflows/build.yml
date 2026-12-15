@@ -100,7 +100,7 @@ jobs:
           test "$(dpkg-deb -f target/release/bundle/deb/*.deb Architecture)" = "$(dpkg --print-architecture)"
           sudo apt-get install -y ./target/release/bundle/deb/*.deb
           dbus-run-session -- xvfb-run -a bash tests/native/linux.sh tests/fixtures/native/viewer.pdf
-          dbus-run-session -- bash tests/native/wayland.sh
+          dbus-run-session -- xvfb-run -a bash tests/native/wayland.sh
       - name: Test Fedora installation
         if: runner.os == 'Linux'
         run: |

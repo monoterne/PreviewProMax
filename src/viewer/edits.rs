@@ -71,7 +71,10 @@ impl History {
                     self.annotations.remove_all()?;
                 }
                 Operation::Undo => {
-                    if self.annotations.undo()? {
+                    if self
+                        .annotations
+                        .undo_with_text(|page| tab.text.get(&page))?
+                    {
                         message = Some(tr("editUndone"));
                     }
                 }
@@ -183,4 +186,46 @@ impl Viewer {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn undo_positions_a_cleared_imported_underline_on_an_already_loaded_page(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::tests::{mount, wait};
+    let (_dir, view, cx) = mount(cx);
+    view.update_in(cx, |v, w, cx| {
+        // Seed the isolated profile with the unresolved geometry left by import.
+        let key = &v.tab().info.as_ref().unwrap().fingerprint;
+        let db =
+            rusqlite::Connection::open(v.store.directory().join("annotations.sqlite3")).unwrap();
+        let data = r#"{"drawings":[],"markup":[{"page":24,"style":"underline","rects":[],
+            "legacy":{"startItem":0,"startOffset":0,"endItem":0,"endOffset":4}}]}"#;
+        db.execute(
+            "INSERT INTO documents(fingerprint, revision, data) VALUES (?1, 1, ?2)",
+            rusqlite::params![key, data],
+        )
+        .unwrap();
+        v.tab().engine.as_ref().unwrap().legacy_pages([24]);
+        assert!(!v.tab().text.contains_key(&24));
+        v.command("selectAll", w, cx);
+        v.command("removeMarkup", w, cx);
+        assert!(v.edits().unwrap().markup().is_empty());
+        v.go(24, None, w, cx);
+    });
+    wait(&view, cx, "last page text", |v| {
+        v.tab().text.contains_key(&24)
+    });
+    view.update_in(cx, |v, w, cx| {
+        let text = &v.tab().text[&24];
+        let range = text.legacy_range(0, 0, 0, 4).unwrap();
+        let expected = text.rects(range.clone());
+        assert!(!expected.is_empty());
+        v.command("undo", w, cx);
+        // Inspect before another frame or worker event can repair the mark.
+        let mark = &v.edits().unwrap().markup()[0];
+        assert_eq!(mark.range, Some(range));
+        assert_eq!(mark.rects, expected);
+    });
 }

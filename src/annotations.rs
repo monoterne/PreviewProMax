@@ -109,6 +109,16 @@ pub struct Markup {
 }
 
 impl Markup {
+    fn resolve_legacy(&mut self, text: &PageText) {
+        if let Some(r) = self.legacy
+            && let Some(range) =
+                text.legacy_range(r.start_item, r.start_offset, r.end_item, r.end_offset)
+        {
+            self.rects = text.rects(range.clone());
+            self.range = Some(range);
+        }
+    }
+
     fn overlaps(&self, other: &Self) -> bool {
         if self.page != other.page {
             return false;
@@ -239,13 +249,8 @@ impl Annotations {
     /// subsequent load can resolve them without overwriting the old profile.
     pub fn resolve_legacy(&mut self, page: usize, text: &PageText) {
         for mark in &mut self.layers.markup {
-            if mark.page == page
-                && let Some(r) = mark.legacy
-                && let Some(range) =
-                    text.legacy_range(r.start_item, r.start_offset, r.end_item, r.end_offset)
-            {
-                mark.rects = text.rects(range.clone());
-                mark.range = Some(range);
+            if mark.page == page {
+                mark.resolve_legacy(text);
             }
         }
     }
@@ -305,9 +310,9 @@ impl Annotations {
         let removed: Vec<_> = self
             .markup()
             .iter()
-            .cloned()
             .enumerate()
             .filter(|(_, m)| matches(m))
+            .map(|(i, m)| (i, m.clone()))
             .collect();
         if removed.is_empty() {
             return Ok(false);
@@ -344,10 +349,30 @@ impl Annotations {
     }
 
     pub fn undo(&mut self) -> Result<bool> {
+        self.undo_with_text(|_| None)
+    }
+
+    /// An imported mark can miss the page's text event while it is cleared.
+    /// Resolve just the restored marks before saving the undo.
+    pub fn undo_with_text<'a>(
+        &mut self,
+        loaded: impl Fn(usize) -> Option<&'a PageText>,
+    ) -> Result<bool> {
         self.sync()?;
-        let Some(edit) = self.undo.pop_back() else {
+        let Some(mut edit) = self.undo.pop_back() else {
             return Ok(false);
         };
+        if !edit.adding
+            && let Change::Markup(removed) = &mut edit.change
+        {
+            for (_, mark) in removed {
+                if mark.rects.is_empty()
+                    && let Some(text) = loaded(mark.page)
+                {
+                    mark.resolve_legacy(text);
+                }
+            }
+        }
         if let Err(error) = self.apply(&edit, true) {
             self.undo.push_back(edit);
             return Err(error);

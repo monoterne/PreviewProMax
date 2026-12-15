@@ -302,6 +302,55 @@ fn sample_text_pdf(stream: &str) -> String {
 }
 
 #[test]
+fn base14_loader_reserves_exact_names_and_keeps_system_fallback() {
+    assert!(*CONFIGURED);
+    let hints = FontHints {
+        needs_exact_metrics: true,
+        ..Default::default()
+    };
+    for name in BASE14 {
+        let font = Base14Fonts.load_font(name, hints).unwrap();
+        assert_eq!(font.name(), name);
+    }
+    for name in ["Arial", "HelveticaNeue", "ABCDEF+Helvetica", "../Helvetica"] {
+        assert!(Base14Fonts.load_font(name, hints).is_none());
+    }
+    let bold = FontHints {
+        bold: true,
+        ..hints
+    };
+    assert!(Base14Fonts.load_font("Helvetica", bold).is_none());
+    assert!(
+        Base14Fonts
+            .load_font("Helvetica-Bold", bold)
+            .unwrap()
+            .is_bold()
+    );
+}
+
+#[test]
+fn concurrent_short_lived_workers_render_base14_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("base14.pdf");
+    let stream = "BT /F1 20 Tf 40 700 Td (First:) Tj /F2 20 Tf (BOLD) Tj ET";
+    std::fs::write(&path, sample_text_pdf(stream)).unwrap();
+    for _ in 0..3 {
+        let workers = [Engine::open(path.clone()), Engine::open(path.clone())];
+        for (engine, events) in &workers {
+            opened(events);
+            engine.request(vec![key(1)]);
+        }
+        for (_, events) in &workers {
+            let Event::Rendered(raster) = next(events) else {
+                panic!("expected rendered page")
+            };
+            let text = raster.text.unwrap();
+            assert_eq!(text.copy(0..text.glyphs.len()), "First:BOLD");
+        }
+    }
+}
+
+#[test]
 fn only_pages_with_imported_highlights_build_legacy_offsets() {
     let (engine, events) = Engine::open(fixture());
     opened(&events);

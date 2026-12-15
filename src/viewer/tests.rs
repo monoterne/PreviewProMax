@@ -32,7 +32,7 @@ pub(crate) fn mount(cx: &mut TestAppContext) -> (TempDir, Entity<Viewer>, &mut V
 }
 
 #[track_caller]
-fn wait(
+pub(super) fn wait(
     view: &Entity<Viewer>,
     cx: &mut VisualTestContext,
     what: &str,
@@ -390,10 +390,14 @@ fn later_navigation_cancels_pending_find_and_tabs_disarm_tools(cx: &mut TestAppC
 #[gpui::test]
 fn roving_focus_reveals_tabs_before_activation(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
-    cx.simulate_resize(size(px(760.), px(600.)));
+    cx.simulate_resize(size(px(1440.), px(600.)));
     for _ in 0..9 {
         primary(cx, "t");
     }
+    assert_eq!(view.read_with(cx, |v, _| v.tab_offset), 0.);
+    cx.simulate_resize(size(px(640.), px(600.)));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.tab_offset > 0.));
     view.update_in(cx, |v, w, cx| w.focus(&v.tab_focus, cx));
     cx.run_until_parked();
     cx.simulate_keystrokes("home right left");
@@ -596,4 +600,113 @@ fn held_keys_repeat_navigation_but_not_appearance_toggles(cx: &mut TestAppContex
     view.read_with(cx, |v, _| {
         assert_eq!((v.dark, v.tab().state.page), (dark, 2))
     });
+}
+
+#[gpui::test]
+fn editing_page_field_commits_on_blur_and_escape_cancels(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    cx.simulate_keystrokes("g 1 2 tab");
+    view.update_in(cx, |v, w, cx| {
+        assert_eq!(v.tab().state.page, 12);
+        assert!(!v.number.read(cx).focus_handle.is_focused(w));
+        assert!(!v.focus.is_focused(w));
+    });
+    cx.simulate_keystrokes("escape g 1 8 escape");
+    view.read_with(cx, |v, cx| {
+        assert_eq!(v.tab().state.page, 12);
+        assert_eq!(v.number.read(cx).content, "12");
+    });
+    cx.simulate_keystrokes("g 4");
+    cx.simulate_click(point(px(430.), px(510.)), Modifiers::none());
+    assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 4);
+}
+
+#[gpui::test]
+fn edits_in_find_and_page_entry_supersede_late_pdf_copies(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    for command in ["c", "x"] {
+        for field in ["find", "pageNumber"] {
+            let generation = view.update_in(cx, |v, w, cx| {
+                v.command(field, w, cx);
+                v.tab().copy_id
+            });
+            cx.simulate_keystrokes("1 2");
+            primary(cx, "a");
+            primary(cx, command);
+            view.update_in(cx, |v, w, cx| {
+                v.event(
+                    v.tab().id,
+                    super::Event::Copied(generation, "late".into()),
+                    w,
+                    cx,
+                );
+            });
+            assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "12");
+            cx.simulate_keystrokes("escape");
+        }
+    }
+}
+
+#[gpui::test]
+fn zoom_keeps_find_selection_and_escape_cancels_late_navigation(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    primary(cx, "f");
+    cx.simulate_keystrokes("t a r g e t");
+    primary(cx, "a");
+    wait(&view, cx, "results", |v| v.tab().hits.len() == 72);
+    let initial = view.read_with(cx, |v, _| v.tab().state.zoom);
+    primary(cx, "=");
+    primary(cx, "c");
+    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "target");
+    view.update_in(cx, |v, w, cx| {
+        assert!(v.search.read(cx).focus_handle.is_focused(w));
+        assert!(v.tab().state.zoom > initial);
+        v.tab_mut().searching = true;
+    });
+    cx.simulate_keystrokes("shift-enter");
+    assert_eq!(view.read_with(cx, |v, _| v.tab().pending_hit), Some(-1));
+    cx.simulate_keystrokes("escape");
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.tab().state.panel, "pages");
+        assert_eq!(v.tab().hits.len(), 72);
+        assert!(v.tab().pending_hit.is_none());
+    });
+}
+
+#[gpui::test]
+fn same_tab_keeps_selection_and_highlight_shortcut_disarms_eraser(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    primary(cx, "a");
+    cx.simulate_keystrokes("ctrl-tab");
+    assert!(view.read_with(cx, |v, _| v.selection.is_some()));
+    cx.simulate_click(point(px(70.), px(68.)), Modifiers::none());
+    assert!(view.read_with(cx, |v, _| v.selection.is_some()));
+    cx.simulate_keystrokes("escape p 1");
+    let pt = location(&view, cx, [0.3, 0.2]);
+    cx.simulate_click(pt, Modifiers::none());
+    cx.simulate_keystrokes("e shift-y escape");
+    cx.simulate_click(pt, Modifiers::none());
+    view.read_with(cx, |v, _| {
+        assert!(v.tool.is_none());
+        assert_eq!(v.edits().unwrap().drawings().len(), 1);
+    });
+}
+
+#[gpui::test]
+fn blank_tab_only_visits_available_toolbar_controls(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    primary(cx, "t");
+    for (dark, stops) in [(false, 2), (true, 4)] {
+        if view.read_with(cx, |v, _| v.dark) != dark {
+            cx.simulate_keystrokes("d");
+        }
+        view.update_in(cx, |v, w, _| assert!(v.focus.is_focused(w)));
+        for _ in 0..stops {
+            cx.simulate_keystrokes("tab");
+            view.update_in(cx, |v, w, _| assert!(!v.tab_focus.is_focused(w)));
+        }
+        cx.simulate_keystrokes("tab");
+        view.update_in(cx, |v, w, _| assert!(v.tab_focus.is_focused(w)));
+        cx.simulate_keystrokes("escape");
+    }
 }

@@ -137,3 +137,21 @@ fn single_clicks_make_pencil_dots_and_skip_zero_area_shapes() -> Result<()> {
     assert_eq!(edits.drawings()[0].points.len(), 1);
     Ok(())
 }
+
+#[test]
+fn removal_checks_the_original_rectangles_before_copying_matches() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let storage = Storage::isolated(dir.path().into())?;
+    let mut edits = Annotations::open(&storage, "marks")?;
+    let marks = vec![highlight(1, 0..5), highlight(2, 0..4), highlight(3, 0..7)];
+    edits.mark(marks.clone())?;
+    let buffers: Vec<_> = edits.markup().iter().map(|m| m.rects.as_ptr()).collect();
+    assert!(edits.remove_matching(|mark| {
+        assert_eq!(mark.rects.as_ptr(), buffers[mark.page - 1]);
+        mark.page == 2
+    })?);
+    assert_eq!(edits.markup().len(), 2);
+    assert!(edits.undo()?);
+    assert_eq!(edits.markup(), marks);
+    Ok(())
+}
