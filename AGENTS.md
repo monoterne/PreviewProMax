@@ -15,7 +15,7 @@
 
 ## Compatibility
 
-- Keep the [stream shim](src/compatibility.ts) ahead of the legacy PDF.js renderer, viewer, and worker. On upgrades, recheck the [patch](patches/), update `package.json` and `bun.lock` together, and test missing APIs in the window and worker with the embedded CFF fixture.
+- Load [compatibility shims](src/compatibility.ts) before PDF.js in the window and both workers. Use matching legacy builds. On upgrades, check [asset preparation](scripts/prepare-pdfjs.ts), update `package.json` and `bun.lock` together, and test missing APIs with the embedded CFF fixture.
 - Let PDF.js validate files and preserve the current document if an open fails. Keep annotations separate from source PDFs and compatible with older saves.
 
 ## Releases

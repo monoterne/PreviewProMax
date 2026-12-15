@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test';
 import { streamValues } from '../src/compatibility';
+import { prepareViewer } from '../scripts/prepare-pdfjs';
 
 test('the legacy PDF.js viewer defers the autolink Unicode sets regex', async () => {
-  const viewer = await Bun.file(new URL(import.meta.resolve('pdfjs-dist/legacy/web/pdf_viewer.mjs'))).text();
+  const viewer = await prepareViewer();
   expect(viewer).not.toMatch(/^\s*this\.#regex\s*\?\?=\s*\/.*\/[a-z]*v[a-z]*;/m);
 });
 
