@@ -15,43 +15,18 @@ pub struct Glyph {
 #[derive(Clone, Debug, Default)]
 pub struct PageText {
     pub glyphs: Vec<Glyph>,
-    /// Glyph indices of text runs used only for imported PDF.js selections.
-    pub item_starts: Vec<usize>,
+    /// PDF.js item then DOM UTF-16 boundary to glyph index, only on pages
+    /// with imported markup. No valid index exists inside a surrogate pair.
+    pub legacy_offsets: Vec<Vec<Option<usize>>>,
 }
 
 impl PageText {
-    pub(super) fn read(page: &Page) -> Result<Self> {
+    pub(super) fn read(page: &Page, legacy: bool) -> Result<Self> {
         let mut text = Self::extract(page)?;
-        if !text.glyphs.is_empty() {
-            text.item_starts = text.legacy_items(page).unwrap_or_default();
+        if legacy && !text.glyphs.is_empty() {
+            text.legacy_offsets = super::legacy::offsets(page, &text.glyphs).unwrap_or_default();
         }
         Ok(text)
-    }
-
-    // Preserve font and size changes in a second pass only for displayed
-    // pages. This flag forces new lines at each span, so using those lines for
-    // copy, Find, and markup rectangles would split words and phrases.
-    fn legacy_items(&self, page: &Page) -> Option<Vec<usize>> {
-        let spans = page
-            .to_text_page(TextPageFlags::CLIP | TextPageFlags::PRESERVE_SPANS)
-            .ok()?;
-        let mut starts = Vec::new();
-        let mut index = 0;
-        for block in spans.blocks() {
-            for run in block.lines() {
-                let start = index;
-                for ch in run.chars().filter_map(|glyph| glyph.char()) {
-                    if self.glyphs.get(index)?.ch != ch {
-                        return None;
-                    }
-                    index += 1;
-                }
-                if index > start {
-                    starts.push(start);
-                }
-            }
-        }
-        (index == self.glyphs.len()).then_some(starts)
     }
 
     // Extract the same page contents for selection and Find. Annotation
@@ -80,7 +55,7 @@ impl PageText {
         }
         Ok(Self {
             glyphs,
-            item_starts: Vec::new(),
+            legacy_offsets: Vec::new(),
         })
     }
 
@@ -134,25 +109,7 @@ impl PageText {
         end_item: usize,
         end_offset: usize,
     ) -> Option<Range<usize>> {
-        let index = |item: usize, offset: usize| {
-            let first = *self.item_starts.get(item)?;
-            let end = self
-                .item_starts
-                .get(item + 1)
-                .copied()
-                .unwrap_or(self.glyphs.len());
-            let mut remaining = offset;
-            let mut cursor = first;
-            while remaining != 0 {
-                if cursor == end {
-                    return None;
-                }
-                let glyph = self.glyphs.get(cursor)?;
-                remaining = remaining.checked_sub(glyph.ch.len_utf16())?;
-                cursor += 1;
-            }
-            Some(cursor)
-        };
+        let index = |item: usize, offset: usize| *self.legacy_offsets.get(item)?.get(offset)?;
         let start = index(start_item, start_offset)?;
         let end = index(end_item, end_offset)?;
         (start < end).then_some(start..end)

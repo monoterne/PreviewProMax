@@ -109,6 +109,11 @@ impl Render for Tip {
 }
 fn hint(action: &str) -> &'static str {
     match action {
+        "pages" => "T",
+        "contents" => "O",
+        "previousMatch" => "⇧ Enter  ⇧ F3",
+        "nextMatch" => "Enter  F3",
+        "cancel" => "Esc",
         "previousPage" => "←  PgUp",
         "nextPage" => "→  PgDn",
         "zoomOut" => "Mod −",
@@ -143,6 +148,26 @@ fn hint(action: &str) -> &'static str {
     }
 }
 
+pub(crate) fn tooltip(
+    name: &'static str,
+    title: &'static str,
+    t: Theme,
+) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let help = format!(
+        "{}  {}",
+        title,
+        hint(name).replace(
+            "Mod",
+            if cfg!(target_os = "macos") {
+                "⌘"
+            } else {
+                "Ctrl"
+            }
+        )
+    );
+    move |_, cx| cx.new(|_| Tip(help.clone(), t)).into()
+}
+
 fn action(
     id: impl Into<ElementId>,
     name: &'static str,
@@ -157,18 +182,6 @@ fn action(
         _ => name,
     };
     let title = tr(label);
-    let help = format!(
-        "{}  {}",
-        title,
-        hint(name).replace(
-            "Mod",
-            if cfg!(target_os = "macos") {
-                "⌘"
-            } else {
-                "Ctrl"
-            }
-        )
-    );
     row()
         .id(id)
         .role(Role::Button)
@@ -191,7 +204,7 @@ fn action(
         })
         .active(move |el| el.bg(rgb(t.active)))
         .focus_visible(move |s| s.border_color(rgb(t.accent)))
-        .tooltip(move |_, cx| cx.new(|_| Tip(help.clone(), t)).into())
+        .tooltip(tooltip(name, title, t))
         .on_click(cx.listener(move |v, _, w, cx| v.command(name, w, cx)))
 }
 
@@ -252,6 +265,7 @@ impl Viewer {
                     .id("page-field")
                     .role(Role::TextInput)
                     .aria_label(tr("pageNumber"))
+                    .tooltip(tooltip("pageNumber", tr("pageNumber"), t))
                     .w(px(42.))
                     .px(px(9.))
                     .h(px(30.))
@@ -325,22 +339,29 @@ impl Viewer {
             .when(width > 960., |el| {
                 el.w_auto().px(px(12.)).gap(px(8.)).child(tr("open"))
             });
-        let swatch = if let Some(color) = self.color {
-            action("swatch", "drawingTools", t, cx)
-                .size(px(32.))
-                .rounded_full()
-                .border_color(rgb(t.strong))
-                .bg(rgb(color))
-        } else {
-            action("swatch", "drawingTools", t, cx)
-                .size(px(32.))
-                .rounded_full()
-                .shadow_sm()
-                .border_color(rgb(t.border))
-                .bg(rgb(t.panel))
-                .text_color(rgb(t.muted))
-                .child(icon("noColor").text_color(rgb(t.muted)).size(px(24.)))
-        };
+        let color_name = COLORS
+            .iter()
+            .position(|&c| Some(c) == self.color)
+            .map(|i| SWATCHES[i])
+            .unwrap_or("noColor");
+        let swatch = row()
+            .id("color-preview")
+            .role(Role::Image)
+            .aria_label(tr("toolColor"))
+            .aria_description(tr(color_name))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .size(px(32.))
+            .flex_shrink_0()
+            .rounded_full()
+            .border_1()
+            .border_color(rgb(t.strong))
+            .justify_center()
+            .bg(rgb(self.color.unwrap_or(t.panel)))
+            .when(self.color.is_none(), |el| {
+                el.shadow_sm()
+                    .border_color(rgb(t.border))
+                    .child(icon("noColor").text_color(rgb(t.muted)).size(px(24.)))
+            });
         let title = if doc { tab.name() } else { crate::TITLE.into() };
         let title_width = if narrow {
             width - traffic - 370.
@@ -385,13 +406,16 @@ impl Viewer {
                     .right(px(16.))
                     .top(px(8.))
                     .child(swatch.when(!doc, |el| el.opacity(0.4)))
-                    .child(control(
-                        "drawingTools",
-                        tool,
-                        self.popup.is_some() || self.tool.is_some(),
-                        doc,
-                        cx,
-                    ))
+                    .child(
+                        control(
+                            "drawingTools",
+                            tool,
+                            self.popup.is_some() || self.tool.is_some(),
+                            doc,
+                            cx,
+                        )
+                        .track_focus(&self.tools_button),
+                    )
                     .child(control("find", "search", false, doc, cx))
                     .child(control("rotatePages", "rotate", false, doc, cx))
                     .child(control("darkMode", "moon", self.dark, true, cx))
@@ -643,6 +667,9 @@ impl Viewer {
         let markup = self.popup == Some(Popup::Markup);
         let mut panel = stack()
             .id("popup")
+            .track_focus(&self.palette_focus)
+            .max_h(px((self.top + self.view[1] - 56.).max(60.)))
+            .overflow_y_scroll()
             .occlude()
             .absolute()
             .top(px(48.))
@@ -669,6 +696,10 @@ impl Viewer {
                     .w(px(38.))
                     .h(px(54.))
                     .gap(px(6.))
+                    .when(name == "pencil", |el| el.track_focus(&self.first_tool))
+                    .when(name == "highlighter", |el| {
+                        el.track_focus(&self.highlighter).aria_expanded(markup)
+                    })
                     .when(name == "highlighter" && markup, |el| el.bg(rgb(t.soft)))
                     .child(icon(symbol).text_color(rgb(t.text)).size(px(18.)))
                     .child(keycap(hint(name), t)),
@@ -687,7 +718,7 @@ impl Viewer {
                 );
             }
         }
-        let edits = self.tab().edits.as_ref();
+        let edits = self.edits();
         panel = panel.child(
             row()
                 .justify_between()
@@ -721,6 +752,8 @@ impl Viewer {
                     .gap(px(2.))
                     .child(
                         action(*name, name, t, cx)
+                            .track_focus(&self.swatches[i])
+                            .aria_toggled((self.color == Some(color)).into())
                             .size(px(24.))
                             .rounded_full()
                             .bg(rgb(color))
@@ -751,8 +784,13 @@ impl Viewer {
                     .child(row().children(["8", "9", "0"].into_iter().map(|n| keycap(n, t)))),
             );
             if self.popup == Some(Popup::Width) {
-                for name in WIDTHS {
-                    panel = panel.child(action(name, name, t, cx).h(px(28.)).child(tr(name)));
+                for (i, name) in WIDTHS.into_iter().enumerate() {
+                    panel = panel.child(
+                        action(name, name, t, cx)
+                            .track_focus(&self.widths[i])
+                            .h(px(28.))
+                            .child(tr(name)),
+                    );
                 }
             } else {
                 let name = if self.width == 2. {
@@ -764,6 +802,7 @@ impl Viewer {
                 };
                 panel = panel.child(
                     action("lineWidth", "lineWidth", t, cx)
+                        .track_focus(&self.width_button)
                         .justify_between()
                         .h(px(32.))
                         .rounded(px(6.))

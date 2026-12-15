@@ -9,7 +9,15 @@ cleanup() {
     if [[ -f "${session:-}" ]]; then cat "$session" >&2; fi
   fi
   if [[ "${viewer:-}" =~ ^[1-9][0-9]+$ ]]; then kill "$viewer" 2>/dev/null || true; fi
-  rm -rf "$work"
+  # dbus-run-session outlives this script. Detach just its document
+  # portal in our private runtime directory before deleting the profile.
+  local doc="$work/runtime/doc"
+  if [[ -d "$doc" ]] && mountpoint -q "$doc"; then
+    local helper=fusermount3
+    if ! command -v "$helper" >/dev/null; then helper=fusermount; fi
+    "$helper" -uz "$doc"
+  fi
+  rm -rf --one-file-system -- "$work"
 }
 trap 'cleanup "$LINENO"' EXIT
 export XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache"

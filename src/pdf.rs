@@ -2,6 +2,7 @@
 //! the current viewport, not a stream of individual page requests. Replacing it
 //! immediately invalidates obsolete work, even while the worker is rasterizing.
 mod document;
+mod legacy;
 mod raster;
 #[cfg(test)]
 mod tests;
@@ -16,6 +17,7 @@ use anyhow::{Result, ensure};
 use async_channel::{Receiver, Sender};
 use mupdf::pdf::PdfDocument;
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -28,6 +30,9 @@ static CONFIGURED: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| mupdf::set_store_max_size(64 << 20).is_ok());
 
 fn open_document(path: &Path) -> Result<PdfDocument> {
+    // Stat before MuPDF or fingerprinting opens the path. Opening a FIFO for
+    // reading would otherwise block this document's worker indefinitely.
+    ensure!(path.metadata()?.is_file(), "Expected a regular file");
     ensure!(*CONFIGURED, "Unable to initialize the PDF cache");
     #[cfg(windows)]
     let path = path.to_str().ok_or(mupdf::Error::InvalidUtf8)?;
@@ -53,6 +58,7 @@ pub enum Event {
 struct Requests {
     password: Option<String>,
     pages: Vec<RenderKey>,
+    legacy_pages: HashSet<usize>,
     find: Option<(u64, String)>,
     copy: Option<Selection>,
     markup: Option<Selection>,
@@ -61,6 +67,11 @@ struct Requests {
 }
 
 impl Requests {
+    fn cancel_copy(&mut self) {
+        self.copy = None;
+        self.cancel_copy = true;
+    }
+
     fn superseded(&self, job: &Selection) -> bool {
         match job.output {
             Output::Copy(_) => self.cancel_copy || self.copy.is_some(),
@@ -113,6 +124,11 @@ impl Engine {
         let _ = self.wake.try_send(());
     }
 
+    /// Register imported PDF.js text selections before requesting any rasters.
+    pub fn legacy_pages(&self, pages: impl IntoIterator<Item = usize>) {
+        self.pending.lock().unwrap().legacy_pages = pages.into_iter().collect();
+    }
+
     /// All missing pages and thumbnails, highest priority first. Pass an
     /// empty vector to stop rendering a background tab.
     pub fn request(&self, pages: Vec<RenderKey>) {
@@ -130,6 +146,11 @@ impl Engine {
         }
     }
 
+    pub fn cancel_copy(&self) {
+        self.pending.lock().unwrap().cancel_copy();
+        let _ = self.wake.try_send(());
+    }
+
     /// Resolve every page in the selection before delivering a single edit.
     pub fn markup(&self, id: u64, start: (usize, usize), end: (usize, usize), style: Style) {
         self.pending.lock().unwrap().markup = Some(Selection::new(
@@ -141,15 +162,14 @@ impl Engine {
         let _ = self.wake.try_send(());
     }
 
-    /// A background tab retains Find and markup progress. Clipboard writes
+    /// A background tab suspends Find but finishes edits. Clipboard writes
     /// expire on deactivation even if the user immediately reopens the tab.
     pub fn pause(&self, paused: bool) {
         let mut pending = self.pending.lock().unwrap();
         pending.paused = paused;
         if paused {
             pending.pages.clear();
-            pending.copy = None;
-            pending.cancel_copy = true;
+            pending.cancel_copy();
         }
         let _ = self.wake.try_send(());
     }
@@ -213,18 +233,26 @@ impl Worker {
                 if std::mem::take(&mut pending.cancel_copy) {
                     copy = None;
                 }
-                if pending.paused {
-                    drop(pending);
-                    self.ready.recv()?;
-                    continue;
-                }
-                if pending.copy.is_some() {
-                    copy = pending.copy.take();
-                }
                 if pending.markup.is_some() {
                     markup = pending.markup.take();
                 }
-                (pending.pages.first().copied(), pending.find.take())
+                if pending.paused {
+                    if markup.is_none() {
+                        drop(pending);
+                        self.ready.recv()?;
+                        continue;
+                    }
+                    (None, None)
+                } else {
+                    if pending.copy.is_some() {
+                        copy = pending.copy.take();
+                    }
+                    let page = pending
+                        .pages
+                        .first()
+                        .map(|key| (*key, pending.legacy_pages.contains(&key.page)));
+                    (page, pending.find.take())
+                }
             };
             if let Some((id, query)) = query {
                 search = Search::new(id, &query);
@@ -232,11 +260,11 @@ impl Worker {
                     self.post(Event::Found(id, Vec::new()))?;
                 }
             }
-            if let Some(key) = page {
+            if let Some((key, legacy)) = page {
                 let wanted = || {
                     !self.events.is_closed() && self.pending.lock().unwrap().pages.contains(&key)
                 };
-                let result = raster::render(&document, &pages, key, wanted);
+                let result = raster::render(&document, &pages, key, legacy, wanted);
                 if wanted() {
                     self.pending.lock().unwrap().pages.retain(|p| *p != key);
                     self.post(match result {
@@ -252,7 +280,7 @@ impl Worker {
                 let Some(active) = job else { continue };
                 {
                     let pending = self.pending.lock().unwrap();
-                    if pending.paused || pending.superseded(active) {
+                    if pending.superseded(active) {
                         continue;
                     }
                 }

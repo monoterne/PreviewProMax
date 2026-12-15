@@ -1,9 +1,9 @@
 use crate::{
-    annotations::{Annotations, COLORS, Markup, Shape, Style},
+    annotations::{COLORS, Markup, Shape, Style},
     i18n::tr,
     sidebar,
     storage::SavedWindow,
-    viewer::{Popup, Selection, Tab, Tool, Viewer},
+    viewer::{Operation, Popup, Selection, Tab, Tool, Viewer},
 };
 use gpui::{prelude::*, *};
 
@@ -50,12 +50,12 @@ impl Viewer {
         let height = self.view[1];
         let tab = self.tab_mut();
         let Some(hit) = tab.hits.get(i) else { return };
-        let pos = hit
-            .rects
-            .first()
-            .map(|r| [(r[0] + r[2]) / 2., (r[1] + r[3]) / 2.]);
         tab.state.selected = Some(i);
-        tab.layout.go(&mut tab.state, hit.page, pos);
+        if let Some(rect) = hit.rects.first() {
+            tab.layout.reveal_match(&mut tab.state, hit.page, *rect);
+        } else {
+            tab.layout.go(&mut tab.state, hit.page, None);
+        }
         sidebar::reveal(tab, height);
         self.changed(cx);
     }
@@ -68,44 +68,21 @@ impl Viewer {
         t.layout.update(&info.pages, &mut t.state, view, anchor);
         self.changed(cx);
     }
-    pub fn edit(
-        &mut self,
-        w: &Window,
-        cx: &mut Context<Self>,
-        apply: impl FnOnce(&mut Annotations) -> anyhow::Result<bool>,
-    ) -> bool {
-        let result = self
-            .tab_mut()
-            .edits
-            .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("annotations unavailable"))
-            .and_then(apply);
-        match result {
-            Err(e) => {
-                eprintln!("{e}");
-                self.message(tr("unableToSaveMarkup"), w, cx);
-                false
-            }
-            Ok(ok) => {
-                cx.notify();
-                ok
-            }
-        }
-    }
-    fn markup(&mut self, style: Option<Style>, w: &Window, cx: &mut Context<Self>) {
+    fn markup(&mut self, style: Option<Style>, w: &mut Window, cx: &mut Context<Self>) {
         let Some(sel) = self.selection.take() else {
             self.message(tr("selectTextFirst"), w, cx);
             return;
         };
-        self.popup = None;
-        let tab = self.tab_mut();
-        tab.markup_id += 1;
+        if self.popup.take().is_some() {
+            w.focus(&self.tools_button, cx);
+        }
+        let tab = self.tab();
         let page = sel.start.0;
         if style.is_none()
             && sel.start == (1, 0)
             && sel.end == (tab.info.as_ref().unwrap().pages.len(), usize::MAX)
         {
-            self.edit(w, cx, Annotations::remove_all);
+            self.edit(Operation::Clear, w, cx);
         } else if page == sel.end.0
             && let Some(text) = tab.text.get(&page)
             && let Some(range) = sel.range(page, text.glyphs.len())
@@ -117,21 +94,9 @@ impl Viewer {
                 range: Some(range),
                 ..Default::default()
             };
-            self.edit(w, cx, |edits| {
-                if style.is_none() {
-                    edits.remove(&[item])
-                } else {
-                    edits.mark(vec![item])
-                }
-            });
+            self.edit(Operation::Mark(vec![item], style.is_none()), w, cx);
         } else {
-            tab.removing = style.is_none();
-            tab.engine.as_ref().unwrap().markup(
-                tab.markup_id,
-                sel.start,
-                sel.end,
-                style.unwrap_or_default(),
-            );
+            self.edit(Operation::Resolve(sel, style), w, cx);
         }
     }
     fn copy(&mut self, cx: &mut App) {
@@ -192,10 +157,11 @@ impl Viewer {
                 self.activate(self.tabs.len() - 1, w, cx);
             }
             "newWindow" => crate::open_window(SavedWindow::default(), vec![], None, cx),
-            "closeTab" => self.close_tab(self.active, w, cx),
+            "closeTab" => return self.close_tab(self.active, w, cx),
             "closeWindow" => {
-                self.closing(w, cx);
-                w.remove_window();
+                if self.closing(w, cx, true) {
+                    w.remove_window();
+                }
                 return;
             }
             "open" => self.pick(w, cx),
@@ -250,21 +216,38 @@ impl Viewer {
             "rotatePages" => {
                 self.tab_mut().state.rotation = (self.tab().state.rotation + 90) % 360;
             }
-            "drawingTools" | "highlighter" | "lineWidth" => {
-                let popup = match name {
-                    "highlighter" => Popup::Markup,
-                    "lineWidth" => Popup::Width,
-                    _ => Popup::Drawing,
-                };
-                self.popup = if self.popup == Some(popup) {
-                    if popup == Popup::Width {
-                        Some(Popup::Drawing)
-                    } else {
-                        None
-                    }
+            "drawingTools" if self.popup.is_some() => {
+                self.popup = None;
+                w.focus(&self.tools_button, cx);
+            }
+            "drawingTools" => {
+                self.popup = Some(Popup::Drawing);
+                w.focus(&self.first_tool, cx);
+            }
+            "highlighter" if self.popup == Some(Popup::Markup) => {
+                self.popup = Some(Popup::Drawing);
+                w.focus(&self.highlighter, cx);
+            }
+            "highlighter" => {
+                self.tool = None;
+                self.stroke = None;
+                self.popup = Some(Popup::Markup);
+                let current = COLORS
+                    .iter()
+                    .position(|&c| Some(c) == self.color)
+                    .unwrap_or(0);
+                w.focus(&self.swatches[current], cx);
+            }
+            "lineWidth" => {
+                self.popup = Some(Popup::Width);
+                let i = if self.width == 2. {
+                    0
+                } else if self.width == 4. {
+                    1
                 } else {
-                    Some(popup)
+                    2
                 };
+                w.focus(&self.widths[i], cx);
             }
             "pencil" | "rectangle" | "circle" | "eraser" | "doneDrawing" => {
                 let tool = match name {
@@ -283,16 +266,8 @@ impl Viewer {
                 self.color = None;
                 self.popup = None;
             }
-            "undo" | "redo" => {
-                let undo = name == "undo";
-                if self.edit(
-                    w,
-                    cx,
-                    |edits| if undo { edits.undo() } else { edits.redo() },
-                ) {
-                    self.message(tr(if undo { "editUndone" } else { "editRedone" }), w, cx);
-                }
-            }
+            "undo" => self.edit(Operation::Undo, w, cx),
+            "redo" => self.edit(Operation::Redo, w, cx),
             "underline" => self.markup(Some(Style::Underline), w, cx),
             "strikethrough" => self.markup(Some(Style::Strike), w, cx),
             "removeMarkup" => self.markup(None, w, cx),
@@ -311,6 +286,7 @@ impl Viewer {
                 };
                 if self.popup == Some(Popup::Width) {
                     self.popup = Some(Popup::Drawing);
+                    w.focus(&self.width_button, cx);
                 }
             }
             _ => return,
@@ -326,6 +302,27 @@ impl Viewer {
             || (number && self.number.read(cx).composing())
             || (self.modal.is_some() && self.password.read(cx).composing())
         {
+            return;
+        }
+        if e.is_held
+            && !number
+            && !search
+            && self.modal.is_none()
+            && !matches!(
+                k,
+                "left"
+                    | "right"
+                    | "up"
+                    | "down"
+                    | "space"
+                    | "pageup"
+                    | "pagedown"
+                    | "="
+                    | "+"
+                    | "-"
+            )
+        {
+            cx.stop_propagation();
             return;
         }
         if self.modal.is_some() {
@@ -348,10 +345,16 @@ impl Viewer {
             cx.stop_propagation();
         }
         if k == "tab" && !m.control {
-            if m.shift {
+            if m.shift && self.popup.is_some() && self.first_tool.is_focused(w) {
+                w.focus(&self.tools_button, cx);
+            } else if m.shift {
                 w.focus_prev(cx)
             } else {
                 w.focus_next(cx)
+            }
+            if self.popup.is_some() && !self.palette_focus.contains_focused(w, cx) {
+                self.popup = None;
+                cx.notify();
             }
             return;
         }
@@ -361,14 +364,17 @@ impl Viewer {
             return;
         }
         if k == "escape" {
-            if self.popup.take().is_none() {
-                if search {
-                    self.command("pages", w, cx);
-                } else if !number {
-                    self.tool = None;
-                    self.selection = None;
-                    self.stroke = None;
-                }
+            if self.popup.take().is_some() {
+                w.focus(&self.tools_button, cx);
+                cx.notify();
+                return;
+            }
+            if search {
+                self.command("pages", w, cx);
+            } else if !number {
+                self.tool = None;
+                self.selection = None;
+                self.stroke = None;
             }
             w.focus(&self.focus, cx);
             cx.notify();

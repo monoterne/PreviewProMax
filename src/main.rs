@@ -79,7 +79,7 @@ fn start(store: Storage, paths: Vec<PathBuf>, test: Option<PathBuf>, cx: &mut Ap
     cx.activate(true);
 }
 
-fn forward(paths: Vec<PathBuf>, cx: &mut App) {
+fn open_in_front(paths: Vec<PathBuf>, cx: &mut App) {
     let front = cx
         .active_window()
         .or_else(|| cx.window_stack()?.into_iter().next())
@@ -102,7 +102,7 @@ fn open_window(mut session: SavedWindow, paths: Vec<PathBuf>, test: Option<PathB
     let options = WindowOptions {
         display_id,
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(680.), px(440.))),
+        window_min_size: Some(frame::minimum_size()),
         titlebar: Some(TitlebarOptions {
             title: Some(TITLE.into()),
             appears_transparent: cfg!(target_os = "macos"),

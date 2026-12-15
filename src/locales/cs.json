@@ -41,6 +41,8 @@
   "strikethrough": "Přeškrtnout",
   "removeMarkup": "Odstranit označení",
   "selectTextFirst": "Nejprve vyberte text v PDF",
+  "savingMarkup": "Ukládání poznámek…",
+  "unableToReadText": "Z této stránky se nepodařilo načíst text",
   "unableToSaveMarkup": "Označení se nepodařilo uložit",
   "findInDocument": "Hledat v dokumentu",
   "rotatePages": "Otočit stránky",

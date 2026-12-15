@@ -41,6 +41,8 @@
   "strikethrough": "Strikethrough",
   "removeMarkup": "Remove markup",
   "selectTextFirst": "Select text in the PDF first",
+  "savingMarkup": "Saving annotations…",
+  "unableToReadText": "Unable to read text on this page",
   "unableToSaveMarkup": "Unable to save markup",
   "findInDocument": "Find in document",
   "rotatePages": "Rotate pages",

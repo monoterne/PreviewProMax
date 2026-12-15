@@ -1,7 +1,11 @@
 //! Route launch requests to one viewer per profile. Finder supplies file URLs
 //! through AppKit. Linux and Windows launch a new process for every request.
+#[cfg(target_os = "macos")]
+use crate::open_in_front as forward;
 use crate::storage::Storage;
 use anyhow::Result;
+#[cfg(not(target_os = "macos"))]
+use instance::forward;
 use std::path::PathBuf;
 
 pub fn run(mut paths: Vec<PathBuf>, test: Option<PathBuf>) -> Result<()> {
@@ -37,14 +41,16 @@ pub fn run(mut paths: Vec<PathBuf>, test: Option<PathBuf>) -> Result<()> {
     app.run(move |cx| {
         cx.set_app_identity("com.previewpromax.viewer", crate::TITLE);
         crate::menus::setup(cx);
-        // Finder can send openURLs before applicationDidFinishLaunching.
+        // Merge early Finder events into the initial session. Other platforms
+        // must deliver each launch separately, including empty requests.
+        #[cfg(target_os = "macos")]
         while let Ok(files) = receive.try_recv() {
             paths.extend(files);
         }
         crate::start(store, paths, test, cx);
         cx.spawn(async move |cx| {
             while let Ok(files) = receive.recv().await {
-                cx.update(|cx| crate::forward(files, cx));
+                cx.update(|cx| forward(files, cx));
             }
         })
         .detach();
@@ -76,6 +82,58 @@ fn finder_preserves_file_order_and_decodes_names_once() {
     );
 }
 
+#[cfg(test)]
+#[gpui::test]
+fn second_launch_opens_blank_window_but_files_and_reopen_use_the_front(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::Viewer;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("forwarded file.pdf");
+    std::fs::write(&path, crate::smoke::PDF).unwrap();
+    let store = Storage::isolated(dir.path().join("profile")).unwrap();
+    cx.background_executor.allow_parking();
+    cx.update(|cx| {
+        crate::menus::setup(cx);
+        crate::start(store, vec![], None, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(cx.windows().len(), 1);
+        instance::forward(vec![], cx);
+    });
+    cx.run_until_parked();
+    let front = cx.update(|cx| {
+        let windows = cx.windows();
+        assert_eq!(windows.len(), 2);
+        let front = windows[1].downcast::<Viewer>().unwrap();
+        assert!(front.read(cx).unwrap().tab().info.is_none());
+        front.update(cx, |_, w, _| w.activate_window()).unwrap();
+        front
+    });
+    cx.run_until_parked();
+    cx.update(|cx| instance::forward(vec![path.clone()], cx));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        cx.run_until_parked();
+        if cx.update(|cx| front.read(cx).unwrap().tab().state.path == path) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "forwarded PDF did not open");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // A macOS Dock reopen activates the existing window.
+    #[cfg(target_os = "macos")]
+    cx.update(|cx| forward(vec![], cx));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(cx.windows().len(), 2);
+        assert_eq!(front.read(cx).unwrap().tab().state.path, path);
+    });
+}
+
 #[cfg(any(not(target_os = "macos"), test))]
 mod instance {
     use anyhow::Result;
@@ -89,6 +147,15 @@ mod instance {
     pub struct Primary {
         _watcher: RecommendedWatcher,
         _lock: File,
+    }
+
+    pub(super) fn forward(paths: Vec<PathBuf>, cx: &mut gpui::App) {
+        if paths.is_empty() {
+            crate::open_window(Default::default(), paths, None, cx);
+            cx.activate(true);
+        } else {
+            crate::open_in_front(paths, cx);
+        }
     }
 
     pub fn open(
@@ -110,7 +177,7 @@ mod instance {
         match lock.try_lock() {
             Err(TryLockError::WouldBlock) => {
                 // Commit the entire list atomically, including an empty request
-                // to activate the window. No watcher sees an incomplete write.
+                // for a new window. No watcher sees an incomplete write.
                 let mut packet = tempfile::Builder::new()
                     .prefix("open-")
                     .suffix(".json")
@@ -177,14 +244,16 @@ mod instance {
         let first = open(a.path(), &[], send.clone()).unwrap().unwrap();
         let _independent = open(b.path(), &[], send.clone()).unwrap().unwrap();
         let paths = [PathBuf::from("first file.pdf"), PathBuf::from("š.pdf")];
-        assert!(open(a.path(), &paths, send.clone()).unwrap().is_none());
-        for _ in 0..100 {
-            if !receive.is_empty() {
-                break;
+        for request in [paths.as_slice(), &[]] {
+            assert!(open(a.path(), request, send.clone()).unwrap().is_none());
+            for _ in 0..100 {
+                if !receive.is_empty() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert_eq!(receive.try_recv().unwrap(), request);
         }
-        assert_eq!(receive.try_recv().unwrap(), paths);
         drop(first);
         let _restart = open(a.path(), &[], send).unwrap().unwrap();
         assert!(receive.is_empty());

@@ -33,6 +33,10 @@ impl Rect {
     }
 }
 
+// The web viewer tracks the page one third of the way down the viewport.
+// Keep links and Find aligned with that same point during the next scroll.
+const ACTIVE_PAGE_OFFSET: f32 = 0.32;
+
 #[derive(Default)]
 pub struct Layout {
     pages: Vec<Rect>,
@@ -42,6 +46,9 @@ pub struct Layout {
     rotation: u16,
 }
 impl Layout {
+    pub fn max_scroll(&self) -> [f32; 2] {
+        self.max
+    }
     pub fn visible(&self, t: &SavedTab) -> Range<usize> {
         let start = self.pages.partition_point(|p| p.y + p.h <= t.top);
         let end = self
@@ -67,7 +74,7 @@ impl Layout {
         t.left = (t.left + dx).clamp(0., self.max[0]);
         t.top = (t.top + dy).clamp(0., self.max[1]);
         if !self.pages.is_empty() {
-            t.page = self.nearest(t.top + 48.);
+            t.page = self.nearest(t.top + self.viewport[1] * ACTIVE_PAGE_OFFSET);
         }
     }
     pub fn go(&self, t: &mut SavedTab, n: usize, dest: Option<[f32; 2]>) {
@@ -80,8 +87,27 @@ impl Layout {
         t.top = p.y - 24.;
         if let Some(pos) = dest {
             let [x, y] = p.at(rotate(pos, t.rotation));
-            t.top = y - self.viewport[1] * 0.26;
-            t.left = x - self.viewport[0] * 0.4;
+            let limit = (p.h - self.viewport[1] * ACTIVE_PAGE_OFFSET).max(0.);
+            t.top += (y - p.y).clamp(0., limit);
+            if p.w > self.viewport[0] {
+                t.left = x - 24.;
+            }
+        }
+        self.scroll(t, 0., 0.);
+        t.page = page;
+    }
+
+    pub fn reveal_match(&self, t: &mut SavedTab, page: usize, rect: [f32; 4]) {
+        let Some(p) = self.pages.get(page.saturating_sub(1)) else {
+            self.go(t, page, None);
+            return;
+        };
+        let a = p.at(rotate([rect[0], rect[1]], t.rotation));
+        let b = p.at(rotate([rect[2], rect[3]], t.rotation));
+        t.top = a[1].min(b[1]) - self.viewport[1] * ACTIVE_PAGE_OFFSET;
+        let (left, right) = (a[0].min(b[0]), a[0].max(b[0]));
+        if left < t.left || right > t.left + self.viewport[0] {
+            t.left = left - 24.;
         }
         self.scroll(t, 0., 0.);
         t.page = page;
@@ -145,7 +171,11 @@ impl Layout {
         } else if t.top == 0. && t.page > 1 {
             self.go(t, t.page, None);
         }
+        let saved = t.page;
         self.scroll(t, 0., 0.);
+        if old.is_none() && self.visible(t).contains(&saved) {
+            t.page = saved;
+        }
     }
 }
 
@@ -181,6 +211,48 @@ mod tests {
         assert_eq!(tab.page, 10000);
     }
 
+    #[test]
+    fn scrolling_links_and_find_share_the_active_page_offset() {
+        let mut layout = Layout::default();
+        let mut tab = SavedTab {
+            fit: false,
+            zoom: 1.,
+            ..Default::default()
+        };
+        layout.update(&[[900., 1000.]; 4], &mut tab, [600., 500.], None);
+        layout.scroll(&mut tab, 0., 900.);
+        assert_eq!(tab.page, 2);
+        layout.go(&mut tab, 2, Some([0.33, 0.8]));
+        let heading = layout.page(2, &tab).at([0.33, 0.8]);
+        assert_eq!(heading, [24., 24.]);
+        layout.go(&mut tab, 2, Some([0.6, 0.99]));
+        layout.scroll(&mut tab, 0., 1.);
+        assert_eq!(tab.page, 2);
+        layout.reveal_match(&mut tab, 3, [0.25, 0.5, 0.4, 0.52]);
+        assert_eq!(layout.page(3, &tab).at([0.25, 0.5]), [24., 160.]);
+        assert_eq!(tab.page, 3);
+    }
+
+    #[test]
+    fn restoring_a_visible_last_page_preserves_the_page_number() {
+        let mut layout = Layout::default();
+        let pages = [[612., 792.]; 24];
+        let viewport = [760., 671.];
+        let mut tab = SavedTab {
+            fit: false,
+            zoom: 0.4,
+            ..Default::default()
+        };
+        layout.update(&pages, &mut tab, viewport, None);
+        layout.go(&mut tab, 24, None);
+        let offset = tab.top;
+        let mut restored = Layout::default();
+        restored.update(&pages, &mut tab, viewport, None);
+        assert_eq!((tab.page, tab.top), (24, offset));
+        restored.reveal_match(&mut tab, 12, [0.1, 0.04, 0.3, 0.06]);
+        Layout::default().update(&pages, &mut tab, viewport, None);
+        assert_eq!(tab.page, 12);
+    }
     #[test]
     fn rotation_roundtrip() {
         for d in [0, 90, 180, 270] {

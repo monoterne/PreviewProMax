@@ -2,6 +2,7 @@ use crate::{
     chrome::Theme,
     i18n::{plural, tr},
     layout::thumbnail,
+    pages::scrollbar,
     pdf::{Hit, Outline},
     viewer::{Tab, Viewer},
 };
@@ -23,51 +24,76 @@ fn panel(tab: &Tab) -> &'static str {
     }
 }
 
-// Use the same positions for requesting, painting and revealing mixed-size
-// pages. Keep the requested set confined to the viewport plus a small margin.
-fn page_rows(tab: &Tab) -> impl Iterator<Item = (usize, [f32; 2], f32)> + '_ {
-    let sizes = tab
+#[derive(Clone, Copy)]
+struct Row {
+    y: f32,
+    h: f32,
+}
+
+fn bottom(rows: &[Row]) -> f32 {
+    rows.last().map_or(0., |r| r.y + r.h)
+}
+
+// Page sizes are fixed for the lifetime of an open document. Opposite
+// rotations share a layout, so turning a page just swaps the active index.
+#[derive(Default)]
+pub struct ThumbnailRows([Vec<Row>; 2]);
+
+impl ThumbnailRows {
+    pub fn new(pages: &[[f32; 2]]) -> Self {
+        Self([0, 90].map(|rotation| {
+            let mut y = 4_f64;
+            pages
+                .iter()
+                .map(|&size| {
+                    let h = thumbnail(size, rotation)[1] + CARD_EXTRA;
+                    let row = Row { y: y as f32, h };
+                    y += f64::from(h + CARD_GAP);
+                    row
+                })
+                .collect()
+        }))
+    }
+}
+
+fn page_rows(tab: &Tab) -> &[Row] {
+    &tab.thumbnail_rows.0[usize::from(!tab.state.rotation.is_multiple_of(180))]
+}
+
+// Painting and prefetching share the same clamp after a rotation or restore.
+// Only compute image sizes for the visible cards plus the prefetch margin.
+fn page_cards(
+    tab: &Tab,
+    height: f32,
+    margin: f32,
+) -> impl Iterator<Item = (usize, [f32; 2], f32)> + '_ {
+    let rows = page_rows(tab);
+    let view = height - PAGES_TOP;
+    let top = tab
+        .state
+        .thumbnail_top
+        .clamp(0., (bottom(rows) + 16. - view).max(0.));
+    let pages = tab
         .info
         .as_ref()
         .map(|info| info.pages.as_slice())
         .unwrap_or_default();
-    sizes.iter().enumerate().scan(4., move |y, (i, &size)| {
-        let size = thumbnail(size, tab.state.rotation);
-        let row = (i + 1, size, *y);
-        *y += size[1] + CARD_EXTRA + CARD_GAP;
-        Some(row)
+    visible(rows, top - margin, view + margin * 2.).map(move |i| {
+        (
+            i + 1,
+            thumbnail(pages[i], tab.state.rotation),
+            rows[i].y - top,
+        )
     })
-}
-
-fn thumbnail_offset(tab: &Tab, height: f32) -> f32 {
-    // Rotation or restoring a shorter document can put a saved offset past
-    // the end. Painting and the raster request must agree on the correction.
-    let top = tab.state.thumbnail_top.max(0.);
-    if top == 0. {
-        return 0.;
-    }
-    let bottom = page_rows(tab)
-        .last()
-        .map_or(0., |(_, size, y)| y + size[1] + CARD_EXTRA);
-    top.min((bottom + 16. - (height - PAGES_TOP)).max(0.))
 }
 
 pub fn thumbnails(tab: &Tab, height: f32) -> Vec<(usize, f32)> {
     if !tab.state.sidebar || panel(tab) != "pages" {
         return vec![];
     }
-    let top = thumbnail_offset(tab, height);
-    page_rows(tab)
-        .take_while(|(_, _, y)| *y <= top + height - PAGES_TOP + 180.)
-        .filter(|(_, size, y)| y + size[1] + CARD_EXTRA >= top - 180.)
+    page_cards(tab, height, 180.)
         .map(|(page, size, _)| (page, size[0]))
         .collect()
-}
-
-#[derive(Clone, Copy)]
-struct Row {
-    y: f32,
-    h: f32,
 }
 
 // Index both line-wrap thresholds when a search finishes, including the
@@ -114,24 +140,14 @@ fn reveal_row(top: &mut f32, y: f32, h: f32, view: f32) {
 }
 
 pub fn reveal(tab: &mut Tab, height: f32) {
-    match panel(tab) {
-        "pages" => {
-            let item = page_rows(tab).nth(tab.state.page.saturating_sub(1));
-            if let Some((_, [_, h], y)) = item {
-                reveal_row(
-                    &mut tab.state.thumbnail_top,
-                    y,
-                    h + CARD_EXTRA,
-                    height - PAGES_TOP,
-                );
-            }
-        }
-        "find" => {
-            if let Some(&Row { y, h }) = tab.state.selected.and_then(|i| hit_rows(tab).get(i)) {
-                reveal_row(&mut tab.state.results_top, y, h, height - RESULTS_TOP);
-            }
-        }
-        _ => {}
+    let row = match panel(tab) {
+        "pages" => page_rows(tab).get(tab.state.page.saturating_sub(1)),
+        "find" => tab.state.selected.and_then(|i| hit_rows(tab).get(i)),
+        _ => None,
+    };
+    if let Some(&Row { y, h }) = row {
+        let view = height - offset(tab);
+        reveal_row(scroll_top(tab), y, h, view);
     }
 }
 
@@ -169,19 +185,13 @@ fn scroll_top(tab: &mut Tab) -> &mut f32 {
 struct Navigation {
     focus: FocusHandle,
     index: usize,
-    grab: Option<f32>,
+    scrollbar: Entity<scrollbar::State>,
 }
 
 fn keyboard_rows(tab: &Tab, width: f32) -> std::borrow::Cow<'_, [Row]> {
     match panel(tab) {
         "find" => hit_rows(tab).into(),
-        "pages" => page_rows(tab)
-            .map(|(_, size, y)| Row {
-                y,
-                h: size[1] + CARD_EXTRA,
-            })
-            .collect::<Vec<_>>()
-            .into(),
+        "pages" => page_rows(tab).into(),
         _ => {
             let mut rows = Vec::new();
             outline_rows(tab, width, |chapter| {
@@ -307,72 +317,23 @@ fn scroll_area(
         _ => tab.outline_top,
     }
     .clamp(0., max);
-    let thumb = (view * view / (view + max)).max(24.).min(view * 0.9);
-    let scale = (view - thumb) / max;
-    let y = top * scale;
-    let state = nav.clone();
-    let press = cx.listener(move |viewer, e: &MouseDownEvent, _, cx| {
-        cx.stop_propagation();
-        let local = f32::from(e.position.y) - viewer.top - offset;
-        let grab = if (y..=y + thumb).contains(&local) {
-            local - y
-        } else {
-            thumb / 2.
-        };
-        state.update(cx, |state, _| state.grab = Some(grab));
-        *scroll_top(viewer.tab_mut()) = ((local - grab) / scale).clamp(0., max);
-        viewer.changed(cx);
-    });
-    let state = nav.clone();
-    let drag = cx.listener(move |viewer, e: &MouseMoveEvent, _, cx| {
-        if let Some(grab) = state.read(cx).grab {
-            let local = f32::from(e.position.y) - viewer.top - offset;
-            *scroll_top(viewer.tab_mut()) = ((local - grab) / scale).clamp(0., max);
-            viewer.changed(cx);
-        }
-    });
-    let state = nav.clone();
-    let release = move |_: &MouseUpEvent, _: &mut Window, cx: &mut App| {
-        state.update(cx, |state, _| state.grab = None);
+    let bar = scrollbar::Scrollbar {
+        axis: Axis::Vertical,
+        viewport: view,
+        max,
+        position: top,
+        inset: offset,
+        corner: 0.,
     };
-    let hover = rgb(theme.muted);
-    body.child(
-        div()
-            .absolute()
-            .right_0()
-            .top_0()
-            .bottom_0()
-            .w(px(9.))
-            .occlude()
-            .on_mouse_down(MouseButton::Left, press)
-            .on_mouse_up(MouseButton::Left, release.clone())
-            .on_mouse_up_out(MouseButton::Left, release)
-            .child(
-                div()
-                    .absolute()
-                    .right(px(2.))
-                    .top(px(y))
-                    .w(px(5.))
-                    .h(px(thumb))
-                    .rounded_full()
-                    .bg(rgb(theme.strong))
-                    .hover(move |s| s.bg(hover)),
-            )
-            // Continue tracking a drag when the pointer leaves the narrow track.
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |_, _, w, _| {
-                        w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
-                            if phase.bubble() && e.dragging() {
-                                drag(e, w, cx);
-                            }
-                        });
-                    },
-                )
-                .size_full(),
-            ),
-    )
+    body.child(bar.render(
+        theme,
+        nav.read(cx).scrollbar.clone(),
+        cx,
+        |viewer, top, cx| {
+            *scroll_top(viewer.tab_mut()) = top;
+            viewer.changed(cx);
+        },
+    ))
 }
 
 fn page_panel(
@@ -384,15 +345,10 @@ fn page_panel(
     nav: &Entity<Navigation>,
     cx: &mut Context<Viewer>,
 ) -> Div {
-    let top = thumbnail_offset(tab, height);
-    let mut bottom = 0.;
+    let bottom = bottom(page_rows(tab));
     let mut cards = Vec::new();
     let hover = rgb(theme.hover);
-    for (page, [w, h], y) in page_rows(tab) {
-        bottom = y + h + CARD_EXTRA;
-        if bottom < top || y > top + height - PAGES_TOP {
-            continue;
-        }
+    for (page, [w, h], y) in page_cards(tab, height, 0.) {
         let current = page == tab.state.page;
         let mut paper = div()
             .w(px(w + 2.))
@@ -423,7 +379,7 @@ fn page_panel(
             .aria_selected(current)
             .absolute()
             .left(px((width - 1. - 164.) / 2.))
-            .top(px(y - top))
+            .top(px(y))
             .w(px(164.))
             .h(px(h + CARD_EXTRA))
             .flex()
@@ -487,7 +443,7 @@ fn results(
     cx: &mut Context<Viewer>,
 ) -> Stateful<Div> {
     let positions = hit_rows(tab);
-    let bottom = positions.last().map_or(0., |r| r.y + r.h);
+    let bottom = bottom(positions);
     let top = tab
         .state
         .results_top
@@ -792,6 +748,7 @@ impl Viewer {
             .children(
                 [("previousMatch", "↑"), ("nextMatch", "↓")].map(|(name, arrow)| {
                     action(name, tr(name), theme)
+                        .tooltip(crate::chrome::tooltip(name, tr(name), *theme))
                         .size(px(32.))
                         .rounded_full()
                         .flex()
@@ -866,6 +823,7 @@ impl Viewer {
                 // The selected tab keeps the same focus handle across arrow-key changes.
                 let id = if current { "sidebar-active" } else { name };
                 action(id, tr(name), &theme)
+                    .tooltip(crate::chrome::tooltip(name, tr(name), theme))
                     .role(Role::Tab)
                     .aria_selected(current)
                     .tab_stop(current)
@@ -901,10 +859,11 @@ impl Viewer {
                     }))
                     .on_click(cx.listener(move |view, _, w, cx| view.command(name, w, cx)))
             }));
+        let scrollbar = w.use_keyed_state("sidebar-scroll", cx, |_, _| scrollbar::State::default());
         let nav = w.use_keyed_state((active, tab.id as usize), cx, |_, cx| Navigation {
             focus: cx.focus_handle().tab_stop(true),
             index: 0,
-            grab: None,
+            scrollbar,
         });
         let panel = match active {
             "find" => self
@@ -942,9 +901,11 @@ mod tests {
     use crate::pdf::Info;
 
     fn tab() -> Tab {
+        let pages = [[612., 792.], [500., 792.]].repeat(120);
         Tab {
+            thumbnail_rows: super::ThumbnailRows::new(&pages),
             info: Some(Info {
-                pages: [[612., 792.], [500., 792.]].repeat(120),
+                pages,
                 fingerprint: String::new(),
                 outline: vec![],
             }),
@@ -970,6 +931,32 @@ mod tests {
         assert!(rotated.len() < 8);
         tab.state.sidebar = false;
         assert!(thumbnails(&tab, 660.).is_empty());
+    }
+
+    #[test]
+    fn deep_thumbnail_reveal_paints_only_prefetched_cards_at_every_rotation() {
+        let mut tab = tab();
+        let pages = &mut tab.info.as_mut().unwrap().pages;
+        *pages = [[612., 792.], [380., 900.], [750., 480.], [300., 300.]].repeat(2_500);
+        tab.thumbnail_rows = super::ThumbnailRows::new(pages);
+        tab.state.page = 9_998;
+        for rotation in [0, 90, 180, 270] {
+            tab.state.rotation = rotation;
+            reveal(&mut tab, 660.);
+            let rows = super::keyboard_rows(&tab, 200.);
+            assert!(matches!(rows, std::borrow::Cow::Borrowed(_)));
+            assert_eq!(rows.len(), 10_000);
+            let requested = thumbnails(&tab, 660.);
+            let painted: Vec<_> = super::page_cards(&tab, 660., 0.).collect();
+            assert!(painted.len() < 8 && requested.len() < 12);
+            assert!(
+                painted
+                    .iter()
+                    .all(|&(i, [w, _], _)| requested.contains(&(i, w)))
+            );
+            let (_, [_, h], y) = painted.iter().find(|row| row.0 == tab.state.page).unwrap();
+            assert!(*y >= 0. && y + h + super::CARD_EXTRA <= 660. - super::PAGES_TOP);
+        }
     }
 
     fn hit(page: usize) -> Hit {

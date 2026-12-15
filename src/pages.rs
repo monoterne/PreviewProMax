@@ -1,3 +1,5 @@
+pub(crate) mod scrollbar;
+
 use crate::{
     annotations::{Drawing, Shape},
     chrome::Theme,
@@ -6,7 +8,7 @@ use crate::{
     overlay::overlay,
     pdf::{RenderKey, Target},
     sidebar,
-    viewer::{Selection, Tab, Tool, Viewer},
+    viewer::{Operation, Selection, Tab, Tool, Viewer},
 };
 use gpui::{prelude::*, *};
 
@@ -131,7 +133,7 @@ impl Viewer {
             }
             Some(Tool::Erase) => {
                 let size = tab.info.as_ref().unwrap().pages[page - 1].map(|s| s * tab.state.zoom);
-                self.edit(w, cx, |edits| edits.erase(page, pos, size));
+                self.edit(Operation::Erase(page, pos, size), w, cx);
             }
             None => {
                 if let Some(text) = tab.text.get(&page)
@@ -218,7 +220,7 @@ impl Viewer {
     pub fn finish_drag(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.selecting = None;
         if let Some(d) = self.stroke.take() {
-            self.edit(w, cx, |edits| edits.draw(d));
+            self.edit(Operation::Draw(d), w, cx);
         }
     }
 
@@ -343,7 +345,7 @@ impl Viewer {
             container = container.child(page.child(overlay(
                 n,
                 t.state.rotation,
-                t.edits.as_ref(),
+                self.edits(),
                 self.stroke.as_ref(),
                 &selection,
                 &t.hits,
@@ -360,6 +362,38 @@ impl Viewer {
                     .text_color(rgb(theme.muted))
                     .child(n.to_string()),
             );
+        }
+        // Avoid intercepting the last few pixels of a selection or drawing.
+        if self.selecting.is_none() && self.stroke.is_none() {
+            let max = t.layout.max_scroll();
+            for (i, axis) in [Axis::Horizontal, Axis::Vertical].into_iter().enumerate() {
+                let corner = if max[1 - i] > 0. {
+                    scrollbar::TRACK
+                } else {
+                    0.
+                };
+                if max[i] <= 0. || view[i] <= corner {
+                    continue;
+                }
+                let key = ["document-scroll-x", "document-scroll-y"][i];
+                let state =
+                    w.use_keyed_state((key, t.id as usize), cx, |_, _| scrollbar::State::default());
+                let bar = scrollbar::Scrollbar {
+                    axis,
+                    viewport: view[i],
+                    max: max[i],
+                    position: [t.state.left, t.state.top][i],
+                    inset: 0.,
+                    corner,
+                };
+                container = container.child(bar.render(&theme, state, cx, move |v, next, cx| {
+                    let tab = v.tab();
+                    match axis {
+                        Axis::Horizontal => v.scroll(next - tab.state.left, 0., cx),
+                        Axis::Vertical => v.scroll(0., next - tab.state.top, cx),
+                    }
+                }));
+            }
         }
         container.into_any_element()
     }

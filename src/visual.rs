@@ -177,7 +177,7 @@ impl Capture {
         self.capture("tools")?;
         self.command("highlighter")?;
         self.capture("markup")?;
-        self.command("highlighter")?;
+        self.command("drawingTools")?;
         self.command("contents")?;
         self.capture("contents")?;
         self.command("pages")?;
@@ -212,7 +212,7 @@ impl Capture {
 #[test]
 fn viewer() -> Result<()> {
     fs::create_dir_all(".tmp/visual")?;
-    for width in [760, 820, 960, 961, 1320] {
+    for width in [480, 640, 760, 820, 960, 961, 1320] {
         for scale in [1, 2] {
             for dark in [false, true] {
                 let root = tempfile::tempdir()?;

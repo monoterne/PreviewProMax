@@ -196,7 +196,10 @@ fn imports_webkit_wal_utf16_legacy_palette_and_rotated_strokes_once() -> Result<
     assert_eq!(edits.markup()[0].style, Style::Highlight(0xff87b9));
     assert_eq!(edits.markup()[1].style, Style::Highlight(0x2672d9));
     let text = PageText {
-        item_starts: vec![0, 2],
+        legacy_offsets: vec![
+            vec![Some(0), Some(1), Some(2)],
+            vec![Some(2), None, Some(3)],
+        ],
         glyphs: vec![
             Glyph {
                 ch: 'A',

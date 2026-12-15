@@ -122,6 +122,7 @@ pub(super) fn render(
     document: &PdfDocument,
     pages: &[[f32; 2]],
     key: RenderKey,
+    legacy: bool,
     wanted: impl Fn() -> bool,
 ) -> Result<Raster> {
     ensure!((1..=pages.len()).contains(&key.page), "Invalid page number");
@@ -162,7 +163,7 @@ pub(super) fn render(
     let (text, links) = if key.thumbnail {
         (None, Vec::new())
     } else {
-        let text = PageText::read(&page).ok();
+        let text = PageText::read(&page, legacy).ok();
         let links = document::links(&page, bounds, pages).unwrap_or_default();
         (text, links)
     };

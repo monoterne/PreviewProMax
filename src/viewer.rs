@@ -1,3 +1,7 @@
+mod edits;
+use edits::History;
+pub use edits::Operation;
+
 use crate::{
     annotations::{Annotations, Drawing, Shape},
     i18n::{plural, tr},
@@ -20,17 +24,17 @@ pub struct Tab {
     pub state: SavedTab,
     pub info: Option<Info>,
     pub engine: Option<Engine>,
-    pub edits: Option<Annotations>,
     pub layout: Layout,
     pub hits: Vec<Hit>,
+    pub thumbnail_rows: crate::sidebar::ThumbnailRows,
     pub hit_rows: crate::sidebar::HitRows,
     pub searching: bool,
     pub search_error: bool,
     pub outline_top: f32,
     pub query_id: u64,
     pub copy_id: u64,
-    pub markup_id: u64,
-    pub removing: bool,
+    pub events: Option<async_channel::Receiver<Event>>,
+    pub close_after_save: bool,
     pub pending_hit: Option<isize>,
     pub rasters: HashMap<RenderKey, Arc<RenderImage>>,
     pub wanted: Vec<RenderKey>,
@@ -137,9 +141,18 @@ impl Restore {
 pub struct Viewer {
     pub store: Storage,
     pub tabs: Vec<Tab>,
+    histories: HashMap<String, History>,
+    close_after_save: Option<bool>,
     pub active: usize,
     pub focus: FocusHandle,
     pub tab_focus: FocusHandle,
+    pub palette_focus: FocusHandle,
+    pub tools_button: FocusHandle,
+    pub first_tool: FocusHandle,
+    pub highlighter: FocusHandle,
+    pub swatches: [FocusHandle; 7],
+    pub widths: [FocusHandle; 3],
+    pub width_button: FocusHandle,
     pub tab_cursor: usize,
     pub cancel_focus: FocusHandle,
     pub submit_focus: FocusHandle,
@@ -210,7 +223,7 @@ impl Viewer {
                 v.appearance(w);
                 v.sync(w, cx);
             } else {
-                v.save(false);
+                v.deactivate();
             }
             cx.notify()
         })
@@ -224,10 +237,15 @@ impl Viewer {
         .detach();
         let weak = cx.weak_entity();
         w.on_window_should_close(cx, move |w, cx| {
-            let _ = weak.update(cx, |v, cx| v.closing(w, cx));
-            true
+            weak.update(cx, |v, cx| v.closing(w, cx, cx.windows().len() > 1))
+                .unwrap_or(true)
         });
         cx.on_app_quit(|v, _| {
+            for index in 0..v.tabs.len() {
+                if let Err(e) = v.finish_writes(index) {
+                    eprintln!("Failed to save pending markup: {e}");
+                }
+            }
             v.save(false);
             async {}
         })
@@ -237,6 +255,13 @@ impl Viewer {
             store,
             focus,
             tab_focus: cx.focus_handle().tab_stop(true),
+            palette_focus: cx.focus_handle(),
+            tools_button: cx.focus_handle().tab_stop(true),
+            first_tool: cx.focus_handle().tab_stop(true),
+            highlighter: cx.focus_handle().tab_stop(true),
+            swatches: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            widths: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            width_button: cx.focus_handle().tab_stop(true),
             tab_cursor: 0,
             cancel_focus: cx.focus_handle().tab_stop(true),
             submit_focus: cx.focus_handle().tab_stop(true),
@@ -244,6 +269,8 @@ impl Viewer {
             number,
             password,
             tabs: vec![Tab::default()],
+            histories: HashMap::new(),
+            close_after_save: None,
             active: 0,
             dark: false,
             dark_paper: false,
@@ -283,6 +310,14 @@ impl Viewer {
     pub fn tab_mut(&mut self) -> &mut Tab {
         &mut self.tabs[self.active]
     }
+    fn deactivate(&mut self) {
+        let tab = self.tab_mut();
+        tab.copy_id += 1;
+        if let Some(engine) = &tab.engine {
+            engine.cancel_copy();
+        }
+        self.save(false);
+    }
     pub fn appearance(&mut self, w: &Window) {
         let p = self.store.preferences();
         self.dark = p.dark.unwrap_or(matches!(
@@ -293,8 +328,9 @@ impl Viewer {
         self.invert = p.invert_images;
     }
     fn sync(&mut self, w: &Window, cx: &mut Context<Self>) {
-        if let Some(edits) = &mut self.tab_mut().edits
-            && let Err(e) = edits.sync()
+        if let Some(info) = &self.tabs[self.active].info
+            && let Some(history) = self.histories.get_mut(&info.fingerprint)
+            && let Err(e) = history.annotations.sync()
         {
             eprintln!("{e}");
             self.message(tr("unableToSaveMarkup"), w, cx);
@@ -331,10 +367,16 @@ impl Viewer {
             eprintln!("{e}")
         }
     }
-    pub fn closing(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub fn closing(&mut self, w: &mut Window, cx: &mut Context<Self>, archive: bool) -> bool {
+        if self.histories.values().any(History::saving) {
+            self.close_after_save = Some(archive);
+            self.message(tr("savingMarkup"), w, cx);
+            return false;
+        }
         self.save_timer = None;
-        self.save(cx.windows().len() > 1);
+        self.save(archive);
         self.tab_mut().release(w);
+        true
     }
     pub fn message(&mut self, text: &str, w: &Window, cx: &mut Context<Self>) {
         self.toast = Some(text.to_owned());
@@ -384,13 +426,43 @@ impl Viewer {
     }
     pub fn close_tab(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.len() == 1 {
-            self.closing(w, cx);
-            w.remove_window();
+            if self.closing(w, cx, true) {
+                w.remove_window();
+            }
             return;
         }
+        let tab = &self.tabs[index];
+        if let Some(info) = &tab.info {
+            if self
+                .histories
+                .get(&info.fingerprint)
+                .is_some_and(|h| h.owned_by(tab.id))
+            {
+                self.tabs[index].close_after_save = true;
+                self.message(tr("savingMarkup"), w, cx);
+                return;
+            }
+            if !self.tabs.iter().any(|other| {
+                other.id != tab.id
+                    && other
+                        .info
+                        .as_ref()
+                        .is_some_and(|i| i.fingerprint == info.fingerprint)
+            }) {
+                self.histories.remove(&info.fingerprint);
+            }
+        }
+        let switching = index == self.active;
         self.tabs.remove(index).release(w);
         self.active = (self.active - usize::from(index < self.active)).min(self.tabs.len() - 1);
-        self.activate(self.active, w, cx);
+        if switching {
+            self.activate(self.active, w, cx);
+        } else {
+            self.tab_cursor =
+                (self.tab_cursor - usize::from(index < self.tab_cursor)).min(self.tabs.len() - 1);
+            self.reveal_tab = true;
+            self.changed(cx);
+        }
     }
     pub fn restore(&mut self, saved: SavedWindow, w: &mut Window, cx: &mut Context<Self>) {
         if self.pending.is_some() {
@@ -421,6 +493,7 @@ impl Viewer {
             id,
             state,
             engine: Some(engine),
+            events: Some(rx.clone()),
             ..Default::default()
         });
         cx.spawn_in(w, async move |view, cx| {
@@ -487,13 +560,29 @@ impl Viewer {
                 Event::Opened(info) => {
                     let mut tab = self.pending.take().unwrap();
                     tab.state.page = tab.state.page.clamp(1, info.pages.len());
-                    match Annotations::open(&self.store, &info.fingerprint) {
-                        Ok(edits) => tab.edits = Some(edits),
-                        Err(e) => {
-                            eprintln!("{e}");
-                            self.message(tr("unableToSaveMarkup"), w, cx);
+                    if !self.histories.contains_key(&info.fingerprint) {
+                        match Annotations::open(&self.store, &info.fingerprint) {
+                            Ok(edits) => {
+                                self.histories
+                                    .insert(info.fingerprint.clone(), History::new(edits));
+                            }
+                            Err(e) => {
+                                eprintln!("{e}");
+                                self.message(tr("unableToSaveMarkup"), w, cx);
+                            }
                         }
                     }
+                    if let Some(history) = self.histories.get(&info.fingerprint) {
+                        tab.engine.as_ref().unwrap().legacy_pages(
+                            history
+                                .annotations
+                                .markup()
+                                .iter()
+                                .filter(|mark| mark.legacy.is_some())
+                                .map(|mark| mark.page),
+                        );
+                    }
+                    tab.thumbnail_rows = crate::sidebar::ThumbnailRows::new(&info.pages);
                     tab.info = Some(info);
                     if !tab.state.query.is_empty() {
                         tab.search();
@@ -533,26 +622,36 @@ impl Viewer {
         let active = index == self.active;
         let tab = &mut self.tabs[index];
         match event {
-            Event::Markup(generation, items) if generation == tab.markup_id => {
-                let result = tab
-                    .edits
-                    .as_mut()
-                    .ok_or_else(|| anyhow::anyhow!("annotations unavailable"))
-                    .and_then(|edits| {
-                        if tab.removing {
-                            edits.remove(&items)
-                        } else {
-                            edits.mark(items)
-                        }
-                    });
-                if let Err(e) = result {
-                    eprintln!("{e}");
-                    self.message(tr("unableToSaveMarkup"), w, cx);
+            Event::Markup(job, _) | Event::MarkupFailed(job, _) if job == id => {
+                let Some(history) = tab
+                    .info
+                    .as_ref()
+                    .and_then(|i| self.histories.get_mut(&i.fingerprint))
+                else {
+                    return;
+                };
+                let result = match event {
+                    Event::Markup(_, items) => history.resolved(tab, items),
+                    Event::MarkupFailed(_, error) => Err(anyhow::anyhow!(error)),
+                    _ => unreachable!(),
+                };
+                if result.is_err() {
+                    self.close_after_save = None;
+                    tab.close_after_save = false;
                 }
-            }
-            Event::MarkupFailed(generation, error) if generation == tab.markup_id => {
-                eprintln!("{error}");
-                self.message(tr("unableToSaveMarkup"), w, cx);
+                let done = !history.saving();
+                let close = tab.close_after_save;
+                self.edit_result(index, result, w, cx);
+                if done
+                    && let Some(archive) = self.close_after_save
+                    && self.histories.values().all(|h| !h.saving())
+                    && self.closing(w, cx, archive)
+                {
+                    w.remove_window();
+                } else if done && close {
+                    self.close_tab(index, w, cx);
+                }
+                return;
             }
             Event::Copied(generation, text) if active && generation == tab.copy_id => {
                 if !text.is_empty() {
@@ -579,10 +678,16 @@ impl Viewer {
             }
             Event::Rendered(r) if active && tab.wanted.contains(&r.key) => {
                 let page = r.key.page;
+                let missing_text =
+                    !r.key.thumbnail && r.text.is_none() && !tab.text.contains_key(&page);
                 if !r.key.thumbnail {
                     if let Some(text) = r.text {
-                        if let Some(edits) = &mut tab.edits {
-                            edits.resolve_legacy(page, &text);
+                        if let Some(history) = tab
+                            .info
+                            .as_ref()
+                            .and_then(|i| self.histories.get_mut(&i.fingerprint))
+                        {
+                            history.annotations.resolve_legacy(page, &text);
                         }
                         tab.text.insert(page, text);
                     }
@@ -600,6 +705,9 @@ impl Viewer {
                     false
                 });
                 tab.rasters.insert(r.key, texture);
+                if missing_text {
+                    self.message(tr("unableToReadText"), w, cx);
+                }
             }
             Event::RenderFailed(key, error) if active && tab.wanted.contains(&key) => {
                 eprintln!("{error}");

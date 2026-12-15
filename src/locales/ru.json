@@ -41,6 +41,8 @@
   "strikethrough": "Зачеркнуть",
   "removeMarkup": "Удалить разметку",
   "selectTextFirst": "Сначала выделите текст в PDF",
+  "savingMarkup": "Сохранение пометок…",
+  "unableToReadText": "Не удалось прочитать текст на этой странице",
   "unableToSaveMarkup": "Не удалось сохранить разметку",
   "findInDocument": "Найти в документе",
   "rotatePages": "Повернуть страницы",

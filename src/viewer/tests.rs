@@ -155,7 +155,7 @@ fn mouse_selection_and_drawing_history_follow_the_document(cx: &mut TestAppConte
     drag(cx, a, b);
     cx.simulate_keystrokes("x");
     view.read_with(cx, |v, _| {
-        let ink = v.tab().edits.as_ref().unwrap().drawings();
+        let ink = v.edits().unwrap().drawings();
         assert_eq!(ink.len(), 1);
         assert_eq!(ink[0].kind, Shape::Pencil);
         assert_eq!(ink[0].color, COLORS[0]);
@@ -173,7 +173,7 @@ fn mouse_selection_and_drawing_history_follow_the_document(cx: &mut TestAppConte
     assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "Page 1");
     cx.simulate_keystrokes("shift-y");
     view.read_with(cx, |v, _| {
-        let marks = v.tab().edits.as_ref().unwrap().markup();
+        let marks = v.edits().unwrap().markup();
         assert_eq!(marks[0].style, Style::Highlight(COLORS[3]));
         assert_eq!(marks[0].range, Some(0..6));
     });
@@ -184,17 +184,17 @@ fn mouse_selection_and_drawing_history_follow_the_document(cx: &mut TestAppConte
     primary(cx, "z");
     view.read_with(cx, |v, _| {
         assert_eq!(v.tab().state.query, "");
-        assert_eq!(v.tab().edits.as_ref().unwrap().markup().len(), 1);
+        assert_eq!(v.edits().unwrap().markup().len(), 1);
     });
     cx.simulate_keystrokes("escape");
     primary(cx, "z");
     view.read_with(cx, |v, _| {
-        assert!(v.tab().edits.as_ref().unwrap().markup().is_empty());
-        assert_eq!(v.tab().edits.as_ref().unwrap().drawings().len(), 1);
+        assert!(v.edits().unwrap().markup().is_empty());
+        assert_eq!(v.edits().unwrap().drawings().len(), 1);
     });
     primary(cx, "shift-z");
     assert_eq!(
-        view.read_with(cx, |v, _| v.tab().edits.as_ref().unwrap().markup().len()),
+        view.read_with(cx, |v, _| v.edits().unwrap().markup().len()),
         1
     );
 }
@@ -251,7 +251,7 @@ fn palette_width_shapes_and_eraser_on_rotated_paper(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("c 4 9");
     drag(cx, a, b);
     let center = view.read_with(cx, |v, _| {
-        let drawings = v.tab().edits.as_ref().unwrap().drawings();
+        let drawings = v.edits().unwrap().drawings();
         assert_eq!(drawings.len(), 2);
         let (rectangle, circle) = (&drawings[0], &drawings[1]);
         assert_eq!(
@@ -278,13 +278,13 @@ fn palette_width_shapes_and_eraser_on_rotated_paper(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("e");
     cx.simulate_click(rotated, Modifiers::none());
     view.read_with(cx, |v, _| {
-        let drawings = v.tab().edits.as_ref().unwrap().drawings();
+        let drawings = v.edits().unwrap().drawings();
         assert_eq!(drawings.len(), 1);
         assert_eq!(drawings[0].kind, Shape::Rectangle);
     });
     primary(cx, "z");
     assert_eq!(
-        view.read_with(cx, |v, _| v.tab().edits.as_ref().unwrap().drawings().len()),
+        view.read_with(cx, |v, _| v.edits().unwrap().drawings().len()),
         2
     );
 }
@@ -302,7 +302,7 @@ pub(crate) fn enter(cx: &mut VisualTestContext) {
 #[gpui::test]
 fn markup_covers_unloaded_pages_and_undo_is_atomic(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
-    let count = |v: &Viewer| v.tab().edits.as_ref().unwrap().markup().len();
+    let count = |v: &Viewer| v.edits().unwrap().markup().len();
     assert!(view.read_with(cx, |v, _| !v.tab().text.contains_key(&24)));
     primary(cx, "a");
     cx.simulate_keystrokes("shift-y");
@@ -444,4 +444,156 @@ fn compact_toolbar_drawing_button_accepts_clicks(cx: &mut TestAppContext) {
         );
         cx.simulate_keystrokes("escape");
     }
+}
+
+#[gpui::test]
+fn edits_wait_for_prior_markup_including_undo_and_quit(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    view.update_in(cx, |v, w, cx| {
+        v.command("selectAll", w, cx);
+        v.command("underline", w, cx);
+        v.command("selectAll", w, cx);
+        v.command("strikethrough", w, cx);
+        v.selection = Some(super::Selection {
+            start: (1, 0),
+            end: (1, 3),
+        });
+        v.command("underline", w, cx);
+        v.command("undo", w, cx);
+        v.finish_writes(0).unwrap();
+        let marks = v.edits().unwrap().markup();
+        assert_eq!(marks.len(), 48);
+        assert!(marks[..24].iter().all(|m| m.style == Style::Underline));
+        assert!(marks[24..].iter().all(|m| m.style == Style::Strike));
+        v.command("redo", w, cx);
+        assert_eq!(v.edits().unwrap().markup().len(), 49);
+    });
+}
+
+#[gpui::test]
+fn pending_markup_survives_switch_and_close(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    let (store, key) = view.update_in(cx, |v, w, cx| {
+        let key = v.tab().info.as_ref().unwrap().fingerprint.clone();
+        v.command("selectAll", w, cx);
+        v.command("underline", w, cx);
+        v.command("newTab", w, cx);
+        v.close_tab(0, w, cx);
+        assert_eq!(v.tabs.len(), 2);
+        (v.store.clone(), key)
+    });
+    wait(&view, cx, "close after saving", |v| {
+        v.tabs.len() == 1 && v.histories.is_empty()
+    });
+    assert_eq!(
+        super::Annotations::open(&store, &key)
+            .unwrap()
+            .markup()
+            .len(),
+        24
+    );
+}
+
+#[gpui::test]
+fn duplicate_tabs_share_history_and_background_close_keeps_selection(cx: &mut TestAppContext) {
+    let (dir, view, cx) = mount(cx);
+    let first = location(&view, cx, [0.45, 0.20]);
+    cx.simulate_keystrokes("p 1");
+    cx.simulate_click(first, Modifiers::none());
+    view.update_in(cx, |v, w, cx| {
+        v.open_paths(vec![dir.path().join("viewer.pdf")], w, cx)
+    });
+    wait(&view, cx, "duplicate tab", |v| {
+        v.active == 1 && v.tab().text.contains_key(&1)
+    });
+    primary(cx, "z");
+    assert!(view.read_with(cx, |v, _| v.edits().unwrap().drawings().is_empty()));
+    primary(cx, "shift-z");
+    assert_eq!(
+        view.read_with(cx, |v, _| v.edits().unwrap().drawings().len()),
+        1
+    );
+    view.update_in(cx, |v, w, cx| {
+        v.selection = Some(super::Selection {
+            start: (1, 0),
+            end: (1, 4),
+        });
+        v.close_tab(0, w, cx);
+    });
+    cx.simulate_keystrokes("u");
+    assert_eq!(
+        view.read_with(cx, |v, _| v.edits().unwrap().markup().len()),
+        1
+    );
+}
+
+#[gpui::test]
+fn explicitly_closing_the_last_tab_archives_the_window(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    let store = view.read_with(cx, |v, _| v.store.clone());
+    primary(cx, "w");
+    assert_eq!(store.recent().len(), 1);
+    assert!(store.restore().is_empty());
+}
+
+#[gpui::test]
+fn late_copy_after_deactivation_does_not_replace_the_clipboard(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    view.update_in(cx, |v, w, cx| {
+        v.command("selectAll", w, cx);
+        v.command("copy", w, cx);
+        let id = v.tab().id;
+        let generation = v.tab().copy_id;
+        v.deactivate();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("newer".into()));
+        v.event(id, super::Event::Copied(generation, "late".into()), w, cx);
+    });
+    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "newer");
+}
+
+#[gpui::test]
+fn palette_opens_on_the_keyboard_target_and_disarms_eraser(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    cx.simulate_keystrokes("a");
+    enter(cx);
+    assert!(view.read_with(cx, |v, _| v.tool == Some(super::Tool::Draw(Shape::Pencil))));
+    cx.simulate_keystrokes("3 e m");
+    view.update_in(cx, |v, w, _| {
+        assert!(v.tool.is_none());
+        assert!(v.swatches[2].is_focused(w));
+    });
+    cx.simulate_keystrokes("m");
+    view.update_in(cx, |v, w, _| {
+        assert!(v.popup == Some(super::Popup::Drawing));
+        assert!(v.highlighter.is_focused(w));
+    });
+    cx.simulate_keystrokes("escape");
+    view.update_in(cx, |v, w, _| {
+        assert!(v.popup.is_none());
+        assert!(v.tools_button.is_focused(w));
+    });
+    cx.simulate_keystrokes("a shift-tab");
+    assert!(view.read_with(cx, |v, _| v.popup.is_none()));
+    cx.simulate_click(point(px(676.), px(24.)), Modifiers::none());
+    assert!(view.read_with(cx, |v, _| v.popup.is_none()));
+}
+
+#[gpui::test]
+fn held_keys_repeat_navigation_but_not_appearance_toggles(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    cx.simulate_keystrokes("d");
+    let dark = view.read_with(cx, |v, _| v.dark);
+    for key in ["d", "right"] {
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+        });
+    }
+    view.read_with(cx, |v, _| {
+        assert_eq!((v.dark, v.tab().state.page), (dark, 2))
+    });
 }

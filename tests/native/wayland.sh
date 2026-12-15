@@ -1,7 +1,19 @@
 # Check that the installed launcher matches the app ID sent to a Wayland compositor.
 set -euo pipefail
 work=$(mktemp -d)
-trap 'jobs -pr | xargs -r kill 2>/dev/null || true; rm -rf "$work"' EXIT
+cleanup() {
+  jobs -pr | xargs -r kill 2>/dev/null || true
+  # dbus-run-session outlives this script. Detach just its document
+  # portal in our private runtime directory before deleting the profile.
+  local doc="$work/runtime/doc"
+  if [[ -d "$doc" ]] && mountpoint -q "$doc"; then
+    local helper=fusermount3
+    if ! command -v "$helper" >/dev/null; then helper=fusermount; fi
+    "$helper" -uz "$doc"
+  fi
+  rm -rf --one-file-system -- "$work"
+}
+trap cleanup EXIT
 export XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache"
 export XDG_RUNTIME_DIR="$work/runtime" WAYLAND_DISPLAY=preview-wayland PPM_PROFILE_DIR="$work/profile"
 unset DISPLAY

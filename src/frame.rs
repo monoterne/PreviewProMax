@@ -53,6 +53,15 @@ pub fn migrate(store: &Storage, cx: &App, scale: f32) {
     }
 }
 
+pub fn minimum_size() -> gpui::Size<Pixels> {
+    if cfg!(target_os = "macos") {
+        // Allow macOS half-screen tiles on smaller displays.
+        size(px(480.), px(320.))
+    } else {
+        size(px(680.), px(440.))
+    }
+}
+
 pub fn placement(frame: Option<WindowFrame>, cx: &App) -> (Option<DisplayId>, Bounds<Pixels>) {
     let frame = frame.unwrap_or(WindowFrame {
         size: [1080., 760.],
@@ -69,7 +78,7 @@ pub fn placement(frame: Option<WindowFrame>, cx: &App) -> (Option<DisplayId>, Bo
     let position = display.as_ref().and(position);
     let display = display.or_else(|| cx.primary_display());
     let [width, height] = frame.size;
-    let dimensions = size(px(width.max(680.)), px(height.max(440.)));
+    let dimensions = size(px(width), px(height)).max(&minimum_size());
     let id = display.as_ref().map(|d| d.id());
     let mut bounds = Bounds::centered(id, dimensions, cx);
     if let (Some(position), Some(display)) = (position, display) {
@@ -284,6 +293,24 @@ mod platform {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn macos_tiles_keep_their_saved_size(cx: &mut TestAppContext) {
+        assert_eq!(minimum_size(), size(px(480.), px(320.)));
+        cx.update(|cx| {
+            for [width, height] in [[640., 400.], [480., 320.]] {
+                let frame = WindowFrame {
+                    size: [width, height],
+                    ..Default::default()
+                };
+                assert_eq!(
+                    placement(Some(frame), cx).1.size,
+                    size(px(width), px(height))
+                );
+            }
+        });
+    }
 
     #[gpui::test]
     fn restores_screen_local_origin_and_fits_after_disconnect(cx: &mut TestAppContext) {

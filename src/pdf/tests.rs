@@ -55,6 +55,7 @@ fn render(engine: &Engine, events: &Receiver<Event>, key: RenderKey) -> Raster {
 fn reference_fixture() {
     let (engine, events) = Engine::open(fixture());
     let info = opened(&events);
+    engine.legacy_pages([1]);
     assert_eq!(info.pages.len(), 24);
     assert_eq!(&info.pages[..2], &[[612., 792.], [500., 792.]]);
     assert_eq!(info.fingerprint, "08efceef948e5f1b6351aa1bdc83d71d");
@@ -180,13 +181,13 @@ fn raster_cap_and_cancellation() {
         ..key(1)
     };
     let turns = std::cell::Cell::new(0);
-    let result = raster::render(&document, &pages, large, || {
+    let result = raster::render(&document, &pages, large, false, || {
         turns.set(turns.get() + 1);
         turns.get() < 3
     });
     assert!(result.is_err());
     assert_eq!(turns.get(), 3);
-    let raster = raster::render(&document, &pages, large, || true).unwrap();
+    let raster = raster::render(&document, &pages, large, false, || true).unwrap();
     assert!(raster.width * raster.height <= 8_000_000);
     assert!(raster.width > 2000);
     assert_eq!(
@@ -232,6 +233,30 @@ fn encrypted_retry_and_superseded_work() {
 }
 
 #[test]
+fn open_requires_a_regular_file_but_no_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_engine, events) = Engine::open(dir.path().to_owned());
+    assert!(matches!(next(&events), Event::Failed(_)));
+    #[cfg(unix)]
+    {
+        let fifo = dir.path().join("pipe.pdf");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (_engine, events) = Engine::open(fifo);
+        assert!(matches!(next(&events), Event::Failed(_)));
+    }
+    let path = dir.path().join("document");
+    std::fs::copy(fixture(), &path).unwrap();
+    let (_engine, events) = Engine::open(path);
+    assert_eq!(opened(&events).pages.len(), 24);
+}
+
+#[test]
 fn failed_open_and_blocked_schemes() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let (_engine, events) = Engine::open(file.path().to_owned());
@@ -256,6 +281,75 @@ fn failed_open_and_blocked_schemes() {
     }
 }
 
+fn sample_text_pdf(stream: &str) -> String {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{stream}\nendstream",stream.len()),
+    ];
+    let mut data = "%PDF-1.6\n".to_string();
+    let mut xref = String::new();
+    for (index, object) in objects.iter().enumerate() {
+        xref.push_str(&format!("{:010} 00000 n \n", data.len()));
+        data.push_str(&format!("{} 0 obj\n{object}\nendobj\n", index + 1));
+    }
+    let start = data.len();
+    data.push_str(&format!("xref\n0 7\n0000000000 65535 f \n{xref}trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"));
+    data
+}
+
+#[test]
+fn only_pages_with_imported_highlights_build_legacy_offsets() {
+    let (engine, events) = Engine::open(fixture());
+    opened(&events);
+    let page = |n| render(&engine, &events, key(n)).text.unwrap();
+    assert!(page(1).legacy_offsets.is_empty());
+    engine.legacy_pages([1, 1]);
+    assert!(!page(1).legacy_offsets.is_empty());
+    assert!(page(2).legacy_offsets.is_empty());
+}
+
+#[test]
+fn legacy_items_match_pdfjs_for_spaces_empty_items_and_position_changes() {
+    // Measured with PDF.js 6.5.438 getTextContent({ disableNormalization: true }).
+    // "First", " ", "Second", "Other line" and "First", "", "Second",
+    // "Other line" both put Second at item 2, even without a glyph in item 1.
+    for (operators, item, offset) in [
+        ("(First) Tj 100 0 Td (Second) Tj", 2, 0),
+        ("(First) Tj 0 -35 Td /F2 20 Tf (Second) Tj", 2, 0),
+        ("(First) Tj 0 -35 Td /F1 17 Tf (Second) Tj", 2, 0),
+        ("(First ) Tj /F2 20 Tf (Second) Tj", 2, 0),
+        ("(First) Tj /F2 20 Tf ( Second) Tj", 2, 0),
+        ("[(First) -700 (Second)] TJ", 2, 0),
+        ("(First    Second) Tj", 2, 0),
+        ("(First) Tj 30 0 Td (Second) Tj", 1, 0),
+        ("(First) Tj 0 -10 Td (Second) Tj", 1, 0),
+        ("(First) Tj 1 0 0 rg (Second) Tj", 0, 5),
+        ("(First) Tj 40 0 Td (Second) Tj", 0, 5),
+        ("(First) Tj 41 0 Td (Second) Tj", 0, 6),
+        ("[(First) -300 (Second)] TJ", 0, 6),
+        ("(  First  Second ) Tj", 0, 6),
+        (r"(First \256Second) Tj", 0, 7), // StandardEncoding fi ligature.
+    ] {
+        let stream = format!("BT /F1 20 Tf 40 700 Td {operators} 0 -35 Td (Other line) Tj ET");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("text.pdf");
+        std::fs::write(&path, sample_text_pdf(&stream)).unwrap();
+        let (engine, events) = Engine::open(path);
+        opened(&events);
+        engine.legacy_pages([1]);
+        let text = render(&engine, &events, key(1)).text.unwrap();
+        assert_eq!(text.legacy_offsets.len(), item + 2, "{operators}");
+        let second = text.legacy_range(item, offset, item, offset + 6).unwrap();
+        assert_eq!(text.copy(second), "Second", "{operators}");
+        let other = text.legacy_range(item + 1, 0, item + 1, 10).unwrap();
+        assert_eq!(text.copy(other), "Other line", "{operators}");
+    }
+}
+
 #[test]
 fn legacy_items_split_on_font_or_size_without_adding_line_breaks() {
     // The reference PDF.js text items are "First:", "BOLD", "Other line".
@@ -263,29 +357,15 @@ fn legacy_items_split_on_font_or_size_without_adding_line_breaks() {
         let stream = format!(
             "BT /F1 20 Tf 40 700 Td (First:) Tj {font} Tf (BOLD) Tj 0 -35 Td (Other line) Tj ET"
         );
-        let objects = [
-            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_string(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>".to_string(),
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".to_string(),
-            format!("<< /Length {} >>\nstream\n{stream}\nendstream",stream.len()),
-        ];
-        let mut data = "%PDF-1.6\n".to_string();
-        let mut xref = String::new();
-        for (index, object) in objects.iter().enumerate() {
-            xref.push_str(&format!("{:010} 00000 n \n", data.len()));
-            data.push_str(&format!("{} 0 obj\n{object}\nendobj\n", index + 1));
-        }
-        let start = data.len();
-        data.push_str(&format!("xref\n0 7\n0000000000 65535 f \n{xref}trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"));
+        let data = sample_text_pdf(&stream);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("runs.pdf");
         std::fs::write(&path, data).unwrap();
         let (engine, events) = Engine::open(path);
         opened(&events);
+        engine.legacy_pages([1]);
         let text = render(&engine, &events, key(1)).text.unwrap();
-        assert_eq!(text.item_starts, [0, 6, 10]);
+        assert_eq!(text.legacy_offsets.len(), 3);
         assert_eq!(text.copy(text.legacy_range(1, 0, 1, 4).unwrap()), "BOLD");
         assert_eq!(
             text.copy(text.legacy_range(2, 0, 2, 10).unwrap()),
@@ -303,7 +383,7 @@ fn legacy_items_split_on_font_or_size_without_adding_line_breaks() {
 #[test]
 fn legacy_offsets_are_utf16_not_bytes_or_glyph_counts() {
     let text = PageText {
-        item_starts: vec![0],
+        legacy_offsets: vec![vec![Some(0), Some(1), None, Some(2), Some(3)]],
         glyphs: "Č𐐷č"
             .chars()
             .map(|ch| Glyph {
@@ -441,6 +521,35 @@ fn pause_defers_find_and_cancels_an_in_progress_copy() {
     assert!(matches!(next(&events), Event::Found(1, hits) if hits.len() == 72));
     engine.copy(2, (1, 0), (1, 5));
     assert!(matches!(next(&events), Event::Copied(2, value) if value == "Page 1"));
+}
+
+#[test]
+fn deactivation_cancels_copy_without_pausing_find() {
+    let file = encrypted_fixture();
+    let (engine, events) = Engine::open(file.path().to_owned());
+    assert!(matches!(next(&events), Event::Password { wrong: false }));
+    engine.copy(1, (1, 0), (1, 5));
+    engine.cancel_copy();
+    engine.find(2, "target".into());
+    engine.password("reader".into());
+    opened(&events);
+    assert!(matches!(next(&events), Event::Found(2, hits) if hits.len() == 72));
+}
+
+#[test]
+fn background_tabs_finish_edits_while_find_stays_paused() {
+    let file = encrypted_fixture();
+    let (engine, events) = Engine::open(file.path().to_owned());
+    assert!(matches!(next(&events), Event::Password { wrong: false }));
+    engine.markup(1, (1, 0), (24, usize::MAX), Style::Strike);
+    engine.find(2, "target".into());
+    engine.pause(true);
+    engine.password("reader".into());
+    opened(&events);
+    assert!(matches!(next(&events), Event::Markup(1, marks) if marks.len() == 24));
+    assert!(events.is_empty());
+    engine.pause(false);
+    assert!(matches!(next(&events), Event::Found(2, hits) if hits.len() == 72));
 }
 
 #[test]
