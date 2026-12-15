@@ -75,6 +75,8 @@
   "pages": "Strany",
   "find": "Hľadať",
   "contents": "Obsah",
+  "unableToCopy": "Text sa nepodarilo skopírovať",
+  "clearFind": "Vymazať hľadanie",
   "searchText": "Hľadaný text",
   "enterSearchText": "Zadajte hľadaný text",
   "previousMatch": "Predchádzajúci výsledok",

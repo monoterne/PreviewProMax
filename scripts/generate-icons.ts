@@ -1,9 +1,10 @@
+import generateIcon from "icon-gen";
 import { mkdir, copyFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 // Original vector artwork. Keep each material separate for Icon Composer.
 const root = resolve(import.meta.dirname, "..");
-const icons = resolve(root, "src-tauri/icons");
+const icons = resolve(root, "packaging/icons");
 const source = resolve(icons, "PreviewProMax.icon");
 await mkdir(resolve(source, "Assets"), { recursive: true });
 const svg = (body: string) => `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">${body}</svg>\n`;
@@ -68,15 +69,19 @@ const fallback = (dark: boolean) => svg(`<defs>
 <rect x="102" y="102" width="820" height="820" rx="182" fill="none" stroke="${dark ? "#7692b0" : "white"}" stroke-opacity=".5" stroke-width="3"/>
 <g filter="url(#shadow)">${paper(dark)}${dark ? frame.replace("#f8fbff", "#6a809a") : frame}${landscape}</g>
 <g filter="url(#shadow)">${handle}${lens}</g>`);
-await writeFile(resolve(root, "src-tauri/icon.svg"), fallback(false));
+const artwork = resolve(icons, "icon.svg");
+await writeFile(artwork, fallback(false));
 await writeFile(resolve(icons, "icon-dark.svg"), fallback(true));
 const temporary = resolve(root, ".tmp/generated-icons");
-const generated = Bun.spawn(["bun", "tauri", "icon", "src-tauri/icon.svg", "--output", temporary], { cwd: root, stdout: "inherit", stderr: "inherit" });
-if (await generated.exited !== 0) throw new Error("Icon generation failed");
-for (const name of ["32x32.png", "128x128.png", "128x128@2x.png", "icon.icns", "icon.ico"])
+await mkdir(temporary, { recursive: true });
+await generateIcon(artwork, temporary, {
+  ico: { name: "icon", sizes: [16, 24, 32, 48, 64, 256] },
+  icns: { name: "icon" },
+  favicon: { pngSizes: [32, 128, 256] },
+  report: false,
+});
+for (const name of ["icon.icns", "icon.ico"])
   await copyFile(resolve(temporary, name), resolve(icons, name));
-// Keep a high resolution preview alongside the editable source.
-const preview = Bun.spawn(["bun", "tauri", "icon", "src-tauri/icon.svg", "--output", temporary, "--png", "1024"], { cwd: root, stdout: "inherit", stderr: "inherit" });
-if (await preview.exited !== 0) throw new Error("Icon preview generation failed");
-await copyFile(resolve(temporary, "1024x1024.png"), resolve(icons, "icon.png"));
+for (const size of [32, 128, 256])
+  await copyFile(resolve(temporary, `favicon-${size}.png`), resolve(icons, size === 256 ? "128x128@2x.png" : `${size}x${size}.png`));
 console.log("Generated layered source and desktop fallbacks.");

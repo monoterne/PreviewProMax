@@ -27,7 +27,7 @@ cask "preview-pro-max" do
   homepage "https://github.com/monoterne/PreviewProMax"
 
   depends_on arch: :arm64
-  depends_on macos: :big_sur
+  depends_on macos: :sequoia
 
   app "Preview Pro Max.app"
 end

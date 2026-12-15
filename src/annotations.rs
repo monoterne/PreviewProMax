@@ -1,0 +1,366 @@
+//! Annotations are keyed by PDF fingerprint. Coordinates are fractions of the
+//! unrotated page, independent of the current window size, rotation and zoom.
+use crate::{pdf::PageText, storage::Storage};
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::ops::Range;
+
+pub const COLORS: [u32; 7] = [
+    0xe24b46, 0x23834b, 0x2672d9, 0xd8a600, 0xdf6399, 0x252525, 0xffffff,
+];
+const HISTORY_LIMIT: usize = 100;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shape {
+    Pencil,
+    Rectangle,
+    Circle,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Drawing {
+    pub page: usize,
+    pub kind: Shape,
+    pub color: u32,
+    pub width: f32,
+    pub points: Vec<[f32; 2]>,
+}
+
+impl Drawing {
+    fn valid(&self) -> bool {
+        self.page > 0
+            && COLORS.contains(&self.color)
+            && (1.0..=12.0).contains(&self.width)
+            && (1..=10_000).contains(&self.points.len())
+            && self
+                .points
+                .iter()
+                .flatten()
+                .all(|n| (0.0..=1.0).contains(n))
+    }
+
+    fn hit(&self, point: [f32; 2], size: [f32; 2]) -> bool {
+        // The reference eraser uses a non-scaling, generously padded stroke.
+        let radius = (self.width / 2. + 5.).max(7.);
+        let pixels = |p: [f32; 2]| [p[0] * size[0], p[1] * size[1]];
+        let [x, y] = pixels(point);
+        let [ax, ay] = pixels(self.points[0]);
+        let [bx, by] = pixels(*self.points.get(1).unwrap_or(&self.points[0]));
+        match self.kind {
+            Shape::Pencil => {
+                if (x - ax).hypot(y - ay) <= radius {
+                    return true;
+                }
+                self.points.windows(2).any(|segment| {
+                    let [x0, y0] = pixels(segment[0]);
+                    let [x1, y1] = pixels(segment[1]);
+                    let (dx, dy) = (x1 - x0, y1 - y0);
+                    let length2 = dx * dx + dy * dy;
+                    let t = if length2 == 0. {
+                        0.
+                    } else {
+                        (((x - x0) * dx + (y - y0) * dy) / length2).clamp(0., 1.)
+                    };
+                    (x - x0 - t * dx).hypot(y - y0 - t * dy) <= radius
+                })
+            }
+            Shape::Rectangle => {
+                (x - x.clamp(ax.min(bx), ax.max(bx))).hypot(y - y.clamp(ay.min(by), ay.max(by)))
+                    <= radius
+            }
+            Shape::Circle => {
+                let u = (2. * x - (ax + bx)) / ((bx - ax).abs() + 2. * radius);
+                let v = (2. * y - (ay + by)) / ((by - ay).abs() + 2. * radius);
+                u * u + v * v <= 1.
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Style {
+    Highlight(u32),
+    #[default]
+    Underline,
+    Strike,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LegacyRange {
+    start_item: usize,
+    start_offset: usize,
+    end_item: usize,
+    end_offset: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Markup {
+    pub page: usize,
+    pub style: Style,
+    pub rects: Vec<[f32; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<Range<usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy: Option<LegacyRange>,
+}
+
+impl Markup {
+    fn overlaps(&self, other: &Self) -> bool {
+        if self.page != other.page {
+            return false;
+        }
+        if let (Some(a), Some(b)) = (&self.range, &other.range) {
+            return a.start < b.end && b.start < a.end;
+        }
+        self.rects.iter().any(|a| {
+            other
+                .rects
+                .iter()
+                .any(|b| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3])
+        })
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct Layers {
+    drawings: Vec<Drawing>,
+    markup: Vec<Markup>,
+}
+
+// Keep only the changed strokes/ranges in history. Indices let undo put an
+// erased stroke back in its original stacking order.
+enum Change {
+    Drawing(usize, Drawing),
+    Markup(Vec<(usize, Markup)>),
+}
+
+struct Edit {
+    adding: bool,
+    change: Change,
+}
+
+impl Edit {
+    fn apply(&self, layers: &mut Layers, undo: bool) {
+        let insert = self.adding != undo;
+        match &self.change {
+            Change::Drawing(i, drawing) => {
+                if insert {
+                    layers.drawings.insert(*i, drawing.clone());
+                } else {
+                    layers.drawings.remove(*i);
+                }
+            }
+            Change::Markup(items) => {
+                if insert {
+                    for (i, mark) in items {
+                        layers.markup.insert(*i, mark.clone());
+                    }
+                } else {
+                    for (i, _) in items.iter().rev() {
+                        layers.markup.remove(*i);
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub struct Annotations {
+    storage: Storage,
+    key: String,
+    revision: i64,
+    layers: Layers,
+    undo: VecDeque<Edit>,
+    redo: Vec<Edit>,
+}
+
+impl Annotations {
+    pub fn open(storage: &Storage, fingerprint: &str) -> Result<Self> {
+        ensure!(!fingerprint.is_empty(), "missing PDF fingerprint");
+        let mut annotations = Self {
+            storage: storage.clone(),
+            key: fingerprint.to_owned(),
+            revision: 0,
+            layers: Layers::default(),
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+        };
+        annotations.sync()?;
+        Ok(annotations)
+    }
+
+    pub fn drawings(&self) -> &[Drawing] {
+        &self.layers.drawings
+    }
+    pub fn markup(&self) -> &[Markup] {
+        &self.layers.markup
+    }
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn sync(&mut self) -> Result<bool> {
+        let Some((revision, data)) = self.storage.read_edits(&self.key, self.revision)? else {
+            return Ok(false);
+        };
+        let mut layers: Layers = serde_json::from_str(&data)?;
+        ensure!(
+            layers.drawings.iter().all(Drawing::valid),
+            "invalid saved drawing"
+        );
+        // Another window might not have extracted text for this page yet.
+        for mark in &mut layers.markup {
+            if mark.legacy.is_some()
+                && mark.rects.is_empty()
+                && let Some(old) = self
+                    .markup()
+                    .iter()
+                    .find(|old| old.page == mark.page && old.legacy == mark.legacy)
+            {
+                mark.rects.clone_from(&old.rects);
+                mark.range.clone_from(&old.range);
+            }
+        }
+        self.layers = layers;
+        self.revision = revision;
+        self.undo.clear();
+        self.redo.clear();
+        Ok(true)
+    }
+
+    /// Keep the original PDF.js item indices even when extraction fails. A
+    /// subsequent load can resolve them without overwriting the old profile.
+    pub fn resolve_legacy(&mut self, page: usize, text: &PageText) {
+        for mark in &mut self.layers.markup {
+            if mark.page == page
+                && let Some(r) = mark.legacy
+                && let Some(range) =
+                    text.legacy_range(r.start_item, r.start_offset, r.end_item, r.end_offset)
+            {
+                mark.rects = text.rects(range.clone());
+                mark.range = Some(range);
+            }
+        }
+    }
+
+    pub fn draw(&mut self, mut drawing: Drawing) -> Result<bool> {
+        ensure!(drawing.valid(), "invalid drawing");
+        let distance = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+        if drawing.kind == Shape::Pencil {
+            drawing.points.dedup_by(|a, b| distance(*a, *b) <= 0.0005);
+        } else if drawing.points.len() < 2 || distance(drawing.points[0], drawing.points[1]) < 0.002
+        {
+            // A click is a dot for pencil only.
+            return Ok(false);
+        }
+        self.sync()?;
+        self.record(true, Change::Drawing(self.drawings().len(), drawing))
+    }
+
+    pub fn erase(&mut self, page: usize, point: [f32; 2], page_size: [f32; 2]) -> Result<bool> {
+        self.sync()?;
+        let Some(i) = self
+            .drawings()
+            .iter()
+            .rposition(|d| d.page == page && d.hit(point, page_size))
+        else {
+            return Ok(false);
+        };
+        self.record(false, Change::Drawing(i, self.drawings()[i].clone()))
+    }
+
+    pub fn mark(&mut self, items: Vec<Markup>) -> Result<bool> {
+        if items.is_empty() {
+            return Ok(false);
+        }
+        ensure!(
+            items.iter().all(|m| m.page > 0
+                && !m.rects.is_empty()
+                && m.rects.iter().flatten().all(|n| n.is_finite())),
+            "invalid markup"
+        );
+        self.sync()?;
+        let new = (self.markup().len()..).zip(items).collect();
+        self.record(true, Change::Markup(new))
+    }
+
+    pub fn remove(&mut self, selection: &[Markup]) -> Result<bool> {
+        self.sync()?;
+        let removed: Vec<_> = self
+            .markup()
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| selection.iter().any(|s| m.overlaps(s)))
+            .map(|(i, m)| (i, m.clone()))
+            .collect();
+        if removed.is_empty() {
+            return Ok(false);
+        }
+        self.record(false, Change::Markup(removed))
+    }
+
+    fn apply(&mut self, edit: &Edit, undo: bool) -> Result<()> {
+        edit.apply(&mut self.layers, undo);
+        let persist = || {
+            self.storage.write_edits(
+                &self.key,
+                self.revision,
+                &serde_json::to_string(&self.layers)?,
+            )
+        };
+        if let Err(error) = persist() {
+            edit.apply(&mut self.layers, !undo);
+            return Err(error);
+        }
+        self.revision += 1;
+        Ok(())
+    }
+
+    fn record(&mut self, adding: bool, change: Change) -> Result<bool> {
+        let edit = Edit { adding, change };
+        self.apply(&edit, false)?;
+        self.redo.clear();
+        self.undo.push_back(edit);
+        if self.undo.len() > HISTORY_LIMIT {
+            self.undo.pop_front();
+        }
+        Ok(true)
+    }
+
+    pub fn undo(&mut self) -> Result<bool> {
+        self.sync()?;
+        let Some(edit) = self.undo.pop_back() else {
+            return Ok(false);
+        };
+        if let Err(error) = self.apply(&edit, true) {
+            self.undo.push_back(edit);
+            return Err(error);
+        }
+        self.redo.push(edit);
+        Ok(true)
+    }
+
+    pub fn redo(&mut self) -> Result<bool> {
+        self.sync()?;
+        let Some(edit) = self.redo.pop() else {
+            return Ok(false);
+        };
+        if let Err(error) = self.apply(&edit, false) {
+            self.redo.push(edit);
+            return Err(error);
+        }
+        self.undo.push_back(edit);
+        Ok(true)
+    }
+}
+
+mod legacy;
+#[cfg(test)]
+mod tests;

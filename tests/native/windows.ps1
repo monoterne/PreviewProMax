@@ -5,6 +5,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$env:PPM_PROFILE_DIR = Join-Path $env:RUNNER_TEMP 'native-profile'
+$env:GPUI_DISABLE_DIRECT_COMPOSITION = '1'
 
 Add-Type @'
 using System;
@@ -20,9 +22,20 @@ public static class ViewerFrame {
     [DllImport("user32.dll")] static extern bool MoveWindow(IntPtr window, int x, int y, int width, int height, bool repaint);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadLibraryEx(string path, IntPtr file, uint flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindResource(IntPtr module, IntPtr name, IntPtr type);
+    [DllImport("kernel32.dll")] static extern bool FreeLibrary(IntPtr module);
+
+    public static bool HasIcon(string path) {
+        IntPtr module = LoadLibraryEx(path, IntPtr.Zero, 2);
+        if (module == IntPtr.Zero) return false;
+        try { return FindResource(module, new IntPtr(1), new IntPtr(14)) != IntPtr.Zero; }
+        finally { FreeLibrary(module); }
+    }
+
     public static IntPtr Find(uint processId) {
         IntPtr window = IntPtr.Zero;
-        while ((window = FindWindowEx(IntPtr.Zero, window, null, "Preview Pro Max")) != IntPtr.Zero) {
+        while ((window = FindWindowEx(IntPtr.Zero, window, null, null)) != IntPtr.Zero) {
             uint owner;
             GetWindowThreadProcessId(window, out owner);
             if (owner == processId && IsWindowVisible(window)) return window;
@@ -49,6 +62,17 @@ public static class ViewerFrame {
 '@
 
 function Assert-AppMachine([string] $Path) {
+  if (![ViewerFrame]::HasIcon($Path)) { throw "Missing application icon in $Path" }
+  if ((Get-Item -LiteralPath $Path).VersionInfo.ProductName -ne 'Preview Pro Max') {
+    throw "Missing product information in $Path"
+  }
+  $signature = Get-AuthenticodeSignature -FilePath $Path
+  if ($signature.Status -notin @('Valid','NotSigned')) { throw "Invalid Authenticode signature on $Path" }
+  Write-Host "$Path  $($signature.Status)"
+  $imports = & llvm-objdump.exe -p $Path | Select-String 'DLL Name'
+  if ($LASTEXITCODE -ne 0 -or !$imports) { throw 'Cannot inspect imported libraries' }
+  Write-Host ($imports -join [Environment]::NewLine)
+  if ($imports -match 'vcruntime|msvcp[0-9]|WebView2|mupdf') { throw 'Non-portable DLL dependency' }
   $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
   try {
     # The DOS header points to the PE signature, followed by the COFF machine ID.
@@ -64,8 +88,9 @@ function Assert-AppMachine([string] $Path) {
   }
 }
 
-function Test-PdfOpen([string] $Path, [string] $Fixture) {
-  $session = Join-Path $env:APPDATA 'com.previewpromax.viewer/sessions.json'
+function Test-PdfOpen([string] $Path, [string] $Fixture, [string] $Forward) {
+  $forwarded = $false
+  $session = Join-Path $env:PPM_PROFILE_DIR 'sessions.json'
   $app = Start-Process -FilePath $Path -ArgumentList ('"{0}"' -f $Fixture) -PassThru
   try {
     $deadline = [DateTime]::UtcNow.AddSeconds(60)
@@ -75,7 +100,19 @@ function Test-PdfOpen([string] $Path, [string] $Fixture) {
       if ([ViewerFrame]::Find($app.Id) -ne [IntPtr]::Zero -and (Test-Path -LiteralPath $session)) {
         $saved = Get-Content -LiteralPath $session -Raw | ConvertFrom-Json
         $paths = $saved.windows | ForEach-Object { $_.tabs } | ForEach-Object { $_.path }
-        if ($paths -contains $Fixture) { return }
+        if ($paths -contains $Fixture) {
+          if (!$Forward -or ($forwarded -and $paths -contains $Forward -and $saved.windows.Count -eq 1)) { return }
+          if (!$forwarded) {
+            $name = Split-Path $Forward -Leaf
+            $other = Start-Process -FilePath $Path -WorkingDirectory (Split-Path $Forward) -ArgumentList ('"{0}"' -f $name) -PassThru
+            if (!$other.WaitForExit(30000)) {
+              Stop-Process -InputObject $other -Force
+              throw 'The second instance did not exit'
+            }
+            if ($other.ExitCode -ne 0) { throw 'The second instance could not forward a file' }
+            $forwarded = $true
+          }
+        }
       }
       Start-Sleep -Milliseconds 250
     } while ([DateTime]::UtcNow -lt $deadline)
@@ -101,17 +138,20 @@ function Wait-ViewerWindow([Diagnostics.Process] $App) {
 }
 
 function Test-FrameRestore([string] $Path, [string] $Fixture) {
-  $session = Join-Path $env:APPDATA 'com.previewpromax.viewer/sessions.json'
+  $session = Join-Path $env:PPM_PROFILE_DIR 'sessions.json'
   $app = Start-Process -FilePath $Path -PassThru
   try {
     $window = Wait-ViewerWindow $app
+    $before = Get-Content -LiteralPath $session -Raw | ConvertFrom-Json
+    $previous = ($before.windows | Where-Object { $_.tabs.path -contains $Fixture } | Select-Object -First 1).frame
     [ViewerFrame]::Move($window)
     $expected = [ViewerFrame]::Read($window)
     $stored = $false
     for ($attempt = 0; $attempt -lt 80; $attempt++) {
       $saved = Get-Content -LiteralPath $session -Raw | ConvertFrom-Json
       $frame = ($saved.windows | Where-Object { $_.tabs.path -contains $Fixture } | Select-Object -First 1).frame
-      if ($frame.kind -eq 'desktop' -and ($frame.position -join ',') -eq ($expected[0..1] -join ',')) {
+      # GPUI stores logical client coordinates. Compare physical window bounds after relaunch.
+      if ($frame.kind -eq 'desktop' -and $frame.position -and ($frame.position -join ',') -ne ($previous.position -join ',')) {
         $stored = $true
         break
       }
@@ -142,6 +182,12 @@ $installedFixture = Join-Path $env:RUNNER_TEMP 'preview installed test.pdf'
 Copy-Item -LiteralPath $fixture -Destination $installedFixture
 
 Assert-AppMachine $portablePath
+$marker = Join-Path $env:RUNNER_TEMP 'ui-passed'
+foreach ($flags in @('--smoke-test', ('--ui-test "{0}"' -f $marker))) {
+  $test = Start-Process -FilePath $portablePath -ArgumentList $flags -Wait -PassThru
+  if ($test.ExitCode -ne 0) { throw "Portable test $flags exited with code $($test.ExitCode)" }
+}
+if (!(Test-Path -LiteralPath $marker) -or (Get-Content -LiteralPath $marker -Raw).Trim() -ne 'ok') { throw 'Native UI did not pass' }
 
 # NSIS uses a 32-bit installer stub. Check the architecture of the installed app.
 $installDir = Join-Path $env:RUNNER_TEMP 'Preview Pro Max'
@@ -149,6 +195,14 @@ $setup = Start-Process -FilePath $installerPath -ArgumentList "/S /D=$installDir
 if ($setup.ExitCode -ne 0) { throw "NSIS installer exited with code $($setup.ExitCode)" }
 $installedApp = Join-Path $installDir 'preview-pro-max.exe'
 Assert-AppMachine $installedApp
-Test-PdfOpen $installedApp $installedFixture
+if ((Get-FileHash $installedApp).Hash -ne (Get-FileHash $portablePath).Hash) { throw 'Installer changed the app executable' }
+$association = Get-Item 'HKCU:\Software\Classes\com.previewpromax.viewer\shell\open\command'
+if ($association.GetValue('') -ne ('"{0}" "%1"' -f $installedApp)) { throw 'Missing PDF open command' }
+$forward = Join-Path $env:RUNNER_TEMP 'forwarded document.pdf'
+Copy-Item -LiteralPath $fixture -Destination $forward
+Test-PdfOpen $installedApp $installedFixture $forward
 Test-FrameRestore $installedApp $installedFixture
 Test-PdfOpen $portablePath $fixture
+$remove = Start-Process -FilePath (Join-Path $installDir 'uninstall.exe') -ArgumentList '/S' -Wait -PassThru
+for ($i = 0; $i -lt 100 -and (Test-Path $installedApp); $i++) { Start-Sleep -Milliseconds 100 }
+if ($remove.ExitCode -ne 0 -or (Test-Path $installedApp)) { throw 'Uninstall failed' }

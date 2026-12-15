@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 
 if (process.platform !== "darwin") process.exit(0);
 const root = resolve(import.meta.dirname, "..");
-const icons = resolve(root, "src-tauri/icons");
+const icons = resolve(root, "packaging/icons");
 const source = resolve(icons, "PreviewProMax.icon");
 const catalog = resolve(icons, "Assets.car");
 const record = resolve(icons, "catalog.json");
@@ -35,8 +35,7 @@ const compile = Bun.spawn([
   "--app-icon", "PreviewProMax", "--include-all-app-icons",
   "--target-device", "mac", "--minimum-deployment-target", "26.0", "--platform", "macosx",
 ], {
-  // actool requires an open stdin. Tauri's closed stdin can crash ibtoold:
-  // https://github.com/tauri-apps/tauri/issues/15315
+  // Keep stdin open for actool even in CI.
   stdin: Bun.file("/dev/null"), stdout: "inherit", stderr: "inherit",
 });
 if (await compile.exited !== 0) throw new Error("Apple icon catalog compilation failed");

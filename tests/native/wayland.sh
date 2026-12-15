@@ -3,7 +3,8 @@ set -euo pipefail
 work=$(mktemp -d)
 trap 'jobs -pr | xargs -r kill 2>/dev/null || true; rm -rf "$work"' EXIT
 export XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache"
-export XDG_RUNTIME_DIR="$work/runtime" WAYLAND_DISPLAY=preview-wayland GDK_BACKEND=wayland
+export XDG_RUNTIME_DIR="$work/runtime" WAYLAND_DISPLAY=preview-wayland PPM_PROFILE_DIR="$work/profile"
+unset DISPLAY
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 
 weston --backend=headless-backend.so --shell=kiosk-shell.so --socket="$WAYLAND_DISPLAY" --idle-time=0 >"$work/weston.log" 2>&1 &

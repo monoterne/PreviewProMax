@@ -1,13 +1,8 @@
 node_modules/
-dist/
-release/
+target/
+artifacts/
 .DS_Store
-
 .tmp/
 .bun-cache/
-
-src-tauri/target/
-src-tauri/gen/schemas/
-
-test-results/
-playwright-report/
+*.pdf
+!tests/fixtures/native/*.pdf

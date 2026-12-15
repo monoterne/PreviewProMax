@@ -1,0 +1,370 @@
+//! Shared profile for native windows. The old Tauri profile is an import source only.
+mod legacy;
+
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc, Mutex, MutexGuard,
+    atomic::{AtomicU64, Ordering},
+};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const APP_ID: &str = "com.previewpromax.viewer";
+const RECENT_LIMIT: usize = 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Preferences {
+    /// None follows the platform appearance, including changes while running.
+    pub dark: Option<bool>,
+    pub light_pages: bool,
+    pub invert_images: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            dark: None,
+            light_pages: false,
+            invert_images: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename = "desktop")]
+pub struct WindowFrame {
+    pub position: Option<[f32; 2]>,
+    pub size: [f32; 2],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SavedTab {
+    pub path: PathBuf,
+    pub page: usize,
+    pub zoom: f32,
+    pub rotation: u16,
+    pub fit: bool,
+    pub top: f32,
+    pub left: f32,
+    pub sidebar: bool,
+    pub panel: String,
+    pub query: String,
+    pub selected: Option<usize>,
+    pub thumbnail_top: f32,
+    pub results_top: f32,
+}
+
+impl Default for SavedTab {
+    fn default() -> Self {
+        Self {
+            path: PathBuf::new(),
+            page: 1,
+            zoom: 1.25,
+            rotation: 0,
+            fit: true,
+            top: 0.,
+            left: 0.,
+            sidebar: true,
+            panel: "pages".into(),
+            query: String::new(),
+            selected: None,
+            thumbnail_top: 0.,
+            results_top: 0.,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedWindow {
+    pub id: String,
+    pub tabs: Vec<SavedTab>,
+    pub active: usize,
+    pub updated: u64,
+    #[serde(default, deserialize_with = "legacy::frame")]
+    pub frame: Option<WindowFrame>,
+}
+
+impl Default for SavedWindow {
+    fn default() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        Self {
+            id: format!(
+                "{:x}-{:x}",
+                now.as_nanos(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ),
+            tabs: Vec::new(),
+            active: 0,
+            updated: 0,
+            frame: None,
+        }
+    }
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Sessions {
+    windows: Vec<SavedWindow>,
+    open: Vec<String>,
+    #[serde(deserialize_with = "legacy::frame")]
+    last_frame: Option<WindowFrame>,
+    preferences: Preferences,
+    imported: bool,
+}
+
+impl Sessions {
+    fn normalize(&mut self) {
+        self.windows.retain_mut(|window| {
+            window.tabs.retain(|tab| !tab.path.as_os_str().is_empty());
+            window.active = window.active.min(window.tabs.len().saturating_sub(1));
+            for tab in &mut window.tabs {
+                tab.page = tab.page.max(1);
+                tab.rotation = tab.rotation % 360 / 90 * 90;
+                tab.zoom = tab.zoom.clamp(0.4, 3.);
+            }
+            !window.id.is_empty() && !window.tabs.is_empty()
+        });
+        self.windows.sort_by_key(|w| std::cmp::Reverse(w.updated));
+        self.open
+            .retain(|id| self.windows.iter().any(|w| &w.id == id));
+        let mut rank = 0;
+        self.windows.retain(|w| {
+            rank += 1;
+            rank <= RECENT_LIMIT || self.open.contains(&w.id)
+        });
+    }
+
+    fn write(&self, dir: &Path) -> Result<()> {
+        // Keep the last complete snapshot available to readers throughout a save.
+        let mut pending = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer(&mut pending, self)?;
+        pending.persist(dir.join("sessions.json"))?;
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct Storage(Arc<Profile>);
+
+struct Profile {
+    directory: PathBuf,
+    sessions: Mutex<Sessions>,
+    annotations: Mutex<Connection>,
+}
+
+impl Storage {
+    pub fn root() -> Result<PathBuf> {
+        let directory = if let Some(directory) = std::env::var_os("PPM_PROFILE_DIR") {
+            PathBuf::from(directory)
+        } else {
+            dirs::config_dir()
+                .context("missing config directory")?
+                .join(APP_ID)
+                .join("native")
+        };
+        fs::create_dir_all(&directory)?;
+        Ok(directory)
+    }
+
+    /// Open an independent profile without consulting a Tauri installation.
+    pub fn isolated(directory: PathBuf) -> Result<Self> {
+        Self::load(directory, None, None)
+    }
+
+    pub fn open() -> Result<Self> {
+        let directory = Self::root()?;
+        if std::env::var_os("PPM_PROFILE_DIR").is_some() {
+            return Self::isolated(directory);
+        }
+        #[cfg(target_os = "macos")]
+        let web_data =
+            dirs::home_dir().map(|dir| dir.join("Library/WebKit").join(APP_ID).join("WebsiteData"));
+        #[cfg(not(target_os = "macos"))]
+        let web_data = dirs::data_local_dir().map(|dir| dir.join(APP_ID));
+        Self::load(directory.clone(), directory.parent(), web_data.as_deref())
+    }
+
+    fn load(
+        directory: PathBuf,
+        old_config: Option<&Path>,
+        web_data: Option<&Path>,
+    ) -> Result<Self> {
+        fs::create_dir_all(&directory)?;
+        let mut db = Connection::open(directory.join("annotations.sqlite3"))?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS documents (
+                fingerprint TEXT PRIMARY KEY NOT NULL,
+                revision INTEGER NOT NULL,
+                data TEXT NOT NULL
+            ) WITHOUT ROWID",
+        )?;
+
+        let path = directory.join("sessions.json");
+        let first_run = !path.try_exists()?;
+        let mut sessions: Sessions = if first_run {
+            old_config.and_then(legacy::sessions).unwrap_or_default()
+        } else {
+            let bytes = fs::read(&path)?;
+            match serde_json::from_slice(&bytes) {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    // A damaged session must not block opening a new document.
+                    // Preserve the original before allowing any further saves.
+                    use std::io::Write;
+                    let mut backup = tempfile::Builder::new()
+                        .prefix("sessions-")
+                        .suffix(".invalid.json")
+                        .tempfile_in(&directory)?;
+                    backup.write_all(&bytes)?;
+                    backup.keep()?;
+                    eprintln!("Unable to restore the previous session: {error}");
+                    let snapshot = Sessions {
+                        imported: true,
+                        ..Default::default()
+                    };
+                    snapshot.write(&directory)?;
+                    snapshot
+                }
+            }
+        };
+        sessions.normalize();
+        if !sessions.imported {
+            // A retry never overwrites a native edit, even an empty annotation list.
+            match legacy::import(web_data, &mut db) {
+                Ok(prefs) => {
+                    if first_run {
+                        sessions.preferences = prefs;
+                    }
+                    sessions.imported = true;
+                }
+                Err(error) => eprintln!("Unable to import previous viewer data: {error:#}"),
+            }
+            sessions.write(&directory)?;
+        }
+        Ok(Self(Arc::new(Profile {
+            directory,
+            sessions: Mutex::new(sessions),
+            annotations: Mutex::new(db),
+        })))
+    }
+
+    pub fn directory(&self) -> &Path {
+        &self.0.directory
+    }
+
+    fn sessions(&self) -> MutexGuard<'_, Sessions> {
+        self.0.sessions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Sessions)) -> Result<()> {
+        let mut current = self.sessions();
+        let mut next = current.clone();
+        change(&mut next);
+        next.normalize();
+        next.write(self.directory())?;
+        *current = next;
+        Ok(())
+    }
+
+    pub fn preferences(&self) -> Preferences {
+        self.sessions().preferences
+    }
+
+    pub fn save_preferences(&self, preferences: Preferences) -> Result<()> {
+        self.update(|s| s.preferences = preferences)
+    }
+
+    pub fn last_frame(&self) -> Option<WindowFrame> {
+        self.sessions().last_frame
+    }
+
+    pub fn restore(&self) -> Vec<SavedWindow> {
+        let sessions = self.sessions();
+        sessions
+            .open
+            .iter()
+            .filter_map(|id| sessions.windows.iter().find(|w| &w.id == id).cloned())
+            .collect()
+    }
+
+    pub fn recent(&self) -> Vec<SavedWindow> {
+        self.sessions()
+            .windows
+            .iter()
+            .take(RECENT_LIMIT)
+            .cloned()
+            .collect()
+    }
+
+    /// Save a live window. Leaving it open here restores it at next launch.
+    pub fn save(&self, mut window: SavedWindow) -> Result<()> {
+        if window.tabs.is_empty() {
+            return self.archive(&window.id, window.frame);
+        }
+        ensure!(!window.id.is_empty(), "missing session ID");
+        self.update(|s| {
+            if let Some(frame) = window.frame {
+                s.last_frame = Some(frame);
+            } else if let Some(old) = s.windows.iter().find(|w| w.id == window.id) {
+                window.frame = old.frame;
+            }
+            window.updated = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            s.windows.retain(|w| w.id != window.id);
+            if !s.open.contains(&window.id) {
+                s.open.push(window.id.clone());
+            }
+            s.windows.insert(0, window);
+        })
+    }
+
+    /// Close a window without discarding its last nonempty tab list.
+    pub fn archive(&self, id: &str, frame: Option<WindowFrame>) -> Result<()> {
+        self.update(|s| {
+            s.open.retain(|old| old != id);
+            if let Some(frame) = frame {
+                s.last_frame = Some(frame);
+                if let Some(saved) = s.windows.iter_mut().find(|w| w.id == id) {
+                    saved.frame = Some(frame);
+                }
+            }
+        })
+    }
+
+    pub(crate) fn read_edits(&self, key: &str, revision: i64) -> Result<Option<(i64, String)>> {
+        let db = self.0.annotations.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(db
+            .query_row(
+                "SELECT revision, data FROM documents WHERE fingerprint = ?1 AND revision != ?2",
+                params![key, revision],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn write_edits(&self, key: &str, revision: i64, data: &str) -> Result<()> {
+        let db = self.0.annotations.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = db.execute(
+            "INSERT INTO documents(fingerprint, revision, data) VALUES (?1, ?2 + 1, ?3)
+             ON CONFLICT(fingerprint) DO UPDATE SET revision = excluded.revision, data = excluded.data
+             WHERE documents.revision = ?2",
+            params![key, revision, data],
+        )?;
+        ensure!(changed == 1, "annotations changed in another window");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

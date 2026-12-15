@@ -1,0 +1,922 @@
+use crate::{
+    annotations::{COLORS, Shape},
+    controls::{SWATCHES, WIDTHS},
+    i18n::{plural, tr},
+    icons::icon,
+    menus,
+    viewer::{Popup, Tool, Viewer},
+};
+use gpui::{prelude::*, *};
+use std::sync::LazyLock;
+
+#[derive(Clone, Copy)]
+pub struct Theme {
+    pub panel: u32,
+    pub subtle: u32,
+    pub hover: u32,
+    pub active: u32,
+    pub viewer: u32,
+    pub border: u32,
+    pub strong: u32,
+    pub text: u32,
+    pub muted: u32,
+    pub accent: u32,
+    pub soft: u32,
+}
+impl Theme {
+    pub fn new(dark: bool) -> Self {
+        if dark {
+            Self {
+                panel: 0x292c30,
+                subtle: 0x222529,
+                hover: 0x353940,
+                active: 0x363c46,
+                viewer: 0x1d1f22,
+                border: 0x34383e,
+                strong: 0x4a505a,
+                text: 0xe7e9ed,
+                muted: 0xa0a6b0,
+                accent: 0x94b7fa,
+                soft: 0x293a55,
+            }
+        } else {
+            Self {
+                panel: 0xffffff,
+                subtle: 0xf6f7f8,
+                hover: 0xeceef1,
+                active: 0xe9edf4,
+                viewer: 0xeef0f2,
+                border: 0xe0e3e7,
+                strong: 0xc8cdd4,
+                text: 0x24272c,
+                muted: 0x656c76,
+                accent: 0x3264c5,
+                soft: 0xe8effc,
+            }
+        }
+    }
+}
+
+static ADAPTIVE: LazyLock<bool> = LazyLock::new(|| {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(base) = exe.parent().and_then(|d| d.parent())
+        && base.join("Info.plist").is_file()
+    {
+        return base.join("Resources/Assets.car").is_file();
+    }
+    true
+});
+
+fn row() -> Div {
+    div().flex().flex_row().items_center().gap(px(4.))
+}
+fn stack() -> Div {
+    div().flex().flex_col()
+}
+fn keycap(label: &'static str, t: Theme) -> Div {
+    row()
+        .justify_center()
+        .text_size(px(10.))
+        .min_w(px(16.))
+        .h(px(16.))
+        .px(px(3.))
+        .rounded_full()
+        .bg(rgb(t.subtle))
+        .text_color(rgb(t.muted))
+        .border_1()
+        .border_color(rgb(t.strong))
+        .child(label)
+}
+struct Tip(String, Theme);
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = self.1;
+        div()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(t.border))
+            .shadow_md()
+            .bg(rgb(t.panel))
+            .px(px(8.))
+            .py(px(4.))
+            .text_size(px(12.))
+            .text_color(rgb(t.text))
+            .child(self.0.clone())
+    }
+}
+fn hint(action: &str) -> &'static str {
+    match action {
+        "previousPage" => "←  PgUp",
+        "nextPage" => "→  PgDn",
+        "zoomOut" => "Mod −",
+        "zoomIn" => "Mod +",
+        "fitWidth" => "V",
+        "pageNumber" => "G",
+        "open" => "Mod O",
+        "newTab" => "Mod T",
+        "newWindow" => "Mod N",
+        "drawingTools" => "A",
+        "rotatePages" => "⇧ R",
+        "find" => "Mod F",
+        "darkMode" => "D",
+        "lightPages" => "L",
+        "invertImages" => "I",
+        "toggleSidebar" => "B",
+        "pencil" => "P",
+        "rectangle" => "R",
+        "circle" => "C",
+        "eraser" => "E",
+        "highlighter" => "M",
+        "undo" => "Mod Z",
+        "redo" => "Mod ⇧ Z",
+        "underline" => "U",
+        "strikethrough" => "S",
+        "removeMarkup" => "⇧ ⌫",
+        "doneDrawing" => "X",
+        "thin" => "8",
+        "medium" => "9",
+        "thick" => "0",
+        _ => "",
+    }
+}
+
+fn action(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    t: Theme,
+    cx: &mut Context<Viewer>,
+) -> Stateful<Div> {
+    let label = match name {
+        "undo" => "menu.undo",
+        "redo" => "menu.redo",
+        "find" => "findInDocument",
+        "open" => "openPdf",
+        _ => name,
+    };
+    let title = tr(label);
+    let help = format!(
+        "{}  {}",
+        title,
+        hint(name).replace(
+            "Mod",
+            if cfg!(target_os = "macos") {
+                "⌘"
+            } else {
+                "Ctrl"
+            }
+        )
+    );
+    row()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(title)
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .justify_center()
+        .border_1()
+        .border_color(transparent_black())
+        .rounded(px(12.))
+        .text_color(rgb(t.text))
+        .hover(move |el| {
+            if SWATCHES.contains(&name) {
+                el.border_color(rgb(t.text))
+            } else {
+                el.bg(rgb(t.hover))
+            }
+        })
+        .active(move |el| el.bg(rgb(t.active)))
+        .focus_visible(move |s| s.border_color(rgb(t.accent)))
+        .tooltip(move |_, cx| cx.new(|_| Tip(help.clone(), t)).into())
+        .on_click(cx.listener(move |v, _, w, cx| v.command(name, w, cx)))
+}
+
+fn button(
+    name: &'static str,
+    symbol: &'static str,
+    t: Theme,
+    tint: u32,
+    cx: &mut Context<Viewer>,
+) -> Stateful<Div> {
+    action(name, name, t, cx)
+        .size(px(32.))
+        .flex_shrink_0()
+        .rounded_full()
+        .child(
+            icon(symbol)
+                .text_color(rgb(tint))
+                .size(px(18.))
+                .flex_shrink_0(),
+        )
+}
+
+impl Viewer {
+    fn navigation(&self, t: Theme, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let tab = self.tab();
+        let info = tab.info.as_ref();
+        let total = info.map_or(0, |i| i.pages.len());
+        let current = tab.state.page;
+        let nav = |name, symbol, cx: &mut Context<Self>| {
+            button(
+                name,
+                symbol,
+                t,
+                if name == "fitWidth" && tab.state.fit {
+                    t.accent
+                } else {
+                    t.muted
+                },
+                cx,
+            )
+            .text_color(rgb(t.muted))
+        };
+        row()
+            .id("navigation")
+            .gap(px(0.))
+            .rounded_full()
+            .h(px(38.))
+            .px(px(4.))
+            .bg(rgb(t.panel))
+            .border_1()
+            .border_color(rgb(t.border))
+            .shadow_sm()
+            .when(info.is_none(), |el| el.opacity(0.55))
+            .child(nav("previousPage", "chevronLeft", cx).when(current <= 1, |el| el.opacity(0.4)))
+            .child(
+                row()
+                    .id("page-field")
+                    .role(Role::TextInput)
+                    .aria_label(tr("pageNumber"))
+                    .w(px(42.))
+                    .px(px(9.))
+                    .h(px(30.))
+                    .rounded_full()
+                    .when(self.number.read(cx).focus_handle.is_focused(w), |el| {
+                        el.border_1().border_color(rgb(t.accent))
+                    })
+                    .on_click(cx.listener(|v, _, w, cx| v.command("pageNumber", w, cx)))
+                    .when(info.is_some(), |el| el.child(self.number.clone())),
+            )
+            .child(div().text_color(rgb(t.muted)).child(format!("/  {total}")))
+            .child(nav("nextPage", "chevronRight", cx).when(current >= total, |el| el.opacity(0.4)))
+            .child(div().w(px(1.)).h(px(16.)).mx(px(8.)).bg(rgb(t.border)))
+            .child(nav("zoomOut", "minus", cx))
+            .child(
+                div()
+                    .w(px(48.))
+                    .text_center()
+                    .child(format!("{:.0}%", 100. * tab.state.zoom)),
+            )
+            .child(nav("zoomIn", "plus", cx))
+            .child(nav("fitWidth", "fit", cx).when(tab.state.fit, |el| {
+                el.bg(rgb(t.soft))
+                    .border_color(rgb(t.strong))
+                    .text_color(rgb(t.accent))
+            }))
+    }
+    fn toolbar(&self, width: f32, t: Theme, w: &Window, cx: &mut Context<Self>) -> Div {
+        let tab = self.tab();
+        let doc = tab.info.is_some();
+        let narrow = width <= 800.;
+        let traffic = if cfg!(target_os = "macos") && !w.is_fullscreen() {
+            80.
+        } else {
+            16.
+        };
+        let tool = match self.tool {
+            Some(Tool::Draw(Shape::Circle)) => "circle",
+            Some(Tool::Draw(Shape::Rectangle)) => "rectangle",
+            Some(Tool::Erase) => "eraser",
+            _ => "pencil",
+        };
+        let control = |name, symbol, selected: bool, enabled: bool, cx: &mut Context<Self>| {
+            button(
+                name,
+                symbol,
+                t,
+                if selected {
+                    t.accent
+                } else if name == "open" {
+                    t.text
+                } else {
+                    t.muted
+                },
+                cx,
+            )
+            .shadow_sm()
+            .border_color(rgb(t.border))
+            .bg(rgb(t.panel))
+            .text_color(rgb(t.muted))
+            .when(selected, |el| {
+                el.bg(rgb(t.soft))
+                    .text_color(rgb(t.accent))
+                    .border_color(rgb(t.strong))
+            })
+            .when(!enabled, |el| el.opacity(0.4).cursor_default())
+        };
+        let open = control("open", "folder", false, true, cx)
+            .text_color(rgb(t.text))
+            .border_color(rgb(t.strong))
+            .when(width > 960., |el| {
+                el.w_auto().px(px(12.)).gap(px(8.)).child(tr("open"))
+            });
+        let swatch = if let Some(color) = self.color {
+            action("swatch", "drawingTools", t, cx)
+                .size(px(32.))
+                .rounded_full()
+                .border_color(rgb(t.strong))
+                .bg(rgb(color))
+        } else {
+            action("swatch", "drawingTools", t, cx)
+                .size(px(32.))
+                .rounded_full()
+                .shadow_sm()
+                .border_color(rgb(t.border))
+                .bg(rgb(t.panel))
+                .text_color(rgb(t.muted))
+                .child(icon("noColor").text_color(rgb(t.muted)).size(px(24.)))
+        };
+        let title = if doc { tab.name() } else { crate::TITLE.into() };
+        let title_width = if narrow {
+            width - traffic - 370.
+        } else {
+            width / 2. - traffic - 228.
+        };
+        let mut bar = row()
+            .relative()
+            .w_full()
+            .h(px(self.top - 41.))
+            .flex_shrink_0()
+            .child(
+                row()
+                    .absolute()
+                    .left(px(traffic))
+                    .top(px(8.))
+                    .gap(px(8.))
+                    .child(control(
+                        "toggleSidebar",
+                        "panel",
+                        doc && tab.state.sidebar,
+                        doc,
+                        cx,
+                    ))
+                    .child(div().max_w(px(title_width.max(0.))).truncate().child(title)),
+            )
+            .child(
+                row()
+                    .absolute()
+                    .right(px(16.))
+                    .top(px(8.))
+                    .child(swatch.when(!doc, |el| el.opacity(0.4)))
+                    .child(control(
+                        "drawingTools",
+                        tool,
+                        self.popup.is_some() || self.tool.is_some(),
+                        doc,
+                        cx,
+                    ))
+                    .child(control("find", "search", false, doc, cx))
+                    .child(control("rotatePages", "rotate", false, doc, cx))
+                    .child(control("darkMode", "moon", self.dark, true, cx))
+                    .child(control(
+                        "lightPages",
+                        "sun",
+                        self.dark && !self.dark_paper,
+                        self.dark,
+                        cx,
+                    ))
+                    .child(control(
+                        "invertImages",
+                        "invert",
+                        self.dark_paper && self.invert,
+                        self.dark_paper,
+                        cx,
+                    ))
+                    .child(open),
+            )
+            .child(
+                row()
+                    .absolute()
+                    .top(px(if narrow { 47. } else { 5. }))
+                    .w_full()
+                    .justify_center()
+                    .child(self.navigation(t, w, cx)),
+            );
+        if cfg!(target_os = "macos") {
+            bar = bar.on_mouse_down(MouseButton::Left, |e, w, _| {
+                if e.click_count == 2 {
+                    w.zoom_window()
+                } else {
+                    w.start_window_move()
+                }
+            });
+        }
+        bar
+    }
+    fn tab_bar(&mut self, width: f32, t: Theme, cx: &mut Context<Self>) -> Div {
+        let avail = width - 108.;
+        let count = self.tabs.len() as f32;
+        let each = ((avail + 4.) / count - 4.).clamp(120., if *ADAPTIVE { width } else { 200. });
+        let max = ((each + 4.) * count - 4. - avail).max(0.);
+        let active = self.active as f32 * (each + 4.);
+        if self.reveal_tab {
+            self.tab_offset = self
+                .tab_offset
+                .clamp((active + each - avail).max(0.), active);
+            self.reveal_tab = false;
+        }
+        self.tab_offset = self.tab_offset.clamp(0., max);
+        let mut tabs = row()
+            .id("tabs")
+            .role(Role::TabList)
+            .aria_label(tr("openDocuments"))
+            .w(px(avail))
+            .h(px(40.))
+            .overflow_hidden()
+            .on_scroll(cx.listener(move |v, e: &ScrollEvent, _, cx| {
+                let p = e.delta.pixel_delta(px(40.));
+                v.tab_offset = (v.tab_offset - f32::from(p.x + p.y)).clamp(0., max);
+                cx.notify();
+            }));
+        for (i, tab) in self.tabs.iter().enumerate() {
+            let x = (each + 4.) * i as f32 - self.tab_offset;
+            if x + each < 0. || x > avail {
+                continue;
+            }
+            let title = tab.name();
+            let is_active = i == self.active;
+            let close = tr("closeDocument").replace("{name}", &title);
+            let item = row()
+                .id(("tab", i))
+                .role(Role::Tab)
+                .aria_label(title.clone())
+                .absolute()
+                .left(px(x))
+                .top(px(4.))
+                .w(px(each))
+                .h(px(32.))
+                .focusable()
+                .tab_stop(true)
+                .cursor_pointer()
+                .border_color(rgb(t.border))
+                .bg(rgb(t.subtle))
+                .text_color(rgb(t.muted))
+                .hover(move |s| s.bg(rgb(t.hover)))
+                .when(*ADAPTIVE, |el| el.rounded_full().border_1().px(px(6.)))
+                .when(!*ADAPTIVE, |el| el.rounded(px(8.)).border_2().px(px(4.)))
+                .when(is_active, |el| {
+                    el.bg(rgb(t.panel))
+                        .border_color(rgb(t.strong))
+                        .text_color(rgb(t.text))
+                        .shadow_sm()
+                })
+                .focus_visible(move |s| s.border_color(rgb(t.accent)))
+                .on_click(cx.listener(move |v, _, w, cx| v.activate(i, w, cx)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .pl(px(if *ADAPTIVE { 24. } else { 8. }))
+                        .when(*ADAPTIVE, |el| el.text_center())
+                        .child(title),
+                )
+                .child(
+                    row()
+                        .id(("close", i))
+                        .aria_label(close)
+                        .role(Role::Button)
+                        .size(px(22.))
+                        .justify_center()
+                        .rounded_full()
+                        .hover(move |s| s.bg(rgb(t.hover)))
+                        .text_color(rgb(t.muted))
+                        .child("×")
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            cx.stop_propagation();
+                            v.close_tab(i, w, cx);
+                        })),
+                );
+            tabs = tabs.child(item);
+        }
+        row()
+            .h(px(41.))
+            .w_full()
+            .flex_shrink_0()
+            .px(px(16.))
+            .gap(px(6.))
+            .border_b_1()
+            .border_color(rgb(t.border))
+            .child(tabs)
+            .child(button("newTab", "plus", t, t.muted, cx).text_color(rgb(t.muted)))
+            .child(button("newWindow", "window", t, t.muted, cx).text_color(rgb(t.muted)))
+    }
+}
+
+impl Viewer {
+    fn welcome(&self, t: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let mut body = stack()
+            .items_center()
+            .justify_center()
+            .min_h_full()
+            .p(px(32.))
+            .child(
+                div()
+                    .text_size(px(17.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .mb(px(16.))
+                    .child(tr("openAPdf")),
+            )
+            .child(
+                action("choose", "open", t, cx)
+                    .h(px(34.))
+                    .px(px(16.))
+                    .rounded_full()
+                    .bg(rgb(t.panel))
+                    .border_color(rgb(t.strong))
+                    .shadow_sm()
+                    .gap(px(8.))
+                    .child(icon("folder").text_color(rgb(t.text)).size(px(18.)))
+                    .child(tr("chooseFile")),
+            )
+            .child(
+                div()
+                    .mt(px(12.))
+                    .text_size(px(12.))
+                    .text_color(rgb(t.muted))
+                    .child(tr("dropHere")),
+            );
+        let recent = self.store.recent();
+        if !recent.is_empty() {
+            let mut list = stack().w(px(380.)).mt(px(28.)).gap(px(4.)).child(
+                div()
+                    .px(px(12.))
+                    .text_color(rgb(t.muted))
+                    .child(tr("previouslyOpenWindows")),
+            );
+            for (i, saved) in recent.into_iter().enumerate() {
+                let mut title = saved
+                    .tabs
+                    .iter()
+                    .take(2)
+                    .filter_map(|s| s.path.file_name())
+                    .map(|s| s.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if saved.tabs.len() > 2 {
+                    title =
+                        plural("moreDocuments", saved.tabs.len() - 2).replace("{names}", &title);
+                }
+                list = list.child(
+                    row()
+                        .id(("recent", i))
+                        .focusable()
+                        .tab_stop(true)
+                        .cursor_pointer()
+                        .role(Role::Button)
+                        .aria_label(title.clone())
+                        .rounded(px(12.))
+                        .px(px(12.))
+                        .gap(px(8.))
+                        .h(px(36.))
+                        .border_1()
+                        .border_color(transparent_black())
+                        .hover(move |s| s.bg(rgb(t.hover)))
+                        .focus_visible(move |s| s.border_color(rgb(t.accent)))
+                        .child(icon("file").size(px(18.)).text_color(rgb(t.muted)))
+                        .child(div().truncate().child(title))
+                        .on_click(cx.listener(move |v, _, w, cx| v.restore(saved.clone(), w, cx))),
+                );
+            }
+            body = body.child(list);
+        }
+        div()
+            .id("welcome")
+            .size_full()
+            .overflow_y_scroll()
+            .child(body)
+            .into_any_element()
+    }
+    fn popup(&self, t: Theme, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+        let markup = self.popup == Some(Popup::Markup);
+        let mut panel = stack()
+            .id("popup")
+            .occlude()
+            .absolute()
+            .top(px(48.))
+            .right(px(if narrow { 196. } else { 252. }))
+            .bg(rgb(t.panel))
+            .rounded(px(20.))
+            .p(px(8.))
+            .border_1()
+            .border_color(rgb(t.border))
+            .shadow_lg()
+            .w(px(248.))
+            .gap(px(8.));
+        let mut tools = row().justify_between();
+        for (name, symbol) in [
+            ("pencil", "pencil"),
+            ("rectangle", "rectangle"),
+            ("circle", "circle"),
+            ("highlighter", "highlight"),
+            ("eraser", "eraser"),
+        ] {
+            tools = tools.child(
+                action(name, name, t, cx)
+                    .flex_col()
+                    .w(px(38.))
+                    .h(px(54.))
+                    .gap(px(6.))
+                    .when(name == "highlighter" && markup, |el| el.bg(rgb(t.soft)))
+                    .child(icon(symbol).text_color(rgb(t.text)).size(px(18.)))
+                    .child(keycap(hint(name), t)),
+            );
+        }
+        panel = panel.child(tools);
+        if markup {
+            for name in ["underline", "strikethrough", "removeMarkup"] {
+                panel = panel.child(
+                    action(name, name, t, cx)
+                        .justify_between()
+                        .px(px(8.))
+                        .h(px(32.))
+                        .child(tr(name))
+                        .child(keycap(hint(name), t)),
+                );
+            }
+        }
+        let edits = self.tab().edits.as_ref();
+        panel = panel.child(
+            row()
+                .justify_between()
+                .child(
+                    div()
+                        .pl(px(4.))
+                        .text_size(px(12.))
+                        .text_color(rgb(t.muted))
+                        .child(tr("color")),
+                )
+                .child(
+                    row()
+                        .child(
+                            button("undo", "undo", t, t.muted, cx)
+                                .size(px(24.))
+                                .when(!edits.is_some_and(|e| e.can_undo()), |el| el.opacity(0.35)),
+                        )
+                        .child(
+                            button("redo", "redo", t, t.muted, cx)
+                                .size(px(24.))
+                                .when(!edits.is_some_and(|e| e.can_redo()), |el| el.opacity(0.35)),
+                        ),
+                ),
+        );
+        let mut colors = row().justify_center();
+        for (i, name) in SWATCHES.iter().enumerate() {
+            let color = COLORS[i];
+            colors = colors.child(
+                stack()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(
+                        action(*name, name, t, cx)
+                            .size(px(24.))
+                            .rounded_full()
+                            .bg(rgb(color))
+                            .border_color(rgb(if self.color == Some(color) {
+                                t.accent
+                            } else {
+                                t.strong
+                            })),
+                    )
+                    .child(keycap(["1", "2", "3", "4", "5", "6", "7"][i], t)),
+            );
+        }
+        panel = panel.child(
+            colors.child(
+                button("resetColor", "noColor", t, t.muted, cx)
+                    .size(px(24.))
+                    .border_color(rgb(t.strong))
+                    .mb(px(18.)),
+            ),
+        );
+        if !markup {
+            panel = panel.child(
+                row()
+                    .justify_between()
+                    .text_color(rgb(t.muted))
+                    .text_size(px(12.))
+                    .child(tr("lineWidth"))
+                    .child(row().children(["8", "9", "0"].into_iter().map(|n| keycap(n, t)))),
+            );
+            if self.popup == Some(Popup::Width) {
+                for name in WIDTHS {
+                    panel = panel.child(action(name, name, t, cx).h(px(28.)).child(tr(name)));
+                }
+            } else {
+                let name = if self.width == 2. {
+                    "thin"
+                } else if self.width == 4. {
+                    "medium"
+                } else {
+                    "thick"
+                };
+                panel = panel.child(
+                    action("lineWidth", "lineWidth", t, cx)
+                        .justify_between()
+                        .h(px(32.))
+                        .rounded(px(6.))
+                        .px(px(8.))
+                        .border_color(rgb(t.border))
+                        .child(tr(name))
+                        .child("⌄"),
+                );
+            }
+            panel = panel.child(
+                action("doneDrawing", "doneDrawing", t, cx)
+                    .h(px(32.))
+                    .px(px(8.))
+                    .justify_between()
+                    .child(tr("doneDrawing"))
+                    .child(keycap("X", t)),
+            );
+        }
+        panel.into_any_element()
+    }
+    fn dialog(&self, t: Theme, wrong: bool, cx: &mut Context<Self>) -> AnyElement {
+        row()
+            .id("prompt")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x00000060))
+            .justify_center()
+            .child(
+                stack()
+                    .w(px(360.))
+                    .gap(px(14.))
+                    .p(px(20.))
+                    .rounded(px(20.))
+                    .bg(rgb(t.panel))
+                    .border_1()
+                    .border_color(rgb(t.border))
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr("passwordRequired")),
+                    )
+                    .child(tr(if wrong {
+                        "incorrectPassword"
+                    } else {
+                        "enterPassword"
+                    }))
+                    .child(
+                        row()
+                            .h(px(34.))
+                            .px(px(12.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(rgb(t.accent))
+                            .child(self.password.clone()),
+                    )
+                    .child(
+                        row()
+                            .justify_end()
+                            .child(
+                                action("cancel", "cancel", t, cx)
+                                    .h(px(32.))
+                                    .px(px(12.))
+                                    .child(tr("cancel")),
+                            )
+                            .child(
+                                action("submit", "open", t, cx)
+                                    .h(px(32.))
+                                    .px(px(12.))
+                                    .bg(rgb(t.soft))
+                                    .text_color(rgb(t.accent))
+                                    .child(tr("open")),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for Viewer {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let size = w.viewport_size();
+        let width = f32::from(size.width);
+        let height = f32::from(size.height);
+        let t = Theme::new(self.dark);
+        self.top = if width <= 800. { 129. } else { 89. };
+        self.side = if self.tab().info.is_none() || !self.tab().state.sidebar {
+            0.
+        } else if width <= 960. {
+            200.
+        } else {
+            224.
+        };
+        self.view = [(width - self.side).max(1.), (height - self.top).max(1.)];
+        let mut root = stack()
+            .id("root")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(rgb(t.viewer))
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .text_color(rgb(t.text))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|v, _, w, cx| v.finish_drag(w, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|v, _, w, cx| v.finish_drag(w, cx)),
+            )
+            .on_drop(cx.listener(|v, paths: &ExternalPaths, w, cx| {
+                if v.modal.is_none() {
+                    v.open_paths(paths.paths().to_vec(), w, cx);
+                }
+            }));
+        if self.modal.is_none() {
+            root = root
+                .child(self.toolbar(width, t, w, cx))
+                .child(self.tab_bar(width, t, cx));
+            let (side, view) = (self.side, self.view);
+            let mut content = row().w_full().h(px(view[1])).gap(px(0.)).overflow_hidden();
+            if self.tab().info.is_some() {
+                let pages = self.pages(t, w, cx);
+                if side > 0. {
+                    content = content.child(self.sidebar(side, view[1], w, cx));
+                }
+                content = content.child(pages);
+            } else {
+                content = content.child(self.welcome(t, cx));
+            }
+            root = root.child(content);
+            if self.popup.is_some() {
+                root = root
+                    .child(
+                        div()
+                            .id("dismiss")
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|v, _, w, cx| {
+                                    v.popup = None;
+                                    w.focus(&v.focus, cx);
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+                    .child(self.popup(t, width <= 960., cx));
+            }
+        } else if let Some(wrong) = self.modal {
+            root = root.child(self.dialog(t, wrong, cx));
+        }
+        if cx.has_active_drag() {
+            root = root.child(
+                row()
+                    .absolute()
+                    .inset(px(18.))
+                    .rounded(px(20.))
+                    .border_2()
+                    .border_color(rgb(t.accent))
+                    .bg(rgb(t.soft))
+                    .justify_center()
+                    .child(tr("dropToOpen")),
+            );
+        }
+        if let Some(message) = &self.toast {
+            root = root.child(
+                row()
+                    .absolute()
+                    .bottom(px(24.))
+                    .w_full()
+                    .justify_center()
+                    .child(
+                        div()
+                            .rounded_full()
+                            .px(px(16.))
+                            .py(px(8.))
+                            .border_1()
+                            .border_color(rgb(t.strong))
+                            .bg(rgb(t.panel))
+                            .shadow_md()
+                            .child(message.clone()),
+                    ),
+            );
+        }
+        self.test_frame(w, cx);
+        menus::bind(root, cx)
+    }
+}

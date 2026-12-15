@@ -6,28 +6,18 @@
   "scripts": {
     "icons": "bun scripts/generate-icons.ts",
     "icons:mac": "bun scripts/compile-icon.ts",
-    "dev:web": "bun scripts/dev-web.ts",
-    "build:web": "bun scripts/build-web.ts",
-    "dev": "tauri dev",
-    "build": "tauri build",
-    "dist:linux": "tauri build --bundles deb,rpm",
-    "dist:mac": "tauri build --bundles app",
-    "dist:win": "tauri build --bundles nsis",
-    "typecheck": "tsc --noEmit",
-    "test": "bun test",
-    "test:ui": "playwright test",
+    "dev": "cargo run --locked --",
+    "build": "cargo build --locked --release",
+    "dist:linux": "bun scripts/package.ts linux",
+    "dist:mac": "bun scripts/package.ts mac",
+    "dist:win": "bun scripts/package.ts win",
+    "typecheck": "tsc -p scripts/tsconfig.json",
+    "test": "cargo test --locked",
     "test:native": "bun scripts/test-native.ts"
   },
-  "dependencies": {
-    "@tauri-apps/api": "^2.12.5",
-    "@tauri-apps/plugin-dialog": "^2.8.4",
-    "pdfjs-dist": "^6.5.438"
-  },
   "devDependencies": {
-    "@playwright/test": "^1.65.1",
-    "@tauri-apps/cli": "^2.12.6",
     "@types/bun": "^1.4.5",
-    "esbuild": "^0.28.2",
+    "icon-gen": "^6.0.0",
     "typescript": "^7.0.2"
   }
 }

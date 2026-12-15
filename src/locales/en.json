@@ -74,6 +74,8 @@
   "pages": "Pages",
   "find": "Find",
   "contents": "Contents",
+  "unableToCopy": "Unable to copy text",
+  "clearFind": "Clear search",
   "searchText": "Search text",
   "enterSearchText": "Enter text to search",
   "previousMatch": "Previous match",

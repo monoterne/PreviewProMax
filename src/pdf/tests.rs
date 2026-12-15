@@ -1,0 +1,380 @@
+use super::*;
+use std::time::{Duration, Instant};
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native/viewer.pdf")
+}
+
+fn key(page: usize) -> RenderKey {
+    RenderKey {
+        page,
+        width: 500,
+        rotation: 0,
+        dark: false,
+        invert_images: false,
+        thumbnail: false,
+    }
+}
+
+fn next(events: &Receiver<Event>) -> Event {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match events.try_recv() {
+            Ok(event) => return event,
+            Err(async_channel::TryRecvError::Empty) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(1))
+            }
+            Err(error) => panic!("Missing worker response: {error}"),
+        }
+    }
+}
+
+fn opened(events: &Receiver<Event>) -> Info {
+    match next(events) {
+        Event::Opened(info) => info,
+        other => panic!("Expected open, got {other:?}"),
+    }
+}
+
+fn render(engine: &Engine, events: &Receiver<Event>, key: RenderKey) -> Raster {
+    engine.request(vec![key]);
+    match next(events) {
+        Event::Rendered(raster) => {
+            assert_eq!(raster.key, key);
+            assert_eq!(
+                raster.bgra.len(),
+                (raster.width * raster.height * 4) as usize
+            );
+            raster
+        }
+        other => panic!("Expected rendered page, got {other:?}"),
+    }
+}
+
+#[test]
+fn reference_fixture() {
+    let (engine, events) = Engine::open(fixture());
+    let info = opened(&events);
+    assert_eq!(info.pages.len(), 24);
+    assert_eq!(&info.pages[..2], &[[612., 792.], [500., 792.]]);
+    assert_eq!(info.fingerprint, "08efceef948e5f1b6351aa1bdc83d71d");
+    let chapter = &info.outline[0];
+    assert_eq!(chapter.title, "Chapter one");
+    assert_eq!(chapter.page, Some(5));
+    assert!(chapter.open);
+    let section = &chapter.children[0];
+    assert_eq!(section.page, Some(12));
+    let position = section.position.unwrap();
+    assert!((position[0] - 32. / 500.).abs() < 0.001);
+    assert!((position[1] - 652. / 792.).abs() < 0.001);
+    let raster = render(&engine, &events, key(1));
+    assert_eq!(raster.links.len(), 2);
+    assert!(
+        raster
+            .links
+            .iter()
+            .any(|link| link.target == Target::Page(12) && link.position == Some(position))
+    );
+    assert!(
+        raster
+            .links
+            .iter()
+            .any(|link| link.target == Target::Url("https://example.org/".into()))
+    );
+    let text = raster.text.unwrap();
+    assert_eq!(
+        text.copy(0..text.glyphs.len()),
+        "Page 1\nalpha target\nbeta target\nsplit\ntarget\ninter-\nnational"
+    );
+    let range = text.legacy_range(1, 6, 2, 4).unwrap();
+    assert_eq!(text.copy(range.clone()), "target\nbeta");
+    assert_eq!(text.rects(range.clone()).len(), 2);
+    let [x0, y0, x1, y1] = text.glyphs[range.start].rect;
+    assert_eq!(
+        text.nearest([(x0 + x1) / 2., (y0 + y1) / 2.]),
+        Some(range.start)
+    );
+}
+
+#[test]
+fn search_preserves_occurrences_and_line_breaks() {
+    let (engine, events) = Engine::open(fixture());
+    opened(&events);
+    let search = |id, query: &str| {
+        engine.find(id, query.into());
+        match next(&events) {
+            Event::Found(actual, hits) if actual == id => hits,
+            other => panic!("Expected query {id}, got {other:?}"),
+        }
+    };
+    let hits = search(1, "TÁRGET");
+    assert_eq!(hits.len(), 72);
+    for (index, hit) in hits.iter().enumerate() {
+        assert_eq!(hit.page, index / 3 + 1);
+        assert_eq!(hit.occurrence, index % 3 + 1);
+        assert_eq!(&hit.snippet[hit.matched.clone()], "target");
+        assert_eq!(hit.rects.len(), 1);
+    }
+    for (query, expected) in [
+        ("split   target", "split target"),
+        ("international", "inter- national"),
+    ] {
+        let hits = search(2, query);
+        assert_eq!(hits.len(), 24);
+        assert_eq!(&hits[0].snippet[hits[0].matched.clone()], expected);
+        assert_eq!(hits[0].rects.len(), 2);
+    }
+    let rotated = render(
+        &engine,
+        &events,
+        RenderKey {
+            rotation: 90,
+            ..key(1)
+        },
+    );
+    let text = rotated.text.unwrap();
+    assert_eq!(text.rects(hits[0].range.clone()), hits[0].rects);
+    assert!(search(3, "no-such-word").is_empty());
+}
+
+#[test]
+fn dark_pages_and_thumbnails_keep_image_colors_at_all_rotations() {
+    let (engine, events) = Engine::open(fixture());
+    opened(&events);
+    for (rotation, thumbnail) in [(0, false), (90, false), (180, true), (270, true)] {
+        let mut key = RenderKey {
+            rotation,
+            thumbnail,
+            ..key(2)
+        };
+        let draw = |request| {
+            let raster = render(&engine, &events, request);
+            assert_eq!(raster.text.is_none(), thumbnail);
+            assert_eq!(raster.height, if rotation % 180 == 0 { 792 } else { 316 });
+            let middle = ((raster.height / 2 * raster.width + raster.width / 2) * 4) as usize;
+            (
+                raster.bgra[..4].to_vec(),
+                raster.bgra[middle..middle + 4].to_vec(),
+            )
+        };
+        let red = [0, 0, 255, 255];
+        let (paper, image) = draw(key);
+        assert_eq!(paper, [255; 4]);
+        assert_eq!(image, red);
+        key.dark = true;
+        let (paper, image) = draw(key);
+        assert_eq!(paper, [40, 36, 35, 255]);
+        assert_eq!(image, red);
+        key.invert_images = true;
+        let (_, image) = draw(key);
+        assert_ne!(image, red);
+    }
+}
+
+#[test]
+fn raster_cap_and_cancellation() {
+    let document = open_document(&fixture()).unwrap();
+    let pages = [[612., 792.]];
+    let large = RenderKey {
+        width: u32::MAX,
+        ..key(1)
+    };
+    let turns = std::cell::Cell::new(0);
+    let result = raster::render(&document, &pages, large, || {
+        turns.set(turns.get() + 1);
+        turns.get() < 3
+    });
+    assert!(result.is_err());
+    assert_eq!(turns.get(), 3);
+    let raster = raster::render(&document, &pages, large, || true).unwrap();
+    assert!(raster.width * raster.height <= 8_000_000);
+    assert!(raster.width > 2000);
+    assert_eq!(
+        raster.bgra.len(),
+        (raster.width * raster.height * 4) as usize
+    );
+}
+
+#[test]
+fn encrypted_retry_and_superseded_work() {
+    use mupdf::pdf::{Encryption, PdfWriteOptions};
+    let mut file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+    let mut options = PdfWriteOptions::default();
+    options
+        .set_encryption(Encryption::Aes256)
+        .set_owner_password("owner")
+        .set_user_password("reader");
+    open_document(&fixture())
+        .unwrap()
+        .write_to_with_options(&mut file, options)
+        .unwrap();
+    let (engine, events) = Engine::open(file.path().to_owned());
+    assert!(matches!(next(&events), Event::Password { wrong: false }));
+    engine.password("incorrect".into());
+    assert!(matches!(next(&events), Event::Password { wrong: true }));
+    engine.request(vec![key(1), key(2)]);
+    engine.request(vec![key(24)]);
+    engine.find(1, "target".into());
+    engine.find(2, "Page 24".into());
+    engine.password("reader".into());
+    assert_eq!(opened(&events).pages.len(), 24);
+    assert!(matches!(next(&events), Event::Rendered(raster) if raster.key == key(24)));
+    assert!(
+        matches!(next(&events), Event::Found(2, hits) if hits.len() == 1 && hits[0].page == 24)
+    );
+    drop(engine);
+    assert!(events.is_closed());
+}
+
+#[test]
+fn failed_open_and_blocked_schemes() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let (_engine, events) = Engine::open(file.path().to_owned());
+    assert!(matches!(next(&events), Event::Failed(_)));
+    for uri in [
+        "relative/path",
+        "data:text/html,test",
+        "file:///tmp/x",
+        "javascript:void(0)",
+        "shell:test",
+    ] {
+        assert_eq!(document::external(uri), None);
+    }
+    for uri in [
+        "https://example.org/",
+        "http://example.org/",
+        "ftp://example.org/",
+        "mailto:hello@example.org",
+        "tel:1234",
+    ] {
+        assert_eq!(document::external(uri).as_deref(), Some(uri));
+    }
+}
+
+#[test]
+fn legacy_offsets_are_utf16_not_bytes_or_glyph_counts() {
+    let text = PageText {
+        glyphs: "Č𐐷č"
+            .chars()
+            .map(|ch| Glyph {
+                ch,
+                rect: [0.; 4],
+                line: 0,
+            })
+            .collect(),
+    };
+    assert_eq!(text.legacy_range(0, 1, 0, 3), Some(1..2));
+    assert!(text.legacy_range(0, 1, 0, 2).is_none());
+    assert!(text.legacy_range(1, 0, 1, 1).is_none());
+}
+
+/// Measure raster delivery without UI scheduling or a retained page cache.
+/// Set PPM_BENCH_PDF to another synthetic document and PPM_BENCH_THEME to
+/// "dark" or "invert" for the two dark paper modes.
+#[test]
+#[ignore = "manual release throughput measurement"]
+fn raster_throughput() {
+    let path = std::env::var_os("PPM_BENCH_PDF")
+        .map(PathBuf::from)
+        .unwrap_or_else(fixture);
+    let theme = std::env::var("PPM_BENCH_THEME").unwrap_or_else(|_| "light".into());
+    let start = Instant::now();
+    let (engine, events) = Engine::open(path);
+    let count = opened(&events).pages.len();
+    let requested = Instant::now();
+    engine.request(
+        (1..=count)
+            .map(|page| RenderKey {
+                width: 1200,
+                dark: theme != "light",
+                invert_images: theme == "invert",
+                ..key(page)
+            })
+            .collect(),
+    );
+    let mut previous = requested;
+    let mut intervals = Vec::new();
+    for page in 1..=count {
+        let Event::Rendered(raster) = events.recv_blocking().unwrap() else {
+            panic!("Raster failed")
+        };
+        assert_eq!(raster.key.page, page);
+        let now = Instant::now();
+        intervals.push((now - previous).as_secs_f64() * 1000.);
+        previous = now;
+    }
+    let elapsed = previous - requested;
+    let first = intervals[0] + (requested - start).as_secs_f64() * 1000.;
+    intervals.sort_by(f64::total_cmp);
+    eprintln!(
+        "{count} pages, {theme}: first {first:.2} ms including open, {:.1} pages/s, p50 {:.2} ms, p95 {:.2} ms",
+        count as f64 / elapsed.as_secs_f64(),
+        intervals[count / 2],
+        intervals[count * 95 / 100]
+    );
+}
+
+#[test]
+fn short_pdfs_use_the_original_js_fingerprint_and_intrinsic_rotation() {
+    // Measured with the reference PDF.js build. An absent, truncated or
+    // all-zero first ID falls back to the zero-padded original document.
+    for (id, expected) in [
+        ("", "30ae6da38ce19fb24d8229c24930c4e3"),
+        ("abab", "ff45ca3a13577b1556b93bf3740229bd"),
+        (
+            "00000000000000000000000000000000",
+            "9a693924b71922a9ba675e98306a5555",
+        ),
+        (
+            "00deadbeef0011223344556677889900",
+            "00deadbeef0011223344556677889900",
+        ),
+    ] {
+        let pdf = format!(
+            concat!(
+                "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+                "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+                "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 200] /Rotate 90 >>\nendobj\n",
+                "xref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n",
+                "trailer\n<< /Root 1 0 R /Size 4 /ID [<{}><11111111111111111111111111111111>] >>\n",
+                "startxref\n197\n%%EOF\n"
+            ),
+            id
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("Příloha пример.pdf");
+        std::fs::write(&path, &pdf).unwrap();
+        let (engine, events) = Engine::open(path.clone());
+        let info = opened(&events);
+        assert_eq!(info.pages, [[200., 100.]]);
+        assert_eq!(info.fingerprint, expected);
+        let raster = render(&engine, &events, key(1));
+        assert_eq!(raster.height, 250);
+        assert!(raster.text.unwrap().glyphs.is_empty());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), pdf);
+    }
+}
+
+#[test]
+fn copy_includes_offscreen_pages_and_reversed_ranges_without_rasters() {
+    let (engine, events) = Engine::open(fixture());
+    opened(&events);
+    engine.copy(1, (1, 0), (24, usize::MAX));
+    let Event::Copied(1, content) = next(&events) else {
+        panic!("Copy all failed")
+    };
+    assert!(content.starts_with("Page 1\nalpha target"));
+    assert!(content.contains("Destination heading\nPage 13"));
+    assert!(content.contains("Page 24\nalpha target"));
+    assert_eq!(content.matches("target").count(), 72);
+    engine.copy(2, (2, 5), (1, 6));
+    let Event::Copied(2, part) = next(&events) else {
+        panic!("Reversed copy failed")
+    };
+    assert_eq!(
+        part,
+        "alpha target\nbeta target\nsplit\ntarget\ninter-\nnational\nPage 2"
+    );
+    engine.copy(3, (0, 0), (1, usize::MAX));
+    assert!(matches!(next(&events), Event::CopyFailed(3, _)));
+}

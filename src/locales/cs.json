@@ -75,6 +75,8 @@
   "pages": "Stránky",
   "find": "Hledat",
   "contents": "Obsah",
+  "unableToCopy": "Text nelze zkopírovat",
+  "clearFind": "Vymazat hledání",
   "searchText": "Hledaný text",
   "enterSearchText": "Zadejte hledaný text",
   "previousMatch": "Předchozí výsledek",

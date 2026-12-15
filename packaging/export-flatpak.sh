@@ -41,18 +41,20 @@ META
 install -Dm755 "$work/deb/usr/bin/preview-pro-max" "$app/files/bin/$id"
 desktop="$app/files/share/applications/$id.desktop"
 install -Dm644 "$work/deb/usr/share/applications/preview-pro-max.desktop" "$desktop"
-# GTK derives the Wayland app ID from argv[0]. Match the exported desktop ID.
-sed -i -e "s/^Exec=preview-pro-max /Exec=$id /" -e "s/^Icon=preview-pro-max$/Icon=$id/" \
+# GPUI uses FLATPAK_ID for the desktop identity. Forward files through the portal.
+sed -i -e "s/^Exec=preview-pro-max %F$/Exec=$id %F/" -e "s/^Icon=preview-pro-max$/Icon=$id/" \
   -e "s/^StartupWMClass=preview-pro-max$/StartupWMClass=$id/" "$desktop"
 for icon in "$work/deb"/usr/share/icons/hicolor/*/apps/preview-pro-max.png; do
   size=$(basename "$(dirname "$(dirname "$icon")")")
   install -Dm644 "$icon" "$app/files/share/icons/hicolor/$size/apps/$id.png"
 done
-mkdir -p "$app/files/share/metainfo"
+mkdir -p "$app/files/share/metainfo" "$app/files/share/doc"
+cp -R "$work/deb/usr/share/doc/preview-pro-max" "$app/files/share/doc/$id"
 cat > "$app/files/share/metainfo/$id.metainfo.xml" <<META
 <component type="desktop-application">
   <id>$id</id>
   <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
   <name>Preview Pro Max</name>
   <summary>Read, search and annotate PDFs</summary>
   <description><p>Open PDFs in tabs, navigate outlines, find text and add annotations.</p></description>
@@ -65,7 +67,7 @@ catalog="$app/files/share/app-info"
 appstreamcli compose --no-net --prefix=/ --origin="$id" --data-dir="$catalog/xmls" \
   --icons-dir="$catalog/icons/flatpak" "$app/files"
 flatpak build-finish --command="$id" --share=ipc --socket=wayland \
-  --socket=fallback-x11 --device=dri --env=GTK_USE_PORTAL=1 "$app"
+  --socket=fallback-x11 --device=dri "$app"
 flatpak build-export --arch="$arch" --gpg-sign="$key" "$repo" "$app" stable
 flatpak build-update-repo --gpg-sign="$key" "$repo"
 install -m644 "$work/public.gpg" "$channel/release.gpg"

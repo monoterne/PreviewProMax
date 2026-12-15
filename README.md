@@ -1,15 +1,15 @@
 <div align="center">
-  <img src="src-tauri/icons/128x128@2x.png" alt="Preview Pro Max logo" width="128" height="128">
+  <img src="packaging/icons/128x128@2x.png" alt="Preview Pro Max logo" width="128" height="128">
   <h1>Preview Pro Max</h1>
 </div>
 
-A desktop PDF viewer for macOS, Windows, and Linux, built with Tauri and [Mozilla PDF.js](https://mozilla.github.io/pdf.js/) (Apache 2.0).
+A desktop PDF viewer for macOS, Windows, and Linux built with [GPUI](https://github.com/zed-industries/gpui) and [MuPDF](https://mupdf.com/). The native viewer is distributed under the [GNU AGPLv3 or later](LICENSE). See [third-party notices](NOTICE).
 
 ## Install and update
 
-**macOS** (Apple Silicon, macOS 11 or later)
+These channels install the latest published release. To try the native rewrite before release, [build from source](#build).
 
-On Big Sur, install the available Safari updates for the system webview.
+**macOS** (Apple Silicon, macOS 15 or later for the native viewer)
 
 ```sh
 brew tap monoterne/preview-pro-max
@@ -41,57 +41,36 @@ flatpak run com.previewpromax.viewer
 
 To update, run `flatpak update --user com.previewpromax.viewer`.
 
-## Development
-
-Install [Bun](https://bun.sh/) and the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/).
-
-```sh
-bun install
-bun run dev
-bun run dev --config src-tauri/tauri.macos.legacy.conf.json # macOS legacy build
-```
-
 ## Build
 
+Install [Rust stable](https://rustup.rs/), [Bun](https://bun.sh/) and a C++ toolchain with libclang. Use Xcode Command Line Tools on macOS, Visual Studio C++ Build Tools, Windows SDK, LLVM and NSIS on Windows, or the [Linux build packages](.github/workflows/build.yml) on Ubuntu.
+
 ```sh
-bun run typecheck
-bun run dist:mac # macOS .app
-bun run dist:mac --config src-tauri/tauri.macos.legacy.conf.json --target aarch64-apple-darwin # macOS legacy build
-bun run dist:linux # Linux .deb and .rpm
-bun run dist:win # Windows NSIS installer and portable .exe
+bun install --frozen-lockfile
+bun run dev
+bun run dist:mac            # .app and ZIP, adaptive icon on macOS 26+
+bun run dist:mac legacy     # macOS 15 icon
+bun run dist:linux          # .deb and .rpm
+bun run dist:win            # NSIS installer and portable .exe
 ```
 
-Build outputs go to `src-tauri/target/release/bundle/`. The Windows portable build is `src-tauri/target/release/preview-pro-max.exe` and requires WebView2. The NSIS installer can install WebView2.
+Run the distribution command for your host. Downloads appear in `target/release/bundle/`. The [publishing guide](packaging/README.md) covers release sources and package channels.
 
-GitHub Actions publishes the platform downloads. On macOS 15 or earlier, extract `PreviewProMax-mac-legacy.app.zip`.
-
-| Windows architecture | CI artifact | Portable executable |
-| --- | --- | --- |
-| x64 | `preview-pro-max-win` | `PreviewProMax-portable.exe` |
-| ARM64 | `preview-pro-max-win-arm64` | `PreviewProMax-arm64-portable.exe` |
-
-Each Windows artifact includes an NSIS `-setup.exe` installer.
-
-On x86-64 Linux, extract the artifact and run the install command from that directory.
-
-| Distribution | CI artifact | Install |
-| --- | --- | --- |
-| Ubuntu 24.04 | `preview-pro-max-linux` | `sudo apt install ./*.deb` |
-| Fedora 44 | `preview-pro-max-linux-fedora` | `sudo dnf install ./*.rpm` |
+| GitHub Actions artifact | Contents |
+| --- | --- |
+| `PreviewProMax-mac-legacy.app.zip` | macOS 15 app |
+| `preview-pro-max-mac-adaptive` | macOS 26+ app ZIP |
+| `preview-pro-max-win`, `preview-pro-max-win-arm64` | `-setup.exe` and `-portable.exe` |
+| `preview-pro-max-linux`, `preview-pro-max-linux-arm64` | Ubuntu 24.04 · `sudo apt install ./*.deb` |
+| `preview-pro-max-linux-fedora`, `preview-pro-max-linux-arm64-fedora` | Fedora 44 · `sudo dnf install ./*.rpm` |
 
 ## Tests
 
 ```sh
-bun test
-bunx playwright install webkit chromium
-bun run test:ui
-```
-
-On macOS, also run the native webview test.
-
-```sh
-bun run build:web
-bun run test:native
+bun run typecheck
+bun run test
+bun run build
+bun run test:native         # requires a desktop with graphics support
 ```
 
 ## Keyboard shortcuts

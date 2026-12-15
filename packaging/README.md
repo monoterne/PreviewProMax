@@ -2,9 +2,13 @@
 
 All three channels follow versioned releases. Users receive a new build when the maintainer publishes it to their channel and their package manager checks for updates.
 
+## Source and notices
+
+Build from a clean versioned commit. Attach the workflow's `PreviewProMax-source.tar.gz` beside all downloads on the release. `packaging/source.sh` combines the committed sources with locked Rust dependencies and a Cargo configuration for building without network access. Check the extracted archive with `cargo build --offline --locked --release` using an installed Rust toolchain, C++ tools and libclang. Keep the licenses, `NOTICE` and `THIRD-PARTY.txt.gz` with the downloads. Retain the matching source for each distributed version.
+
 ## Homebrew
 
-1. Build the two Apple silicon app ZIPs from the same versioned source using the legacy and adaptive macOS configurations in the desktop workflow. Verify each extracted app with `codesign --verify --deep --strict`.
+1. Build the two Apple silicon app ZIPs from the same versioned source using `bun run dist:mac legacy` and `bun run dist:mac adaptive` in the desktop workflow. Verify each extracted app with `codesign --verify --deep --strict`.
 2. Attach `PreviewProMax-mac-legacy.app.zip` and `PreviewProMax-mac-adaptive.app.zip` to the upstream GitHub release tagged `vVERSION`. Keep versioned assets immutable so existing cask checksums continue to verify.
 3. Clone or update the tap. From the application source checkout, run the helper with the version, ZIP directory and tap checkout.
 
@@ -16,7 +20,7 @@ Review the version and both SHA-256 values, commit the updated cask and push it 
 
 ## WinGet
 
-Attach both Windows NSIS installers to the stable GitHub release. Update the [WinGet distribution repository](https://github.com/monoterne/preview-pro-max-winget) and run its manifest generator with the release tag.
+Attach both Windows NSIS installers to the stable GitHub release as `Preview_Pro_Max_VERSION_x64-setup.exe` and `Preview_Pro_Max_VERSION_arm64-setup.exe`. Before the first native release, update the license and viewer description in the [WinGet generator](https://github.com/monoterne/preview-pro-max-winget/blob/main/publish.ts) to reflect AGPL-3.0-or-later, GPUI and MuPDF. Run the generator in that repository with the release tag.
 
 ```sh
 bun run publish.ts vVERSION

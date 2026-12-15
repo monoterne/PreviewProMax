@@ -6,7 +6,8 @@ trap 'if [[ -n "${reopened:-}" ]]; then kill "$reopened" 2>/dev/null || true; fi
 export XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache"
 export XDG_RUNTIME_DIR="$work/runtime"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
-export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1
+unset WAYLAND_DISPLAY
+export LIBGL_ALWAYS_SOFTWARE=1 PPM_PROFILE_DIR="$work/profile"
 desktop='/usr/share/applications/preview-pro-max.desktop'
 desktop-file-validate "$desktop"
 grep -q '^MimeType=.*application/pdf;' "$desktop"
@@ -17,7 +18,7 @@ mkdir -p "$work/other"
 cp "$fixture" "$work/first file.pdf"
 cp "$work/first file.pdf" "$work/second.pdf"
 cp "$work/first file.pdf" "$work/other/forwarded file.pdf"
-session="$XDG_CONFIG_HOME/com.previewpromax.viewer/sessions.json"
+session="$PPM_PROFILE_DIR/sessions.json"
 wait_for_tabs() {
   for ((i=0; i<120; i++)); do
     if jq -e --argjson paths "$1" --argjson after "${2:-0}" '
@@ -31,6 +32,10 @@ wait_for_tabs() {
   cat "$session" >&2 || true
   return 1
 }
+
+preview-pro-max --smoke-test
+timeout 90 preview-pro-max --ui-test "$work/ui-passed"
+grep -Fxq ok "$work/ui-passed"
 
 gio launch "$desktop" "$work/first file.pdf" "$work/second.pdf"
 timeout 60 xdotool search --sync --onlyvisible --name 'Preview Pro Max$'
@@ -61,7 +66,7 @@ window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$reopened" 
 geometry=$(xdotool getwindowgeometry --shell "$window" | sed -nE '/^(X|Y|WIDTH|HEIGHT)=/p')
 test "$geometry" = $'X=80\nY=60\nWIDTH=900\nHEIGHT=620'
 
-# Find text on the last page in the real WebKitGTK view, then verify navigation.
+# Find text on the last page in the native view, then verify navigation.
 wait_for_tabs "$all_tabs" "$last_update"
 xdotool windowfocus --sync "$window"
 xdotool key ctrl+f

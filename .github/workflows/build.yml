@@ -15,6 +15,10 @@ concurrency:
   group: desktop-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
 jobs:
   package:
     name: "ci: package ${{ matrix.target }}"
@@ -24,170 +28,134 @@ jobs:
         include:
           - os: macos-15
             target: mac-legacy
-            rust_target: aarch64-apple-darwin
-            bundles: app
-            browser: webkit
-            require_pinch: false
-            config_args: --config src-tauri/tauri.macos.legacy.conf.json
+            build: dist:mac legacy
           - os: macos-26
             target: mac-adaptive
-            rust_target: aarch64-apple-darwin
-            bundles: app
-            browser: webkit
-            require_pinch: true
+            build: dist:mac adaptive
           - os: ubuntu-24.04
             target: linux
-            rust_target: x86_64-unknown-linux-gnu
-            bundles: deb,rpm
-            browser: webkit
-            browser_args: --with-deps
+            build: dist:linux
           - os: ubuntu-24.04-arm
             target: linux-arm64
-            rust_target: aarch64-unknown-linux-gnu
-            bundles: deb
-            browser: webkit
-            browser_args: --with-deps
+            build: dist:linux
           - os: windows-2025
             target: win
-            rust_target: x86_64-pc-windows-msvc
-            bundles: nsis
-            browser: chromium
-            browser_args: --only-shell
+            build: dist:win
             pe_machine: '0x8664'
-            portable_name: PreviewProMax-portable.exe
           - os: windows-11-arm
             target: win-arm64
-            rust_target: aarch64-pc-windows-msvc
-            bundles: nsis
-            browser: chromium
-            browser_args: --only-shell
+            build: dist:win
             pe_machine: '0xAA64'
-            portable_name: PreviewProMax-arm64-portable.exe
     runs-on: ${{ matrix.os }}
-    env:
-      RELEASE_DIR: src-tauri/target/${{ matrix.rust_target }}/release
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2.2.0
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust_target }}
-      - run: bun install --frozen-lockfile
-      - run: bun --bun run typecheck
-      - run: bun test
-      - name: Install the Playwright browser
-        run: bunx --bun --no-install playwright install ${{ matrix.browser_args }} ${{ matrix.browser }}
-      - name: Install Linux build dependencies
+      - name: Install Linux build and test dependencies
         if: runner.os == 'Linux'
-        # Playwright's --with-deps already refreshed apt's package lists.
-        run: sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev desktop-file-utils weston xdotool xvfb
-      - name: Build the desktop packages
-        run: bun --bun tauri build ${{ matrix.config_args }} --target ${{ matrix.rust_target }} --bundles ${{ matrix.bundles }} -- --locked
-      - name: Test the packaged web build
-        id: browser-tests
-        env:
-          PREVIEW_PRO_MAX_USE_BUILT_WEB: '1'
-        run: bun --bun run test:ui --project=${{ matrix.browser }}
-      - name: Save browser failure reports
-        if: failure() && steps.browser-tests.outcome == 'failure'
-        uses: actions/upload-artifact@v7
-        with:
-          name: browser-failures-${{ matrix.target }}
-          path: test-results/
-          retention-days: 7
-          if-no-files-found: ignore
-      - name: Check native macOS webview
-        if: runner.os == 'macOS'
-        env:
-          PREVIEW_PRO_MAX_REQUIRE_PINCH: ${{ matrix.require_pinch }}
-        run: bun run test:native
-      - name: Package and verify the macOS download
-        if: runner.os == 'macOS'
-        shell: bash
         run: |
-          mkdir -p artifacts
-          zip="artifacts/PreviewProMax-${{ matrix.target }}.app.zip"
-          ditto -c -k --sequesterRsrc --keepParent "$RELEASE_DIR/bundle/macos/Preview Pro Max.app" "$zip"
-          unpacked=$(mktemp -d "$RUNNER_TEMP/preview-mac.XXXXXX")
-          trap 'rm -rf "$unpacked"' EXIT
-          ditto -x -k "$zip" "$unpacked"
-          app="$unpacked/Preview Pro Max.app"
-          test -x "$app/Contents/MacOS/preview-pro-max"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")" = 11.0
-          test "$(xcrun vtool -show-build "$app/Contents/MacOS/preview-pro-max" | awk '$1 == "minos" {print $2}')" = 11.0
-          test -s "$app/Contents/Resources/icon.icns"
-          if [[ "${{ matrix.target }}" == mac-adaptive ]]; then
-            test -s "$app/Contents/Resources/Assets.car"
-            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$app/Contents/Info.plist")" = PreviewProMax
-          fi
-          codesign --verify --deep --strict "$app"
-      - name: Prepare desktop smoke test fixture
-        if: runner.os != 'macOS'
-        shell: bash
-        run: |
-          bun -e 'import { fixture } from "./tests/fixtures/pdf"; await Bun.write(process.argv[1], new Uint8Array(fixture()))' "$RUNNER_TEMP/preview-test.pdf"
-      - name: Test the Windows installer and portable app
+          sudo apt-get update
+          sudo apt-get install -y \
+            libclang-dev libfontconfig1-dev libxkbcommon-x11-dev libwayland-dev \
+            libxcb1-dev libx11-xcb-dev libssl-dev rpm dpkg-dev desktop-file-utils \
+            mesa-vulkan-drivers fonts-dejavu dbus-x11 xdotool xvfb weston \
+            flatpak appstream-compose ostree
+      - name: Locate the Windows SDK and LLVM
         if: runner.os == 'Windows'
         shell: pwsh
-        timeout-minutes: 5
         run: |
-          $portable = Join-Path 'artifacts' '${{ matrix.portable_name }}'
-          $installer = @(Get-ChildItem "$env:RELEASE_DIR/bundle/nsis/*-setup.exe" -File)
-          if ($installer.Count -ne 1) { throw "Expected one NSIS installer, found $($installer.Count)" }
-          New-Item -ItemType Directory -Path 'artifacts' | Out-Null
-          Copy-Item -LiteralPath "$env:RELEASE_DIR/preview-pro-max.exe" -Destination $portable
-          Copy-Item -LiteralPath $installer[0].FullName -Destination 'artifacts'
-          ./tests/native/windows.ps1 -Portable $portable -Installer (Join-Path 'artifacts' $installer[0].Name) -Machine ${{ matrix.pe_machine }}
-      - name: Test installed Ubuntu package
+          rustc -vV
+          (Get-Command clang.exe).Source
+          (Get-Command llvm-objdump.exe).Source
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run test
+      - run: bun run ${{ matrix.build }}
+
+      - name: Exercise packaged macOS viewer
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          exe="target/release/bundle/${{ matrix.target }}/Preview Pro Max.app/Contents/MacOS/preview-pro-max"
+          metal=$(swift -e 'import Metal; print(MTLCreateSystemDefaultDevice() != nil)')
+          if [[ "$metal" == true ]]; then
+            bun run test:native "$exe"
+          else
+            echo "::warning::This host has no Metal device. Exercise window rendering separately on hardware."
+            "$exe" --smoke-test
+          fi
+      - name: Test Windows installer and portable viewer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 7
+        run: |
+          $bin = 'target/release/bundle/windows'
+          Copy-Item tests/fixtures/native/viewer.pdf "$env:RUNNER_TEMP/preview-test.pdf"
+          ./tests/native/windows.ps1 -Portable (Resolve-Path "$bin/*-portable.exe").Path -Installer (Resolve-Path "$bin/*-setup.exe").Path -Machine ${{ matrix.pe_machine }}
+      - name: Test Ubuntu installation, X11 and Wayland
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y ./$RELEASE_DIR/bundle/deb/*.deb
-          dbus-run-session -- xvfb-run -a bash tests/native/linux.sh "$RUNNER_TEMP/preview-test.pdf"
+          test "$(dpkg-deb -f target/release/bundle/deb/*.deb Architecture)" = "$(dpkg --print-architecture)"
+          sudo apt-get install -y ./target/release/bundle/deb/*.deb
+          dbus-run-session -- xvfb-run -a bash tests/native/linux.sh tests/fixtures/native/viewer.pdf
           dbus-run-session -- bash tests/native/wayland.sh
+      - name: Test Fedora installation
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm \
+            --mount "type=bind,src=$PWD/target/release/bundle/rpm,dst=/packages,readonly" \
+            --mount "type=bind,src=$PWD/tests/native/linux.sh,dst=/smoke-test.sh,readonly" \
+            --mount "type=bind,src=$PWD/tests/fixtures/native/viewer.pdf,dst=/fixture.pdf,readonly" \
+            registry.fedoraproject.org/fedora:44 bash -euo pipefail -c '
+              dnf install -y /packages/*.rpm dbus-daemon desktop-file-utils jq xdotool xorg-x11-server-Xvfb \
+                xorg-x11-xauth mesa-dri-drivers mesa-vulkan-drivers google-noto-sans-vf-fonts
+              dbus-run-session -- xvfb-run -a bash /smoke-test.sh /fixture.pdf
+            '
+      - name: Test signed Flatpak export and installation
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- bash tests/native/flatpak.sh target/release/bundle/deb/*.deb
+      - name: Bundle matching source
+        if: matrix.target == 'linux'
+        run: packaging/source.sh
+      - name: Upload source
+        if: matrix.target == 'linux'
+        uses: actions/upload-artifact@v7
+        with:
+          path: target/release/bundle/PreviewProMax-source.tar.gz
+          archive: false
+          if-no-files-found: error
       - name: Upload Ubuntu package
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v7
         with:
           name: preview-pro-max-${{ matrix.target }}
-          path: ${{ env.RELEASE_DIR }}/bundle/deb/*.deb
+          path: target/release/bundle/deb/*.deb
           compression-level: 0
           if-no-files-found: error
-      - name: Test installed Fedora package
-        if: matrix.target == 'linux'
-        run: |
-          docker run --rm \
-            --mount "type=bind,src=$PWD/$RELEASE_DIR/bundle/rpm,dst=/packages,readonly" \
-            --mount "type=bind,src=$PWD/tests/native/linux.sh,dst=/smoke-test.sh,readonly" \
-            --mount "type=bind,src=$RUNNER_TEMP/preview-test.pdf,dst=/fixture.pdf,readonly" \
-            registry.fedoraproject.org/fedora:44 bash -euo pipefail -c '
-              dnf install -y /packages/*.rpm dbus-daemon desktop-file-utils jq xdotool xorg-x11-server-Xvfb mesa-dri-drivers google-noto-sans-vf-fonts
-              # Docker restricts the namespaces used by the WebKit sandbox.
-              WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 dbus-run-session -- xvfb-run -a bash /smoke-test.sh /fixture.pdf
-            '
       - name: Upload Fedora package
-        if: matrix.target == 'linux'
+        if: runner.os == 'Linux'
         uses: actions/upload-artifact@v7
         with:
-          name: preview-pro-max-linux-fedora
-          path: ${{ env.RELEASE_DIR }}/bundle/rpm/*.rpm
+          name: preview-pro-max-${{ matrix.target }}-fedora
+          path: target/release/bundle/rpm/*.rpm
           compression-level: 0
           if-no-files-found: error
       - name: Upload legacy macOS download
         if: matrix.target == 'mac-legacy'
         uses: actions/upload-artifact@v7
         with:
-          path: artifacts/PreviewProMax-mac-legacy.app.zip
+          path: target/release/bundle/mac-legacy/PreviewProMax-mac-legacy.app.zip
           archive: false
           if-no-files-found: error
-      - name: Upload Windows or adaptive macOS downloads
-        if: runner.os == 'Windows' || matrix.target == 'mac-adaptive'
+      - name: Upload adaptive macOS download
+        if: matrix.target == 'mac-adaptive'
         uses: actions/upload-artifact@v7
         with:
-          name: preview-pro-max-${{ matrix.target }}
-          path: artifacts/*
-          compression-level: ${{ runner.os == 'macOS' && '0' || '6' }}
+          name: preview-pro-max-mac-adaptive
+          path: target/release/bundle/mac-adaptive/PreviewProMax-mac-adaptive.app.zip
+          compression-level: 0
           if-no-files-found: error
       - name: Save compiled icon catalog
         if: matrix.target == 'mac-adaptive'
@@ -195,6 +163,13 @@ jobs:
         with:
           name: preview-pro-max-icon-catalog-adaptive
           path: |
-            src-tauri/icons/Assets.car
-            src-tauri/icons/catalog.json
+            packaging/icons/Assets.car
+            packaging/icons/catalog.json
+          if-no-files-found: error
+      - name: Upload Windows downloads
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: preview-pro-max-${{ matrix.target }}
+          path: target/release/bundle/windows/*
           if-no-files-found: error

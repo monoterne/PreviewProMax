@@ -1,0 +1,446 @@
+use crate::{
+    annotations::{Annotations, COLORS, Markup, Shape, Style},
+    i18n::tr,
+    sidebar,
+    storage::SavedWindow,
+    viewer::{Popup, Selection, Tab, Tool, Viewer},
+};
+use gpui::{prelude::*, *};
+
+pub const SWATCHES: [&str; 7] = ["red", "green", "blue", "yellow", "pink", "black", "white"];
+pub const WIDTHS: [&str; 3] = ["thin", "medium", "thick"];
+
+impl Viewer {
+    pub fn go(
+        &mut self,
+        page: usize,
+        pos: Option<[f32; 2]>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let height = self.view[1];
+        let tab = self.tab_mut();
+        if tab.info.is_none() {
+            return;
+        }
+        tab.layout.go(&mut tab.state, page, pos);
+        sidebar::reveal(tab, height);
+        w.focus(&self.focus, cx);
+        self.changed(cx);
+    }
+    pub fn move_hit(&mut self, step: isize, w: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.tab_mut();
+        if tab.searching {
+            tab.pending_hit = Some(step);
+            return;
+        }
+        if tab.hits.is_empty() {
+            return;
+        }
+        let current = tab
+            .state
+            .selected
+            .map(|i| i as isize)
+            .unwrap_or(if step < 0 { 0 } else { -1 });
+        let next = (current + step).rem_euclid(tab.hits.len() as isize) as usize;
+        self.select_hit(next, w, cx)
+    }
+    pub fn select_hit(&mut self, i: usize, _w: &mut Window, cx: &mut Context<Self>) {
+        let height = self.view[1];
+        let tab = self.tab_mut();
+        let Some(hit) = tab.hits.get(i) else { return };
+        let pos = hit
+            .rects
+            .first()
+            .map(|r| [(r[0] + r[2]) / 2., (r[1] + r[3]) / 2.]);
+        tab.state.selected = Some(i);
+        tab.layout.go(&mut tab.state, hit.page, pos);
+        sidebar::reveal(tab, height);
+        self.changed(cx);
+    }
+    pub fn zoom(&mut self, zoom: f32, anchor: Option<[f32; 2]>, cx: &mut Context<Self>) {
+        let view = self.view;
+        let t = self.tab_mut();
+        let Some(info) = &t.info else { return };
+        t.state.zoom = zoom.clamp(0.4, 3.);
+        t.state.fit = false;
+        t.layout.update(&info.pages, &mut t.state, view, anchor);
+        self.changed(cx);
+    }
+    pub fn edit(
+        &mut self,
+        w: &Window,
+        cx: &mut Context<Self>,
+        apply: impl FnOnce(&mut Annotations) -> anyhow::Result<bool>,
+    ) -> bool {
+        let result = self
+            .tab_mut()
+            .edits
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("annotations unavailable"))
+            .and_then(apply);
+        match result {
+            Err(e) => {
+                eprintln!("{e}");
+                self.message(tr("unableToSaveMarkup"), w, cx);
+                false
+            }
+            Ok(ok) => {
+                cx.notify();
+                ok
+            }
+        }
+    }
+    fn markup(&mut self, style: Option<Style>, w: &Window, cx: &mut Context<Self>) {
+        let mut items = Vec::new();
+        if let Some(sel) = self.selection {
+            for (&page, text) in &self.tab().text {
+                if let Some(range) = sel.range(page, text.glyphs.len()) {
+                    let rects = text.rects(range.clone());
+                    items.push(Markup {
+                        page,
+                        style: style.unwrap_or_default(),
+                        rects,
+                        range: Some(range),
+                        ..Default::default()
+                    })
+                }
+            }
+        }
+        if items.is_empty() {
+            self.message(tr("selectTextFirst"), w, cx);
+            return;
+        }
+        self.edit(w, cx, |edits| {
+            if style.is_some() {
+                edits.mark(items)
+            } else {
+                edits.remove(&items)
+            }
+        });
+        self.popup = None;
+        self.selection = None;
+    }
+    fn copy(&mut self, cx: &mut App) {
+        let Some(sel) = self.selection else { return };
+        let tab = self.tab_mut();
+        tab.copy_id += 1;
+        if sel.start.0 != sel.end.0 || !tab.text.contains_key(&sel.start.0) {
+            tab.engine
+                .as_ref()
+                .unwrap()
+                .copy(tab.copy_id, sel.start, sel.end);
+            return;
+        }
+        let mut pages = self.tab().text.iter().collect::<Vec<_>>();
+        pages.sort_by_key(|(p, _)| **p);
+        let text = pages
+            .into_iter()
+            .filter_map(|(&p, t)| sel.range(p, t.glyphs.len()).map(|r| t.copy(r)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+    fn pick(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let choice = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(tr("open").into()),
+        });
+        cx.spawn_in(w, async move |v, cx| {
+            let result = choice.await;
+            let _ = v.update_in(cx, |v, w, cx| match result {
+                Ok(Ok(Some(paths))) => v.open_paths(paths, w, cx),
+                Ok(Ok(None)) => {}
+                _ => v.message(tr("unableToOpenFile"), w, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn command(&mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.modal.is_some() {
+            match name {
+                "cancel" => self.finish_open(w, cx),
+                "open" => self.submit(w, cx),
+                _ => {}
+            }
+            return;
+        }
+        let doc = self.tab().info.is_some();
+        let page = self.tab().state.page;
+        let zoom = self.tab().state.zoom;
+        let h = self.view[1];
+        match name {
+            "newTab" => {
+                self.tabs.push(Tab::default());
+                self.activate(self.tabs.len() - 1, w, cx);
+            }
+            "newWindow" => crate::open_window(SavedWindow::default(), vec![], None, cx),
+            "closeTab" => self.close_tab(self.active, w, cx),
+            "closeWindow" => {
+                self.closing(w, cx);
+                w.remove_window();
+                return;
+            }
+            "open" => self.pick(w, cx),
+            "darkMode" | "lightPages" | "invertImages" => {
+                let mut prefs = self.store.preferences();
+                match name {
+                    "darkMode" => prefs.dark = Some(!self.dark),
+                    "lightPages" if self.dark => prefs.light_pages = !prefs.light_pages,
+                    "invertImages" if self.dark_paper => prefs.invert_images = !prefs.invert_images,
+                    _ => return,
+                }
+                if let Err(e) = self.store.save_preferences(prefs) {
+                    eprintln!("{e}");
+                }
+                self.appearance(w);
+            }
+            _ if !doc => return,
+            "copy" => self.copy(cx),
+            "selectAll" => {
+                self.selection = Some(Selection {
+                    start: (1, 0),
+                    end: (self.tab().info.as_ref().unwrap().pages.len(), usize::MAX),
+                });
+            }
+            "toggleSidebar" => {
+                self.tab_mut().state.sidebar = !self.tab().state.sidebar;
+                w.focus(&self.focus, cx);
+            }
+            "pages" | "contents" | "find" => {
+                let t = self.tab_mut();
+                t.state.sidebar = true;
+                t.state.panel = if name == "find" { "search" } else { name }.into();
+                sidebar::reveal(t, h);
+                if name == "find" {
+                    self.search.update(cx, |i, cx| i.select(w, cx));
+                } else {
+                    w.focus(&self.focus, cx);
+                }
+            }
+            "clearFind" => self.search.update(cx, |i, cx| {
+                i.set(String::new(), w, cx);
+                i.select(w, cx);
+            }),
+            "previousMatch" => self.move_hit(-1, w, cx),
+            "nextMatch" => self.move_hit(1, w, cx),
+            "previousPage" => self.go(page.saturating_sub(1), None, w, cx),
+            "nextPage" => self.go(page + 1, None, w, cx),
+            "pageNumber" => self.number.update(cx, |i, cx| i.select(w, cx)),
+            "zoomIn" => self.zoom(zoom + 0.15, None, cx),
+            "zoomOut" => self.zoom(zoom - 0.15, None, cx),
+            "fitWidth" => self.tab_mut().state.fit = true,
+            "rotatePages" => {
+                self.tab_mut().state.rotation = (self.tab().state.rotation + 90) % 360;
+            }
+            "drawingTools" | "highlighter" | "lineWidth" => {
+                let popup = match name {
+                    "highlighter" => Popup::Markup,
+                    "lineWidth" => Popup::Width,
+                    _ => Popup::Drawing,
+                };
+                self.popup = if self.popup == Some(popup) {
+                    if popup == Popup::Width {
+                        Some(Popup::Drawing)
+                    } else {
+                        None
+                    }
+                } else {
+                    Some(popup)
+                };
+            }
+            "pencil" | "rectangle" | "circle" | "eraser" | "doneDrawing" => {
+                let tool = match name {
+                    "pencil" => Some(Tool::Draw(Shape::Pencil)),
+                    "rectangle" => Some(Tool::Draw(Shape::Rectangle)),
+                    "circle" => Some(Tool::Draw(Shape::Circle)),
+                    "eraser" => Some(Tool::Erase),
+                    _ => None,
+                };
+                self.stroke = None;
+                self.tool = if self.tool == tool { None } else { tool };
+                self.popup = None;
+                w.focus(&self.focus, cx);
+            }
+            "resetColor" => {
+                self.color = None;
+                self.popup = None;
+            }
+            "undo" | "redo" => {
+                let undo = name == "undo";
+                if self.edit(
+                    w,
+                    cx,
+                    |edits| if undo { edits.undo() } else { edits.redo() },
+                ) {
+                    self.message(tr(if undo { "editUndone" } else { "editRedone" }), w, cx);
+                }
+            }
+            "underline" => self.markup(Some(Style::Underline), w, cx),
+            "strikethrough" => self.markup(Some(Style::Strike), w, cx),
+            "removeMarkup" => self.markup(None, w, cx),
+            _ if SWATCHES.contains(&name) => {
+                let color = COLORS[SWATCHES.iter().position(|v| *v == name).unwrap()];
+                self.color = Some(color);
+                if self.popup == Some(Popup::Markup) {
+                    self.markup(Some(Style::Highlight(color)), w, cx);
+                }
+            }
+            _ if WIDTHS.contains(&name) => {
+                self.width = match name {
+                    "thin" => 2.,
+                    "medium" => 4.,
+                    _ => 8.,
+                };
+                if self.popup == Some(Popup::Width) {
+                    self.popup = Some(Popup::Drawing);
+                }
+            }
+            _ => return,
+        }
+        self.changed(cx);
+    }
+    pub fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let k = e.keystroke.key.as_str();
+        let m = e.keystroke.modifiers;
+        let number = self.number.read(cx).focus_handle.is_focused(w);
+        let search = self.search.read(cx).focus_handle.is_focused(w);
+        if (search && self.search.read(cx).composing())
+            || (number && self.number.read(cx).composing())
+            || (self.modal.is_some() && self.password.read(cx).composing())
+        {
+            return;
+        }
+        if matches!(k, "tab" | "escape" | "f3")
+            || (k == "enter" && (number || search || self.modal.is_some()))
+        {
+            cx.stop_propagation();
+        }
+        if k == "tab" && !m.control {
+            if m.shift {
+                w.focus_prev(cx)
+            } else {
+                w.focus_next(cx)
+            }
+            return;
+        }
+        if self.modal.is_some() {
+            if !self.password.read(cx).composing() {
+                match k {
+                    "enter" => self.submit(w, cx),
+                    "escape" => self.finish_open(w, cx),
+                    _ => {}
+                }
+            }
+            return;
+        }
+        if k == "tab" && m.control {
+            let n = self.tabs.len();
+            self.activate((self.active + if m.shift { n - 1 } else { 1 }) % n, w, cx);
+            return;
+        }
+        if k == "escape" {
+            if self.popup.take().is_none() {
+                if search {
+                    self.command("pages", w, cx);
+                } else if !number {
+                    self.tool = None;
+                    self.selection = None;
+                    self.stroke = None;
+                }
+            }
+            w.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
+        if k == "enter" && number && !self.number.read(cx).composing() {
+            if let Ok(p) = self.number.read(cx).content.trim().parse() {
+                self.go(p, None, w, cx);
+            }
+            w.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
+        if k == "f3" || (k == "enter" && search && !self.search.read(cx).composing()) {
+            self.move_hit(if m.shift { -1 } else { 1 }, w, cx);
+            return;
+        }
+        if search || number || m.alt {
+            return;
+        }
+        let name = if m.platform || m.control {
+            match k {
+                "=" | "+" => "zoomIn",
+                "-" => "zoomOut",
+                _ => return,
+            }
+        } else if m.shift {
+            match k {
+                "r" => "rotatePages",
+                "backspace" => "removeMarkup",
+                "b" | "g" | "y" | "p" if self.tab().info.is_some() => {
+                    self.popup = Some(Popup::Markup);
+                    match k {
+                        "b" => "blue",
+                        "g" => "green",
+                        "p" => "pink",
+                        _ => "yellow",
+                    }
+                }
+                _ => return,
+            }
+        } else {
+            match k {
+                "b" => "toggleSidebar",
+                "t" => "pages",
+                "o" => "contents",
+                "pageup" | "left" => "previousPage",
+                "pagedown" | "right" => "nextPage",
+                "v" => "fitWidth",
+                "g" => "pageNumber",
+                "d" => "darkMode",
+                "i" => "invertImages",
+                "l" => "lightPages",
+                "a" => "drawingTools",
+                "p" => "pencil",
+                "r" => "rectangle",
+                "c" => "circle",
+                "e" => "eraser",
+                "x" => "doneDrawing",
+                "m" => "highlighter",
+                "u" => "underline",
+                "s" => "strikethrough",
+                "up" | "down" | "space" if self.tab().info.is_some() => {
+                    let dy = match k {
+                        "up" => -48.,
+                        "down" => 48.,
+                        _ => self.view[1] * 0.88,
+                    };
+                    self.scroll(0., dy, cx);
+                    return;
+                }
+                "home" if self.tab().info.is_some() => {
+                    self.go(1, None, w, cx);
+                    return;
+                }
+                "end" if self.tab().info.is_some() => {
+                    self.go(usize::MAX, None, w, cx);
+                    return;
+                }
+                _ if self.tool.is_some() || self.popup.is_some() => match k.parse::<usize>() {
+                    Ok(n @ 1..=7) => SWATCHES[n - 1],
+                    Ok(n @ (0 | 8 | 9)) => WIDTHS[(n + 2) % 10],
+                    _ => return,
+                },
+                _ => return,
+            }
+        };
+        self.command(name, w, cx);
+        cx.stop_propagation();
+    }
+}
