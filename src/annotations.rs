@@ -3,7 +3,7 @@
 use crate::{pdf::PageText, storage::Storage};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
 
 pub const COLORS: [u32; 7] = [
@@ -184,6 +184,9 @@ pub struct Annotations {
     key: String,
     revision: i64,
     layers: Layers,
+    // Keep imported pages registered even while their marks are cleared.
+    // Undo can restore them in a different tab, or in another window.
+    legacy_pages: HashSet<usize>,
     undo: VecDeque<Edit>,
     redo: Vec<Edit>,
 }
@@ -196,6 +199,7 @@ impl Annotations {
             key: fingerprint.to_owned(),
             revision: 0,
             layers: Layers::default(),
+            legacy_pages: HashSet::new(),
             undo: VecDeque::new(),
             redo: Vec::new(),
         };
@@ -208,6 +212,9 @@ impl Annotations {
     }
     pub fn markup(&self) -> &[Markup] {
         &self.layers.markup
+    }
+    pub fn legacy_pages(&self) -> &HashSet<usize> {
+        &self.legacy_pages
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
@@ -227,8 +234,11 @@ impl Annotations {
         );
         // Another window might not have extracted text for this page yet.
         for mark in &mut layers.markup {
-            if mark.legacy.is_some()
-                && mark.rects.is_empty()
+            if mark.legacy.is_none() {
+                continue;
+            }
+            self.legacy_pages.insert(mark.page);
+            if mark.rects.is_empty()
                 && let Some(old) = self
                     .markup()
                     .iter()

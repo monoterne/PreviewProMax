@@ -99,7 +99,7 @@ jobs:
         run: |
           test "$(dpkg-deb -f target/release/bundle/deb/*.deb Architecture)" = "$(dpkg --print-architecture)"
           sudo apt-get install -y ./target/release/bundle/deb/*.deb
-          dbus-run-session -- xvfb-run -a bash tests/native/linux.sh tests/fixtures/native/viewer.pdf
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" bash tests/native/linux.sh tests/fixtures/native/viewer.pdf
           dbus-run-session -- xvfb-run -a bash tests/native/wayland.sh
       - name: Test Fedora installation
         if: runner.os == 'Linux'
@@ -111,7 +111,7 @@ jobs:
             registry.fedoraproject.org/fedora:44 bash -euo pipefail -c '
               dnf install -y /packages/*.rpm dbus-daemon desktop-file-utils jq xdotool xorg-x11-server-Xvfb \
                 xorg-x11-xauth mesa-dri-drivers mesa-vulkan-drivers google-noto-sans-vf-fonts
-              dbus-run-session -- xvfb-run -a bash /smoke-test.sh /fixture.pdf
+              dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" bash /smoke-test.sh /fixture.pdf
             '
       - name: Test signed Flatpak export and installation
         if: runner.os == 'Linux'

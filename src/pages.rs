@@ -4,7 +4,7 @@ use crate::{
     annotations::{Drawing, Shape},
     chrome::Theme,
     i18n::tr,
-    layout::rotate,
+    layout::{ZoomAnchor, rotate},
     overlay::overlay,
     pdf::{RenderKey, Target},
     sidebar,
@@ -242,6 +242,7 @@ impl Viewer {
                 self.number.update(cx, |field, cx| field.set(page, w, cx));
             }
         }
+        let pinch = w.use_keyed_state(("pinch", t.id as usize), cx, |_, _| None::<ZoomAnchor>);
         let mut container = div()
             .id("viewer")
             .relative()
@@ -263,23 +264,36 @@ impl Viewer {
                 let delta = e.delta.pixel_delta(px(36.));
                 let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
                 if e.modifiers.control || e.modifiers.platform {
-                    v.zoom(
-                        v.tab().state.zoom * (dy * 0.002).exp(),
-                        Some(v.local(e.position)),
-                        cx,
-                    );
+                    let t = v.tab();
+                    let anchor = t.layout.anchor(&t.state, v.local(e.position));
+                    v.zoom(t.state.zoom * (dy * 0.002).exp(), anchor, cx);
                 } else if e.modifiers.shift && dx == 0. {
                     v.scroll(-dy, 0., cx);
                 } else {
                     v.scroll(-dx, -dy, cx);
                 }
             }))
-            .on_pinch(cx.listener(|v, e: &PinchEvent, _, cx| {
-                v.zoom(
-                    v.tab().state.zoom * (1. + e.delta),
-                    Some(v.local(e.position)),
-                    cx,
-                );
+            .on_pinch(cx.listener(move |v, e: &PinchEvent, _, cx| {
+                let t = v.tab();
+                // Repeatedly sampling the moving centroid loses the original
+                // PDF point when a gesture reverses or scrolling clamps.
+                let anchor = pinch.update(cx, |fixed, _| {
+                    if e.phase == TouchPhase::Cancelled {
+                        *fixed = None;
+                        return None;
+                    }
+                    if e.phase == TouchPhase::Started || fixed.is_none() {
+                        *fixed = t.layout.anchor(&t.state, v.local(e.position));
+                    }
+                    if e.phase == TouchPhase::Ended {
+                        fixed.take()
+                    } else {
+                        *fixed
+                    }
+                });
+                if anchor.is_some() && e.delta != 0. && e.delta.is_finite() {
+                    v.zoom(t.state.zoom * (1. + e.delta), anchor, cx);
+                }
             }));
         for n in t.layout.visible(&t.state) {
             let p = t.layout.page(n, &t.state);
@@ -402,5 +416,139 @@ impl Viewer {
             }
         }
         container.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::viewer::tests::mount;
+    use gpui::{
+        Modifiers, PinchEvent, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, point, px,
+    };
+
+    #[gpui::test]
+    fn repeated_keyboard_and_toolbar_zoom_keep_viewport_center(cx: &mut TestAppContext) {
+        let (_dir, view, cx) = mount(cx);
+        view.update_in(cx, |v, w, cx| v.go(12, None, w, cx));
+        cx.run_until_parked();
+        let (center, point, zoom) = view.read_with(cx, |v, _| {
+            let t = v.tab();
+            let center = v.view.map(|d| d / 2.);
+            (
+                center,
+                t.layout.page(12, &t.state).relative(center),
+                t.state.zoom,
+            )
+        });
+        let shortcut = if cfg!(target_os = "macos") {
+            "cmd-="
+        } else {
+            "ctrl-="
+        };
+        for step in 1..=10 {
+            if step <= 9 {
+                cx.simulate_keystrokes(shortcut);
+            } else {
+                view.update_in(cx, |v, w, cx| v.command("zoomOut", w, cx));
+            }
+            view.read_with(cx, |v, _| {
+                let t = v.tab();
+                let steps = if step <= 9 { step } else { 8 };
+                assert!((t.state.zoom - zoom - steps as f32 * 0.15).abs() < 0.001);
+                let [x, y] = t.layout.page(12, &t.state).at(point);
+                let drift = (x - center[0]).hypot(y - center[1]);
+                assert!(drift < 3., "step {step} drifted {drift} px");
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn wheel_zoom_stays_at_the_pointer(cx: &mut TestAppContext) {
+        let (_dir, view, cx) = mount(cx);
+        let at = [0.35, 0.2];
+        let (position, pointer, zoom) = view.read_with(cx, |v, _| {
+            let t = v.tab();
+            let [x, y] = t.layout.page(1, &t.state).at(at);
+            (point(px(v.side + x), px(v.top + y)), [x, y], t.state.zoom)
+        });
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(140.))),
+            modifiers: Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        view.read_with(cx, |v, _| {
+            let t = v.tab();
+            assert!(t.state.zoom > zoom);
+            let [x, y] = t.layout.page(1, &t.state).at(at);
+            assert!((x - pointer[0]).hypot(y - pointer[1]) < 3.);
+        });
+    }
+
+    #[gpui::test]
+    fn pinch_reversals_and_centroid_jitter_keep_the_same_page_anchor(cx: &mut TestAppContext) {
+        let (_dir, view, cx) = mount(cx);
+        view.update_in(cx, |v, w, cx| v.go(12, None, w, cx));
+        cx.run_until_parked();
+        let at = [0.5, 0.4];
+        let (origin, center, zoom) = view.read_with(cx, |v, _| {
+            let t = v.tab();
+            (
+                [v.side, v.top],
+                t.layout.page(12, &t.state).at(at),
+                t.state.zoom,
+            )
+        });
+        let pinch = |phase, delta, jitter: f32| PinchEvent {
+            position: point(
+                px(origin[0] + center[0] + jitter),
+                px(origin[1] + center[1] - jitter),
+            ),
+            phase,
+            delta,
+            ..Default::default()
+        };
+        cx.simulate_event(pinch(TouchPhase::Started, 0., 0.));
+        let mut previous = 1.;
+        let mut offsets = Vec::new();
+        for (scale, jitter) in [
+            (1.08, 0.),
+            (1.16, 0.),
+            (1.09, 0.),
+            (0.65, 8.),
+            (1.25, -6.),
+            (1.19, 10.),
+        ] {
+            cx.simulate_event(pinch(TouchPhase::Moved, scale / previous - 1., jitter));
+            view.read_with(cx, |v, _| {
+                let t = v.tab();
+                assert!((t.state.zoom - zoom * scale).abs() < 0.001);
+                let [x, y] = t.layout.page(12, &t.state).at(at);
+                let dx = if scale < 1. { 0. } else { x - center[0] };
+                offsets.push(dx.hypot(y - center[1]));
+            });
+            previous = scale;
+        }
+        cx.simulate_event(pinch(TouchPhase::Ended, 0., 0.));
+        assert!(offsets.iter().all(|d| *d < 3.), "{offsets:?}");
+
+        // A new gesture may already magnify in its first event. This point
+        // is off-center, so the narrow intermediate page cannot stay under it.
+        let second = [center[0] + 100., center[1] - 100.];
+        let at = view.read_with(cx, |v, _| {
+            let t = v.tab();
+            t.layout.page(12, &t.state).relative(second)
+        });
+        cx.simulate_event(pinch(TouchPhase::Started, -0.5, 100.));
+        cx.simulate_event(pinch(TouchPhase::Moved, 1.5, 80.));
+        cx.simulate_event(pinch(TouchPhase::Ended, 0., 80.));
+        view.read_with(cx, |v, _| {
+            let t = v.tab();
+            let [x, y] = t.layout.page(12, &t.state).at(at);
+            assert!((x - second[0]).hypot(y - second[1]) < 3.);
+        });
     }
 }

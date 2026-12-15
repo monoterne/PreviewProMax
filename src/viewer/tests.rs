@@ -23,10 +23,13 @@ pub(crate) fn mount(cx: &mut TestAppContext) -> (TempDir, Entity<Viewer>, &mut V
         Viewer::new(store, SavedWindow::default(), vec![path], None, w, cx)
     });
     cx.simulate_resize(size(px(960.), px(760.)));
+    // A previous-size raster remains visible until its replacement arrives.
+    // Wait for the resized frame before tests change links or keyboard focus.
     wait(&view, cx, "initial page and thumbnail", |v| {
-        v.tab().text.contains_key(&1)
-            && v.tab().image(1, false).is_some()
-            && v.tab().image(1, true).is_some()
+        let tab = v.tab();
+        tab.text.contains_key(&1)
+            && tab.image(1, true).is_some()
+            && tab.wanted.iter().all(|key| tab.rasters.contains_key(key))
     });
     (dir, view, cx)
 }
@@ -218,7 +221,17 @@ fn invalid_files_and_canceled_passwords_keep_the_active_pdf(cx: &mut TestAppCont
         .write_to_with_options(&mut file, options)
         .unwrap();
     drop(file);
-    view.update_in(cx, |v, w, cx| v.open_paths(vec![bad, encrypted], w, cx));
+    primary(cx, "f");
+    cx.simulate_keystrokes("a b");
+    view.update_in(cx, |v, w, cx| v.open_paths(vec![bad], w, cx));
+    wait(&view, cx, "rejected document", |v| v.pending.is_none());
+    cx.simulate_keystrokes("e");
+    view.update_in(cx, |v, w, cx| {
+        assert!(v.search.read(cx).focus_handle.is_focused(w));
+        assert_eq!(v.search.read(cx).content, "abe");
+        assert!(v.tool.is_none());
+        v.open_paths(vec![encrypted], w, cx);
+    });
     wait(&view, cx, "password prompt", |v| v.modal == Some(false));
     primary(cx, "o");
     assert_eq!(view.read_with(cx, |v, _| v.modal), Some(false));
@@ -227,7 +240,8 @@ fn invalid_files_and_canceled_passwords_keep_the_active_pdf(cx: &mut TestAppCont
     cx.simulate_keystrokes("r e a d e r tab");
     enter(cx);
     wait(&view, cx, "Cancel via keyboard", |v| v.pending.is_none());
-    view.read_with(cx, |v, cx| {
+    view.update_in(cx, |v, w, cx| {
+        assert!(v.search.read(cx).focus_handle.is_focused(w));
         assert!(v.modal.is_none());
         assert!(v.password.read(cx).content.is_empty());
         assert_eq!(v.tabs.len(), 1);
@@ -709,4 +723,130 @@ fn blank_tab_only_visits_available_toolbar_controls(cx: &mut TestAppContext) {
         view.update_in(cx, |v, w, _| assert!(v.tab_focus.is_focused(w)));
         cx.simulate_keystrokes("escape");
     }
+}
+
+#[gpui::test]
+fn shortcuts_survive_palette_undo_and_color_reset(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    cx.simulate_keystrokes("p 1");
+    let pt = location(&view, cx, [0.3, 0.2]);
+    cx.simulate_click(pt, Modifiers::none());
+    cx.simulate_keystrokes("a tab tab tab tab tab");
+    enter(cx);
+    view.update_in(cx, |v, w, cx| {
+        assert!(v.edits().unwrap().drawings().is_empty());
+        assert!(v.palette_focus.contains_focused(w, cx));
+        assert!(v.redo_button.is_focused(w));
+    });
+    enter(cx);
+    view.update_in(cx, |v, w, _| {
+        assert_eq!(v.edits().unwrap().drawings().len(), 1);
+        assert!(v.undo_button.is_focused(w));
+    });
+    cx.simulate_keystrokes("escape m");
+    // Focus starts on the first of seven swatches, followed by Reset.
+    cx.simulate_keystrokes("tab tab tab tab tab tab tab");
+    enter(cx);
+    view.update_in(cx, |v, w, _| {
+        assert!(v.color.is_none() && v.popup.is_none());
+        assert!(v.tools_button.is_focused(w));
+    });
+    cx.simulate_keystrokes("escape right");
+    assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 2);
+}
+
+#[gpui::test]
+fn scrolling_the_focused_result_away_keeps_shortcuts(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    primary(cx, "f");
+    cx.simulate_keystrokes("t a r g e t");
+    wait(&view, cx, "find results", |v| v.tab().hits.len() == 72);
+    cx.simulate_keystrokes("shift-enter");
+    wait(&view, cx, "final page", |v| {
+        v.tab().image(24, false).is_some()
+    });
+    view.update_in(cx, |v, w, cx| w.focus(&v.focus, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("shift-tab end");
+    assert!(view.read_with(cx, |v, _| v.tab().state.results_top > 0.));
+    cx.simulate_event(gpui::ScrollEvent {
+        position: point(px(120.), px(460.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(20000.))),
+        ..Default::default()
+    });
+    assert_eq!(view.read_with(cx, |v, _| v.tab().state.results_top), 0.);
+    cx.simulate_keystrokes("home");
+    assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 1);
+}
+
+#[gpui::test]
+fn recent_window_waits_for_an_incoming_document(cx: &mut TestAppContext) {
+    let (dir, view, cx) = mount(cx);
+    let [incoming, first, last] = ["incoming.pdf", "first.pdf", "last.pdf"].map(|file| {
+        let path = dir.path().join(file);
+        std::fs::write(&path, PDF).unwrap();
+        path
+    });
+    primary(cx, "t");
+    view.update_in(cx, |v, w, cx| {
+        v.open_paths(vec![incoming.clone()], w, cx);
+        v.restore(
+            SavedWindow {
+                tabs: [first.clone(), last.clone()]
+                    .map(|path| super::SavedTab {
+                        path,
+                        ..Default::default()
+                    })
+                    .into(),
+                active: 0,
+                frame: Some(super::WindowFrame {
+                    size: [860., 550.],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+        assert!(v.restoring.is_none());
+    });
+    wait(&view, cx, "queued restore", |v| v.pending.is_none());
+    view.update_in(cx, |v, w, _| {
+        assert_eq!(
+            v.tabs[1..]
+                .iter()
+                .map(|t| t.state.path.clone())
+                .collect::<Vec<_>>(),
+            [incoming, first.clone(), last]
+        );
+        assert_eq!(v.tab().state.path, first);
+        assert_eq!(
+            w.window_bounds().get_bounds().size,
+            size(px(860.), px(550.))
+        );
+    });
+}
+
+#[gpui::test]
+fn palette_arrow_keys_and_field_shortcuts_move_focus_without_scrolling(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    cx.simulate_keystrokes("a escape right down");
+    view.update_in(cx, |v, w, _| {
+        assert!(v.first_tool.is_focused(w));
+        assert_eq!(v.tab().state.top, 0.);
+    });
+    cx.simulate_keystrokes("escape up");
+    view.update_in(cx, |v, w, _| assert!(v.done_tool.is_focused(w)));
+    primary(cx, "f");
+    cx.simulate_keystrokes("t a r g e t escape");
+    view.read_with(cx, |v, _| {
+        assert!(v.popup.is_none());
+        assert_eq!(v.tab().state.panel, "pages");
+        assert_eq!(v.tab().state.query, "target");
+    });
+    cx.simulate_keystrokes("e a g");
+    view.update_in(cx, |v, w, cx| {
+        assert!(v.popup.is_none());
+        assert!(v.number.read(cx).focus_handle.is_focused(w));
+    });
 }

@@ -37,6 +37,13 @@ impl Rect {
 // Keep links and Find aligned with that same point during the next scroll.
 const ACTIVE_PAGE_OFFSET: f32 = 0.32;
 
+#[derive(Clone, Copy)]
+pub struct ZoomAnchor {
+    page: usize,
+    point: [f32; 2],
+    screen: [f32; 2],
+}
+
 #[derive(Default)]
 pub struct Layout {
     pages: Vec<Rect>,
@@ -128,14 +135,27 @@ impl Layout {
         t.page = page;
     }
 
-    /// The anchor is in viewport pixels. Preserve its document position across
-    /// scale and fit changes, including in mixed-size documents.
+    pub fn anchor(&self, t: &SavedTab, screen: [f32; 2]) -> Option<ZoomAnchor> {
+        if self.pages.is_empty() {
+            return None;
+        }
+        let page = self.nearest(screen[1] + t.top);
+        let point = self.page(page, t).relative(screen);
+        Some(ZoomAnchor {
+            page,
+            point,
+            screen,
+        })
+    }
+
+    /// Keep a PDF point at its original screen position, even when a temporary
+    /// loss of scroll range during a pinch prevented doing so in the last frame.
     pub fn update(
         &mut self,
         sizes: &[[f32; 2]],
         t: &mut SavedTab,
         view: [f32; 2],
-        anchor: Option<[f32; 2]>,
+        anchor: Option<ZoomAnchor>,
     ) {
         // Below 960 px the sidebar contracts from 224 to 200 px.
         let margin = if view[0] + if t.sidebar { 200. } else { 0. } <= 960. {
@@ -152,14 +172,7 @@ impl Layout {
             return;
         }
         let rotated = self.rotation_changed(t.rotation);
-        let anchor = anchor.unwrap_or([self.viewport[0] / 2., 24.]);
-        let old = if self.pages.is_empty() {
-            None
-        } else {
-            let n = self.nearest(anchor[1] + t.top);
-            let pos = self.page(n, t).relative(anchor);
-            Some((n, rotate(pos, 360 - self.rotation)))
-        };
+        let old = anchor.or_else(|| self.anchor(t, [self.viewport[0] / 2., 24.]));
         self.viewport = view;
         self.rotation = t.rotation;
         self.zoom = t.zoom;
@@ -197,14 +210,14 @@ impl Layout {
             self.go(t, saved, None);
             return;
         }
-        if let Some((n, pos)) = old {
-            let p = self.pages[n - 1];
-            let [x, y] = p.at(rotate(pos, self.rotation));
+        if let Some(anchor) = old {
+            let p = self.pages[anchor.page - 1];
+            let [x, y] = p.at(anchor.point);
             let scale = self.pan_scale(p);
             if scale > 0. {
-                t.left = (x - anchor[0]) / scale;
+                t.left = (x - anchor.screen[0]) / scale;
             }
-            t.top = y - anchor[1];
+            t.top = y - anchor.screen[1];
         }
         self.scroll(t, 0., 0.);
         if old.is_none() {
@@ -240,7 +253,8 @@ mod tests {
         let pos = layout.page(9500, &tab).relative(cursor);
         tab.fit = false;
         tab.zoom = 2.;
-        layout.update(&pages, &mut tab, viewport, Some(cursor));
+        let anchor = layout.anchor(&tab, cursor);
+        layout.update(&pages, &mut tab, viewport, anchor);
         let new = layout.page(9500, &tab).relative(cursor);
         for i in 0..2 {
             assert!((new[i] - pos[i]).abs() < 0.001);

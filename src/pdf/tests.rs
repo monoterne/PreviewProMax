@@ -139,6 +139,76 @@ fn search_preserves_occurrences_and_line_breaks() {
 }
 
 #[test]
+fn search_optional_spaces_keep_original_glyphs_and_snippets() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("punctuation.pdf");
+    let stream = r"BT /F1 20 Tf 40 700 Td (A - B code: 123) Tj
+        0 -35 Td (label:) Tj 0 -35 Td (456) Tj
+        0 -35 Td (C \320 D) Tj 0 -35 Td (C + +) Tj
+        0 -35 Td (X -- Y X - - Y X = Y X-Y) Tj
+        0 -35 Td (foo .* bar foo bar) Tj 0 -35 Td (aaa : z) Tj
+        0 -35 Td (! a ! ! a! ID : 8 id:8) Tj ET";
+    std::fs::write(&path, sample_text_pdf(stream)).unwrap();
+    let (engine, events) = Engine::open(path);
+    opened(&events);
+    let text = render(&engine, &events, key(1)).text.unwrap();
+    let search = |query: &str| {
+        engine.find(1, query.into());
+        match next(&events) {
+            Event::Found(1, hits) => hits,
+            other => panic!("Expected results for {query}, got {other:?}"),
+        }
+    };
+    // Checked against the PDF.js 6.5.438 find controller, including queries
+    // beginning and ending with punctuation. Line breaks don't count as glyphs.
+    for (query, expected, original) in [
+        ("A-B", 0..5, "A - B"),
+        ("A - B", 0..5, "A - B"),
+        ("A-", 0..3, "A -"),
+        ("-B", 2..5, "- B"),
+        ("code:123", 6..15, "code: 123"),
+        ("code: 123", 6..15, "code: 123"),
+        (":123", 10..15, ": 123"),
+        ("code:", 6..11, "code:"),
+        ("label:456", 15..24, "label:\n456"),
+        ("C—D", 24..29, "C — D"),
+        ("C++", 29..34, "C + +"),
+    ] {
+        let hits = search(query);
+        assert_eq!(hits.len(), 1, "{query}");
+        let hit = &hits[0];
+        assert_eq!(hit.range, expected, "{query}");
+        assert_eq!(hit.rects, text.rects(expected));
+        assert_eq!(text.copy(hit.range.clone()), original);
+        assert_eq!(
+            &hit.snippet[hit.matched.clone()],
+            original.replace('\n', " ")
+        );
+    }
+
+    for (query, expected) in [
+        ("X--Y", "X -- Y"),
+        ("foo.*bar", "foo .* bar"),
+        ("aa:z", "aa : z"),
+        ("!a!", "! a!"),
+    ] {
+        let hits = search(query);
+        assert_eq!(hits.len(), 1, "{query}");
+        assert_eq!(text.copy(hits[0].range.clone()), expected);
+    }
+    let hits = search("id:8");
+    assert_eq!(hits.len(), 2);
+    for (index, original) in ["ID : 8", "id:8"].iter().enumerate() {
+        assert_eq!(hits[index].occurrence, index + 1);
+        assert_eq!(text.copy(hits[index].range.clone()), *original);
+    }
+    // Explicit spaces are required. Equals is a symbol, not punctuation.
+    for query in ["X - Y", "X=Y", "foo.bar", &"C+".repeat(50_000)] {
+        assert!(search(query).is_empty(), "{query}");
+    }
+}
+
+#[test]
 fn dark_pages_and_thumbnails_keep_image_colors_at_all_rotations() {
     let (engine, events) = Engine::open(fixture());
     opened(&events);

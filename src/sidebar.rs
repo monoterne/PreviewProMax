@@ -287,6 +287,8 @@ fn scroll_area(
     let body = div()
         .id(("sidebar-body", offset as usize))
         .role(Role::TabPanel)
+        .focusable()
+        .tab_stop(false)
         .aria_label(tr(name))
         .absolute()
         .top(px(offset))
@@ -578,7 +580,7 @@ fn outline_rows(tab: &Tab, width: f32, mut visit: impl FnMut(Chapter<'_>)) -> f3
 }
 
 fn contents(
-    tab: &Tab,
+    tab: &mut Tab,
     width: f32,
     height: f32,
     theme: &Theme,
@@ -592,6 +594,12 @@ fn contents(
             "noContents"
         };
         return scroll_area(tab, height, 0., nav, theme, [tr(label)], cx).p(px(8.));
+    }
+    if tab.outline_top > 0. {
+        let bottom = outline_rows(tab, width, |_| {});
+        tab.outline_top = tab
+            .outline_top
+            .min((bottom + 16. - (height - OUTLINE_TOP)).max(0.));
     }
     let top = tab.outline_top;
     let hover = rgb(theme.hover);
@@ -642,10 +650,6 @@ fn contents(
                     .on_click(cx.listener(move |view, _, _, cx| {
                         let tab = view.tab_mut();
                         toggle_outline(tab, &path);
-                        let bottom = outline_rows(tab, width, |_| {});
-                        tab.outline_top = tab
-                            .outline_top
-                            .min((bottom + 16. - (height - OUTLINE_TOP)).max(0.));
                         view.changed(cx);
                     })),
             );
@@ -794,7 +798,7 @@ impl Viewer {
     }
 
     pub fn sidebar(
-        &self,
+        &mut self,
         width: f32,
         height: f32,
         w: &mut Window,
@@ -869,7 +873,9 @@ impl Viewer {
             "find" => self
                 .search_panel(height, &theme, &nav, w, cx)
                 .into_any_element(),
-            "contents" => contents(tab, width, height, &theme, &nav, cx).into_any_element(),
+            "contents" => {
+                contents(self.tab_mut(), width, height, &theme, &nav, cx).into_any_element()
+            }
             _ => {
                 page_panel(tab, width, height, self.dark_paper, &theme, &nav, cx).into_any_element()
             }
@@ -1078,12 +1084,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn growing_the_outline_view_restores_entries_above_the_old_offset(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{px, size};
+        let (_dir, view, cx) = crate::viewer::tests::mount(cx);
+        cx.simulate_resize(size(px(760.), px(480.)));
+        view.update_in(cx, |v, w, cx| {
+            let t = v.tab_mut();
+            t.info.as_mut().unwrap().outline = (1..=15)
+                .map(|page| Outline {
+                    title: format!("Chapter {page}"),
+                    page: Some(page),
+                    position: None,
+                    children: vec![],
+                    open: false,
+                })
+                .collect();
+            t.outline_top = 201.;
+            v.command("contents", w, cx);
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.tab().outline_top > 0.));
+        cx.simulate_resize(size(px(760.), px(860.)));
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.tab().outline_top), 0.);
+    }
+
+    #[gpui::test]
     fn rotating_a_middle_page_keeps_its_thumbnail_in_view(cx: &mut gpui::TestAppContext) {
         let (_dir, view, cx) = crate::viewer::tests::mount(cx);
         view.update_in(cx, |v, w, cx| v.go(12, None, w, cx));
         cx.run_until_parked();
         for rotation in [90, 180] {
-            cx.simulate_keystrokes("shift-r");
+            cx.simulate_keystrokes(if rotation == 90 {
+                "shift-r"
+            } else {
+                "b shift-r b"
+            });
             view.read_with(cx, |v, _| {
                 let t = v.tab();
                 assert_eq!((t.state.page, t.state.rotation), (12, rotation));

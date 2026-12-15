@@ -60,7 +60,7 @@ fn main() -> anyhow::Result<()> {
 fn start(store: Storage, paths: Vec<PathBuf>, test: Option<PathBuf>, cx: &mut App) {
     #[cfg(not(target_os = "linux"))]
     frame::migrate(&store, cx, 1.);
-    let sessions = store.restore();
+    let mut sessions = store.restore();
     cx.set_global(Profile(store));
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
@@ -68,14 +68,13 @@ fn start(store: Storage, paths: Vec<PathBuf>, test: Option<PathBuf>, cx: &mut Ap
         }
     })
     .detach();
-    if sessions.is_empty() {
-        open_window(SavedWindow::default(), paths, test, cx);
-    } else {
-        let mut incoming = Some(paths);
-        for session in sessions {
-            open_window(session, incoming.take().unwrap_or_default(), None, cx);
-        }
+    // Restore in launch order. The last window comes to the front, so give
+    // it any files requested at startup as well as the saved tabs.
+    let front = sessions.pop().unwrap_or_default();
+    for session in sessions {
+        open_window(session, Vec::new(), None, cx);
     }
+    open_window(front, paths, test, cx);
     cx.activate(true);
 }
 
@@ -101,6 +100,9 @@ fn open_window(mut session: SavedWindow, paths: Vec<PathBuf>, test: Option<PathB
     let (display_id, bounds) = frame::placement(frame.filter(|f| f.legacy.is_none()), cx);
     let options = WindowOptions {
         display_id,
+        // On macOS and Windows GPUI can keep the window hidden until the
+        // initial draw. Linux maps the surface to obtain its output scale.
+        show: cfg!(target_os = "linux"),
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(frame::minimum_size()),
         titlebar: Some(TitlebarOptions {
@@ -134,6 +136,8 @@ fn open_window(mut session: SavedWindow, paths: Vec<PathBuf>, test: Option<PathB
         if test.is_some() {
             smoke::drive_hidden_window(w, cx);
         }
+        #[cfg(not(target_os = "linux"))]
+        w.defer(cx, |w, _| w.activate_window());
         session.frame = Some(frame::capture(w, cx));
         cx.new(|cx| Viewer::new(store, session, paths, test, w, cx))
     })

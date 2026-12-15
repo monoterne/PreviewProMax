@@ -121,6 +121,17 @@ fn hint(action: &str) -> &'static str {
         "fitWidth" => "V",
         "pageNumber" => "G",
         "open" => "Mod O",
+        "submit" => "Enter",
+        "openDocuments" => "Ctrl+Tab  Ctrl+Shift+Tab",
+        "closeDocument" => "Mod W",
+        "red" => "1",
+        "green" => "2  ⇧ G",
+        "blue" => "3  ⇧ B",
+        "yellow" => "4  ⇧ Y",
+        "pink" => "5  ⇧ P",
+        "black" => "6",
+        "white" => "7",
+        "lineWidth" => "8  9  0",
         "newTab" => "Mod T",
         "newWindow" => "Mod N",
         "drawingTools" => "A",
@@ -150,7 +161,7 @@ fn hint(action: &str) -> &'static str {
 
 pub(crate) fn tooltip(
     name: &'static str,
-    title: &'static str,
+    title: impl std::fmt::Display,
     t: Theme,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let help = format!(
@@ -189,6 +200,7 @@ fn action_if(
         "redo" => "menu.redo",
         "find" => "findInDocument",
         "open" => "openPdf",
+        "submit" => "open",
         _ => name,
     };
     let title = tr(label);
@@ -202,7 +214,9 @@ fn action_if(
         .border_color(transparent_black())
         .rounded(px(12.))
         .text_color(rgb(t.text))
-        .tooltip(tooltip(name, title, t))
+        .when(name != "drawingTools", |el| {
+            el.tooltip(tooltip(name, title, t))
+        })
         .when(!enabled, |el| el.opacity(0.4).cursor_default())
         .when(enabled, |el| {
             el.focusable()
@@ -316,6 +330,15 @@ impl Viewer {
                     }),
             )
     }
+    fn tool_name(&self) -> Option<&'static str> {
+        Some(match self.tool? {
+            Tool::Draw(Shape::Pencil) => "pencil",
+            Tool::Draw(Shape::Circle) => "circle",
+            Tool::Draw(Shape::Rectangle) => "rectangle",
+            Tool::Erase => "eraser",
+        })
+    }
+
     fn toolbar(&self, width: f32, t: Theme, w: &Window, cx: &mut Context<Self>) -> Div {
         let tab = self.tab();
         let doc = tab.info.is_some();
@@ -325,12 +348,7 @@ impl Viewer {
         } else {
             16.
         };
-        let tool = match self.tool {
-            Some(Tool::Draw(Shape::Circle)) => "circle",
-            Some(Tool::Draw(Shape::Rectangle)) => "rectangle",
-            Some(Tool::Erase) => "eraser",
-            _ => "pencil",
-        };
+        let tool = self.tool_name().unwrap_or("pencil");
         let control = |name, symbol, selected: bool, enabled: bool, cx: &mut Context<Self>| {
             button(
                 name,
@@ -450,7 +468,20 @@ impl Viewer {
                                     true,
                                     cx,
                                 )
-                                .track_focus(&self.tools_button),
+                                .track_focus(&self.tools_button)
+                                .map(|el| {
+                                    let label = self
+                                        .tool_name()
+                                        .map(|name| {
+                                            tr("activeDrawingTool").replace("{tool}", tr(name))
+                                        })
+                                        .unwrap_or_else(|| tr("drawingTools").into());
+                                    el.aria_label(label.clone()).tooltip(tooltip(
+                                        "drawingTools",
+                                        label,
+                                        t,
+                                    ))
+                                }),
                             )
                             .child(control(
                                 "find",
@@ -535,6 +566,7 @@ impl Viewer {
                 w.focus(&v.tab_focus, cx);
             }))
             .aria_label(tr("openDocuments"))
+            .tooltip(tooltip("openDocuments", tr("openDocuments"), t))
             .w(px(avail))
             .h(px(40.))
             .overflow_hidden()
@@ -592,6 +624,9 @@ impl Viewer {
                 .child(
                     row()
                         .id(("close", i))
+                        .when(is_active, |el| {
+                            el.tooltip(tooltip("closeDocument", close.clone(), t))
+                        })
                         .aria_label(close)
                         .focusable()
                         .tab_stop(i == self.tab_cursor)
@@ -745,7 +780,13 @@ impl Viewer {
                     .when(name == "highlighter", |el| {
                         el.track_focus(&self.highlighter).aria_expanded(markup)
                     })
-                    .when(name == "highlighter" && markup, |el| el.bg(rgb(t.soft)))
+                    .when(name != "highlighter", |el| {
+                        el.aria_toggled((self.tool_name() == Some(name)).into())
+                    })
+                    .when(
+                        self.tool_name() == Some(name) || (name == "highlighter" && markup),
+                        |el| el.bg(rgb(t.soft)).border_color(rgb(t.strong)),
+                    )
                     .child(icon(symbol).text_color(rgb(t.text)).size(px(18.)))
                     .child(keycap(hint(name), t)),
             );
@@ -785,6 +826,9 @@ impl Viewer {
                                 edits.is_some_and(|e| e.can_undo()),
                                 cx,
                             )
+                            .when(edits.is_some_and(|e| e.can_undo()), |el| {
+                                el.track_focus(&self.undo_button)
+                            })
                             .size(px(24.)),
                         )
                         .child(
@@ -796,6 +840,9 @@ impl Viewer {
                                 edits.is_some_and(|e| e.can_redo()),
                                 cx,
                             )
+                            .when(edits.is_some_and(|e| e.can_redo()), |el| {
+                                el.track_focus(&self.redo_button)
+                            })
                             .size(px(24.)),
                         ),
                 ),
@@ -871,6 +918,7 @@ impl Viewer {
             }
             panel = panel.child(
                 action("doneDrawing", "doneDrawing", t, cx)
+                    .track_focus(&self.done_tool)
                     .h(px(32.))
                     .px(px(8.))
                     .justify_between()
@@ -940,7 +988,7 @@ impl Viewer {
                                     .child(tr("cancel")),
                             )
                             .child(
-                                action("submit", "open", t, cx)
+                                action("submit", "submit", t, cx)
                                     .track_focus(&self.submit_focus)
                                     .h(px(32.))
                                     .px(px(12.))

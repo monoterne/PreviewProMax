@@ -22,6 +22,7 @@ impl Viewer {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.popup = None;
         self.jump(page, pos, cx);
         if self.number.read(cx).edited() {
             self.reset_number(w, cx);
@@ -78,10 +79,16 @@ impl Viewer {
         sidebar::reveal(tab, height);
         self.changed(cx);
     }
-    pub fn zoom(&mut self, zoom: f32, anchor: Option<[f32; 2]>, cx: &mut Context<Self>) {
+    pub fn zoom(
+        &mut self,
+        zoom: f32,
+        anchor: Option<crate::layout::ZoomAnchor>,
+        cx: &mut Context<Self>,
+    ) {
         let view = self.view;
         let t = self.tab_mut();
         let Some(info) = &t.info else { return };
+        let anchor = anchor.or_else(|| t.layout.anchor(&t.state, view.map(|d| d / 2.)));
         t.state.zoom = zoom.clamp(0.4, 3.);
         t.state.fit = false;
         t.layout.update(&info.pages, &mut t.state, view, anchor);
@@ -171,10 +178,16 @@ impl Viewer {
         if self.modal.is_some() {
             match name {
                 "cancel" => self.finish_open(w, cx),
-                "open" => self.submit(w, cx),
+                "submit" => self.submit(w, cx),
                 _ => {}
             }
             return;
+        }
+        if matches!(
+            name,
+            "toggleSidebar" | "pages" | "contents" | "find" | "pageNumber"
+        ) {
+            self.popup = None;
         }
         let doc = self.tab().info.is_some();
         let page = self.tab().state.page;
@@ -218,7 +231,9 @@ impl Viewer {
             "toggleSidebar" => {
                 let t = self.tab_mut();
                 t.state.sidebar = !t.state.sidebar;
-                if !t.state.sidebar {
+                if t.state.sidebar {
+                    sidebar::reveal(t, h);
+                } else {
                     t.pending_hit = None;
                 }
                 w.focus(&self.focus, cx);
@@ -294,9 +309,26 @@ impl Viewer {
             "resetColor" => {
                 self.color = None;
                 self.popup = None;
+                w.focus(&self.tools_button, cx);
             }
-            "undo" => self.edit(Operation::Undo, w, cx),
-            "redo" => self.edit(Operation::Redo, w, cx),
+            "undo" | "redo" => {
+                let operation = if name == "undo" {
+                    Operation::Undo
+                } else {
+                    Operation::Redo
+                };
+                self.edit(operation, w, cx);
+                if let Some(edits) = self.edits() {
+                    if self.undo_button.is_focused(w) && !edits.can_undo() && edits.can_redo() {
+                        w.focus(&self.redo_button, cx);
+                    } else if self.redo_button.is_focused(w)
+                        && !edits.can_redo()
+                        && edits.can_undo()
+                    {
+                        w.focus(&self.undo_button, cx);
+                    }
+                }
+            }
             "underline" => self.markup(Some(Style::Underline), w, cx),
             "strikethrough" => self.markup(Some(Style::Strike), w, cx),
             "removeMarkup" => self.markup(None, w, cx),
@@ -422,7 +454,23 @@ impl Viewer {
             self.move_hit(if m.shift { -1 } else { 1 }, w, cx);
             return;
         }
-        if m.alt || (k == "space" && !self.focus.is_focused(w)) {
+        if !self.focus.is_focused(w) && matches!(k, "left" | "right" | "up" | "down" | "space") {
+            if self.tools_button.is_focused(w) && matches!(k, "up" | "down") {
+                self.popup = Some(Popup::Drawing);
+                w.focus(
+                    if k == "up" {
+                        &self.done_tool
+                    } else {
+                        &self.first_tool
+                    },
+                    cx,
+                );
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+        if m.alt {
             return;
         }
         let name = if m.platform || m.control {

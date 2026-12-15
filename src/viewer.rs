@@ -122,8 +122,14 @@ impl Selection {
         (start < end).then_some(start..end)
     }
 }
-// Keep the saved slot separate from the live tab index. A missing file
-// (or a canceled password) must not select the document after it.
+
+// The marker starts counting restored slots only after earlier opens finish.
+enum FileRequest {
+    Open(SavedTab),
+    Restore(Restore),
+}
+
+// Missing files and canceled passwords must not shift the saved selection.
 struct Restore {
     total: usize,
     active: usize,
@@ -155,6 +161,9 @@ pub struct Viewer {
     pub palette_focus: FocusHandle,
     pub tools_button: FocusHandle,
     pub first_tool: FocusHandle,
+    pub done_tool: FocusHandle,
+    pub undo_button: FocusHandle,
+    pub redo_button: FocusHandle,
     pub highlighter: FocusHandle,
     pub swatches: [FocusHandle; 7],
     pub widths: [FocusHandle; 3],
@@ -176,6 +185,7 @@ pub struct Viewer {
     pub selecting: Option<(usize, usize)>,
     pub stroke: Option<Drawing>,
     pub modal: Option<bool>,
+    before_password: Option<FocusHandle>,
     pub toast: Option<String>,
     pub top: f32,
     pub side: f32,
@@ -186,7 +196,7 @@ pub struct Viewer {
     pub test_step: usize,
     session: SavedWindow,
     serial: u64,
-    queued: VecDeque<SavedTab>,
+    queued: VecDeque<FileRequest>,
     pending: Option<Tab>,
     restoring: Option<Restore>,
     save_timer: Option<Task<()>>,
@@ -222,6 +232,21 @@ impl Viewer {
                 tab.state.results_top = 0.;
                 tab.search();
                 v.changed(cx);
+            }
+        })
+        .detach();
+        // Virtual rows and controls can disappear while they have focus.
+        // Keep keyboard events on a live element of the same view.
+        cx.on_focus_lost(w, |v, w, cx| {
+            if v.modal.is_some() {
+                w.focus(&v.password.read(cx).focus_handle.clone(), cx);
+            } else if v.popup.is_some() {
+                w.focus(&v.first_tool, cx);
+            } else {
+                w.focus(
+                    w.focus_lost_restore_target(cx).as_ref().unwrap_or(&v.focus),
+                    cx,
+                );
             }
         })
         .detach();
@@ -262,7 +287,10 @@ impl Viewer {
             async {}
         })
         .detach();
-        let queued = std::mem::take(&mut session.tabs).into();
+        let queued = std::mem::take(&mut session.tabs)
+            .into_iter()
+            .map(FileRequest::Open)
+            .collect();
         let mut v = Self {
             store,
             focus,
@@ -270,6 +298,9 @@ impl Viewer {
             palette_focus: cx.focus_handle(),
             tools_button: cx.focus_handle().tab_stop(true),
             first_tool: cx.focus_handle().tab_stop(true),
+            done_tool: cx.focus_handle().tab_stop(true),
+            undo_button: cx.focus_handle().tab_stop(true),
+            redo_button: cx.focus_handle().tab_stop(true),
             highlighter: cx.focus_handle().tab_stop(true),
             swatches: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             widths: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -295,6 +326,7 @@ impl Viewer {
             selecting: None,
             stroke: None,
             modal: None,
+            before_password: None,
             toast: None,
             top: 89.,
             side: 0.,
@@ -336,9 +368,10 @@ impl Viewer {
         self.invert = p.invert_images;
     }
     fn sync(&mut self, w: &Window, cx: &mut Context<Self>) {
-        if let Some(info) = &self.tabs[self.active].info
+        let tab = &self.tabs[self.active];
+        if let Some(info) = &tab.info
             && let Some(history) = self.histories.get_mut(&info.fingerprint)
-            && let Err(e) = history.annotations.sync()
+            && let Err(e) = history.sync(tab)
         {
             eprintln!("{e}");
             self.message(tr("unableToSaveMarkup"), w, cx);
@@ -482,17 +515,19 @@ impl Viewer {
         }
     }
     pub fn restore(&mut self, saved: SavedWindow, w: &mut Window, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
-            return;
+        if let Some(restore) = Restore::new(saved.tabs.len(), saved.active, saved.frame) {
+            self.queued.push_back(FileRequest::Restore(restore));
+            self.queued
+                .extend(saved.tabs.into_iter().map(FileRequest::Open));
         }
-        self.restoring = Restore::new(saved.tabs.len(), saved.active, saved.frame);
-        self.queued.extend(saved.tabs);
         self.next(w, cx);
     }
     pub fn open_paths(&mut self, paths: Vec<PathBuf>, w: &mut Window, cx: &mut Context<Self>) {
-        self.queued.extend(paths.into_iter().map(|path| SavedTab {
-            path,
-            ..Default::default()
+        self.queued.extend(paths.into_iter().map(|path| {
+            FileRequest::Open(SavedTab {
+                path,
+                ..Default::default()
+            })
         }));
         self.next(w, cx);
     }
@@ -500,8 +535,12 @@ impl Viewer {
         if self.pending.is_some() {
             return;
         }
-        let Some(state) = self.queued.pop_front() else {
-            return;
+        let state = loop {
+            match self.queued.pop_front() {
+                Some(FileRequest::Restore(restore)) => self.restoring = Some(restore),
+                Some(FileRequest::Open(state)) => break state,
+                None => return,
+            }
         };
         self.serial += 1;
         let id = self.serial;
@@ -531,7 +570,11 @@ impl Viewer {
         self.modal = None;
         self.password
             .update(cx, |i, cx| i.set(String::new(), w, cx));
-        w.focus(&self.focus, cx);
+        if let Some(previous) = self.before_password.take()
+            && !opened
+        {
+            w.focus(&previous, cx);
+        }
         if let Some(mut restore) = self.restoring.take() {
             if !opened {
                 restore.missing += 1;
@@ -589,16 +632,6 @@ impl Viewer {
                             }
                         }
                     }
-                    if let Some(history) = self.histories.get(&info.fingerprint) {
-                        tab.engine.as_ref().unwrap().legacy_pages(
-                            history
-                                .annotations
-                                .markup()
-                                .iter()
-                                .filter(|mark| mark.legacy.is_some())
-                                .map(|mark| mark.page),
-                        );
-                    }
                     tab.thumbnail_rows = crate::sidebar::ThumbnailRows::new(&info.pages);
                     tab.info = Some(info);
                     if !tab.state.query.is_empty() {
@@ -614,6 +647,13 @@ impl Viewer {
                     self.finish_open(w, cx);
                 }
                 Event::Password { wrong } => {
+                    if self.before_password.is_none() {
+                        self.before_password = if self.popup.is_some() {
+                            Some(self.tools_button.clone())
+                        } else {
+                            w.focused(cx)
+                        };
+                    }
                     self.popup = None;
                     self.stroke = None;
                     self.selecting = None;
@@ -698,14 +738,15 @@ impl Viewer {
                     !r.key.thumbnail && r.text.is_none() && !tab.text.contains_key(&page);
                 if !r.key.thumbnail {
                     if let Some(text) = r.text {
+                        tab.text.insert(page, text);
                         if let Some(history) = tab
                             .info
                             .as_ref()
                             .and_then(|i| self.histories.get_mut(&i.fingerprint))
                         {
-                            history.annotations.resolve_legacy(page, &text);
+                            history.annotations.resolve_legacy(page, &tab.text[&page]);
+                            history.refresh_legacy(tab, Some(r.key));
                         }
-                        tab.text.insert(page, text);
                     }
                     tab.links.insert(page, r.links);
                 }

@@ -2,7 +2,8 @@ use super::{Event, document::normalized};
 use crate::annotations::{Markup, Style};
 use anyhow::Result;
 use mupdf::{Page, Rect, TextPageFlags, pdf::PdfDocument};
-use std::ops::Range;
+use regex::Regex;
+use std::{ops::Range, sync::LazyLock};
 use unicode_normalization::char::{canonical_combining_class, decompose_compatible};
 
 #[derive(Clone, Debug)]
@@ -176,7 +177,7 @@ struct Folded {
 }
 
 impl Folded {
-    fn push(&mut self, ch: char, index: usize) {
+    fn normalize(value: &mut String, ch: char) {
         decompose_compatible(ch, |part| {
             // Keep voicing marks and viramas when ignoring accents.
             if matches!(canonical_combining_class(part), 220..=240) {
@@ -188,15 +189,19 @@ impl Folded {
                 '‐' => '-',
                 '⁄' => '/',
                 c if c.is_whitespace() => {
-                    if self.value.ends_with(' ') {
+                    if value.ends_with(' ') {
                         return;
                     }
                     ' '
                 }
                 c => c,
             };
-            self.value.extend(part.to_lowercase());
+            value.extend(part.to_lowercase());
         });
+    }
+
+    fn push(&mut self, ch: char, index: usize) {
+        Self::normalize(&mut self.value, ch);
         self.source.resize(self.value.len(), index);
     }
 
@@ -228,24 +233,100 @@ impl Folded {
     }
 }
 
+// PDF.js allows extra spaces around a run of punctuation or an individual
+// + ^ $ |. Keep the query literal and record only the optional break points,
+// so even a long pasted query never becomes a user-supplied regex.
+struct Query {
+    value: String,
+    breaks: Vec<usize>,
+}
+
+impl Query {
+    fn new(query: &str) -> Option<Self> {
+        static PUNCTUATION: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"[+^$|]|\p{P}+").unwrap());
+        let mut value = String::new();
+        for ch in query.trim().chars() {
+            Folded::normalize(&mut value, ch);
+        }
+        if value.is_empty() {
+            return None;
+        }
+        let mut breaks = Vec::new();
+        let mut allow_space = |edge: usize| {
+            if edge > 0
+                && edge < value.len()
+                && breaks.last() != Some(&edge)
+                && !value[..edge].ends_with(' ')
+                && !value[edge..].starts_with(' ')
+            {
+                breaks.push(edge);
+            }
+        };
+        for mark in PUNCTUATION.find_iter(&value) {
+            // PDF.js treats repeated copies of the opening or closing
+            // punctuation like the edge token itself, e.g. "!a!".
+            let opening = value.starts_with(mark.as_str());
+            if !opening {
+                allow_space(mark.start());
+            }
+            if opening || !value.ends_with(mark.as_str()) {
+                allow_space(mark.end());
+            }
+        }
+        Some(Self { value, breaks })
+    }
+
+    fn matches(&self, text: &str, mut emit: impl FnMut(Range<usize>)) {
+        if text.len() < self.value.len() {
+            return;
+        }
+        if self.breaks.is_empty() || !text.contains(' ') {
+            for (start, found) in text.match_indices(&self.value) {
+                emit(start..start + found.len());
+            }
+            return;
+        }
+        let first = self.breaks[0];
+        let prefix = &self.value[..first];
+        let mut cursor = 0;
+        'candidate: while text.len() - cursor >= self.value.len() {
+            let Some(offset) = text[cursor..].find(prefix) else {
+                break;
+            };
+            let start = cursor + offset;
+            let mut rest = &text[start + first..];
+            for (i, &from) in self.breaks.iter().enumerate() {
+                let to = self.breaks.get(i + 1).copied().unwrap_or(self.value.len());
+                // Folded collapses whitespace to a single ASCII space.
+                rest = rest.strip_prefix(' ').unwrap_or(rest);
+                let Some(tail) = rest.strip_prefix(&self.value[from..to]) else {
+                    // A later candidate can overlap a failed prefix.
+                    cursor = start + prefix.chars().next().unwrap().len_utf8();
+                    continue 'candidate;
+                };
+                rest = tail;
+            }
+            cursor = text.len() - rest.len();
+            emit(start..cursor);
+        }
+    }
+}
+
 pub(super) struct Search {
     pub id: u64,
     pub hits: Vec<Hit>,
     pub next_page: usize,
-    query: String,
+    query: Query,
 }
 
 impl Search {
     pub fn new(id: u64, query: &str) -> Option<Self> {
-        let mut folded = Folded::default();
-        for ch in query.trim().chars() {
-            folded.push(ch, 0);
-        }
-        (!folded.value.is_empty()).then_some(Self {
+        Some(Self {
             id,
             hits: Vec::new(),
             next_page: 1,
-            query: folded.value,
+            query: Query::new(query)?,
         })
     }
 
@@ -253,11 +334,13 @@ impl Search {
         let page = document.load_page((self.next_page - 1) as i32)?;
         let text = PageText::extract(&page)?;
         let folded = Folded::from_page(&text);
-        for (occurrence, (start, found)) in folded.value.match_indices(&self.query).enumerate() {
-            let range = folded.source[start]..folded.source[start + found.len() - 1] + 1;
+        let mut occurrence = 0;
+        self.query.matches(&folded.value, |matched| {
+            let range = folded.source[matched.start]..folded.source[matched.end - 1] + 1;
+            occurrence += 1;
             self.hits
-                .push(Hit::new(&text, self.next_page, occurrence + 1, range));
-        }
+                .push(Hit::new(&text, self.next_page, occurrence, range));
+        });
         self.next_page += 1;
         Ok(())
     }

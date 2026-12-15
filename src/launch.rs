@@ -259,3 +259,59 @@ mod instance {
         assert!(receive.is_empty());
     }
 }
+
+#[cfg(test)]
+#[gpui::test]
+fn startup_files_open_in_the_front_restored_window(cx: &mut gpui::TestAppContext) {
+    use crate::{SavedWindow, Viewer, storage::SavedTab};
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Storage::isolated(dir.path().join("profile")).unwrap();
+    let [back, front, requested] = ["back.pdf", "front.pdf", "requested.pdf"].map(|name| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, crate::smoke::PDF).unwrap();
+        path
+    });
+    for path in [back, front.clone()] {
+        store
+            .save(SavedWindow {
+                tabs: vec![SavedTab {
+                    path,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    cx.background_executor.allow_parking();
+    cx.update(|cx| {
+        crate::menus::setup(cx);
+        crate::start(store, vec![requested.clone()], None, cx);
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        cx.run_until_parked();
+        if cx.update(|cx| {
+            let windows = cx.windows();
+            assert_eq!(windows.len(), 2);
+            let views = windows
+                .iter()
+                .map(|w| w.downcast::<Viewer>().unwrap().read(cx).unwrap());
+            let Some(view) = views.into_iter().find(|v| v.tab().state.path == requested) else {
+                return false;
+            };
+            assert_eq!(view.tabs[0].state.path, front);
+            #[cfg(not(target_os = "linux"))]
+            assert_eq!(cx.active_window(), windows.last().copied());
+            true
+        }) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "startup document was never shown"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
