@@ -27,6 +27,8 @@ async function pageFill(page: Page) {
   return (await screenshotColors(page, await page.screenshot({ clip }))).corner;
 }
 
+const pdfBytes = fixture();
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(bytes => {
     // Exercise the compatibility path used by older system webviews.
@@ -94,7 +96,7 @@ test.beforeEach(async ({ page }) => {
       },
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
     });
-  }, fixture());
+  }, pdfBytes);
   await page.goto('/');
   await expect(page.locator('.page-shell').first()).toHaveAttribute('data-rendered', 'true');
 });
@@ -172,7 +174,7 @@ for (const { platformName, platform, nativeAdaptiveTabs } of [
   { platformName: 'Windows', platform: 'Win32' },
   { platformName: 'Linux', platform: 'Linux x86_64' },
 ]) {
-  test(`document tabs use the ${platformName} layout and keep the last tab reachable`, async ({ page }) => {
+  test(`document tabs use the ${platformName} layout`, async ({ page }) => {
     await page.addInitScript(({ platform, nativeAdaptiveTabs }) => {
       Object.defineProperty(navigator, 'platform', { value: platform });
       Object.assign(window, { __PREVIEW_PRO_MAX_ADAPTIVE_TABS__: nativeAdaptiveTabs });
@@ -181,13 +183,19 @@ for (const { platformName, platform, nativeAdaptiveTabs } of [
     await page.setViewportSize({ width: 760, height: 640 });
     await page.reload();
     await expect(page.locator('.page-shell').first()).toHaveAttribute('data-rendered', 'true');
+    const list = page.getByRole('tablist', { name: 'Open documents' });
+    const firstTab = list.locator('.document-tab').first();
+    // Both layouts are tested under overflow on macOS. Check the fallback on Windows and Linux.
+    if (nativeAdaptiveTabs === undefined) {
+      await expect(firstTab).toHaveCSS('width', '200px');
+      return;
+    }
+
     // Give scrollbars physical space even on a host that uses overlay scrollbars.
     await page.addStyleTag({ content: `
       .document-tab-list { scrollbar-width: auto; }
       .document-tab-list::-webkit-scrollbar { width: 16px; height: 16px; }
     ` });
-    const list = page.getByRole('tablist', { name: 'Open documents' });
-    const firstTab = list.locator('.document-tab').first();
     const lastTab = list.locator('.document-tab').last();
     const firstTitle = list.getByRole('tab').first();
     for (const extraTabs of [0, 1, 3, 2, 2]) {
@@ -293,7 +301,7 @@ test('sidebar and selected thumbnails keep their size when switching tabs', asyn
   await expect(page.locator('#page-number')).toHaveValue('4');
 });
 
-test('pinch and modified mouse wheel zoom the page around the pointer', async ({ page }) => {
+test('modified mouse wheel zooms the page around the pointer', async ({ page }) => {
   // WebKit enables wheel cancellation only while a zoom modifier is held.
   await page.keyboard.down('Control');
   const before = await page.evaluate(() => {
@@ -321,16 +329,6 @@ test('pinch and modified mouse wheel zoom the page around the pointer', async ({
   const wheelZoom = await page.locator('#zoom-label').textContent();
   await page.locator('#viewer').dispatchEvent('wheel', { deltaY: 120, clientX: before.x, clientY: before.y });
   await expect(page.locator('#zoom-label')).toHaveText(wheelZoom!);
-
-  await page.evaluate(({ x, y }) => {
-    const viewer = document.querySelector('#viewer')!;
-    viewer.dispatchEvent(new Event('gesturestart', { bubbles: true, cancelable: true }));
-    const change = new Event('gesturechange', { bubbles: true, cancelable: true });
-    Object.assign(change, { scale: 1.5, clientX: x, clientY: y });
-    viewer.dispatchEvent(change);
-    viewer.dispatchEvent(new Event('gestureend', { bubbles: true, cancelable: true }));
-  }, before);
-  await expect(page.locator('#zoom-label')).not.toHaveText(wheelZoom!);
 });
 
 test('trackpad pinch updates the page continuously before the gesture ends', async ({ page }) => {
@@ -394,7 +392,7 @@ test('trackpad pinch updates the page continuously before the gesture ends', asy
   await expect.poll(() => page.locator('#pages').evaluate(el => (el as HTMLElement).dataset.zoomPreview)).toBeUndefined();
 });
 
-test('pinching a later page keeps the same document point in place', async ({ page }) => {
+test('pinching a later page keeps its anchor through zoom reversals and centroid jitter', async ({ page }) => {
   await page.locator('.thumbnail[data-page="12"]').click();
   const shell = page.locator('.page-shell[data-page="12"]');
   await expect(shell.locator('canvas')).toBeVisible();
@@ -404,26 +402,27 @@ test('pinching a later page keeps the same document point in place', async ({ pa
     const rect = shell.getBoundingClientRect();
     const x = rect.left + rect.width * 0.5;
     const y = rect.top + rect.height * 0.4;
-    const offsets: { x: number; y: number; top: number; left: number }[] = [];
-    const record = () => {
+    const offsets: number[] = [];
+    const record = (scale: number) => {
       const current = shell.getBoundingClientRect();
-      offsets.push({ x: current.left + current.width * 0.5 - x, y: current.top + current.height * 0.4 - y,
-        top: viewer.scrollTop, left: viewer.scrollLeft });
+      const vertical = current.top + current.height * 0.4 - y;
+      // The narrow page can lose its horizontal scroll range when zooming out.
+      offsets.push(scale < 1 ? Math.abs(vertical) : Math.hypot(current.left + current.width * 0.5 - x, vertical));
     };
     viewer.dispatchEvent(new Event('gesturestart', { bubbles: true, cancelable: true }));
-    for (const scale of [1.08, 1.16, 1.09, 1.22, 1.19]) {
+    for (const [scale, jitter] of [[1.08, 0], [1.16, 0], [1.09, 0], [0.65, 8], [1.25, -6], [1.19, 10]]) {
       const change = new Event('gesturechange', { bubbles: true, cancelable: true });
-      Object.assign(change, { scale, clientX: x, clientY: y });
+      Object.assign(change, { scale, clientX: x + jitter, clientY: y - jitter });
       viewer.dispatchEvent(change);
-      record();
+      record(scale);
     }
     viewer.dispatchEvent(new Event('gestureend', { bubbles: true, cancelable: true }));
-    record();
+    record(1.19);
     return { offsets, samePage: shell === document.querySelector('.page-shell[data-page="12"]'),
       canvasVisible: !!shell.querySelector('canvas')?.width };
   });
   expect(positions.samePage && positions.canvasVisible).toBe(true);
-  expect(Math.max(...positions.offsets.map(offset => Math.hypot(offset.x, offset.y))), JSON.stringify(positions.offsets)).toBeLessThan(3);
+  expect(Math.max(...positions.offsets), JSON.stringify(positions.offsets)).toBeLessThan(3);
 });
 
 test('a second pinch keeps the page visible while the first render finishes', async ({ page }) => {
@@ -449,32 +448,6 @@ test('a second pinch keeps the page visible while the first render finishes', as
   expect(result.pageKept && result.canvasKept).toBe(true);
   await expect.poll(() => page.evaluate(() => document.querySelector('.page-shell canvas') !== (window as any).__oldPinchCanvas)).toBe(true);
   await expect(page.locator('#zoom-label')).toHaveText(result.zoom!);
-});
-
-test('a pinch keeps its original anchor when the reported centroid jitters', async ({ page }) => {
-  await page.locator('.thumbnail[data-page="12"]').click();
-  await expect(page.locator('.page-shell[data-page="12"] canvas')).toBeVisible();
-  const offsets = await page.evaluate(() => {
-    const viewer = document.querySelector('#viewer')!;
-    const shell = document.querySelector<HTMLElement>('.page-shell[data-page="12"]')!;
-    const rect = shell.getBoundingClientRect();
-    const x = rect.left + rect.width / 2, y = rect.top + rect.height * 0.4;
-    const positions: number[] = [];
-    viewer.dispatchEvent(new Event('gesturestart', { bubbles: true, cancelable: true }));
-    for (const [scale, jitter] of [[1.1, 0], [0.65, 8], [1.25, -6], [1.05, 10]]) {
-      const change = new Event('gesturechange', { bubbles: true, cancelable: true });
-      Object.assign(change, { scale, clientX: x + jitter, clientY: y - jitter });
-      viewer.dispatchEvent(change);
-      const current = shell.getBoundingClientRect();
-      // Vertical position stays anchored even when the narrow page has no horizontal scroll range.
-      positions.push(current.top + current.height * 0.4 - y);
-    }
-    viewer.dispatchEvent(new Event('gestureend', { bubbles: true, cancelable: true }));
-    const final = shell.getBoundingClientRect();
-    positions.push(final.top + final.height * 0.4 - y);
-    return positions;
-  });
-  expect(Math.max(...offsets.map(Math.abs)), JSON.stringify(offsets)).toBeLessThan(3);
 });
 
 test('pinch end ignores duplicate wheel zoom and ordinary scrolling can resume', async ({ page }) => {
@@ -609,7 +582,6 @@ for (const { width, height, macHeader } of [
       expect(geometry.titleFits).toBe(true);
       expect(geometry.titleOverflows).toBe(true);
       if (macHeader) expect(geometry.titleCenter).toBeCloseTo(24, 1);
-      await page.screenshot({ path: `test-results/compact-${frame}-${width}-${theme}.png` });
     }
     await page.getByRole('button', { name: 'Next page', exact: true }).click();
     await expect(page.locator('#page-number')).toHaveValue('2');
@@ -672,9 +644,6 @@ test('open tabs are saved and listed on an empty tab', async ({ page }) => {
   await expect(page.locator('#document-title')).toBeHidden();
   await expect(page.locator('#recent-windows')).toBeVisible();
   await expect(page.locator('.recent-window')).toContainText('find-fixture.pdf');
-  await page.screenshot({ path: 'test-results/recent-light.png' });
-  await page.locator('#dark-mode-toggle').click();
-  await page.screenshot({ path: 'test-results/recent-dark.png' });
 });
 
 test('restores every tab and its active page from a saved window', async ({ page }) => {
@@ -720,17 +689,25 @@ test('find lists all matches and highlights the actual PDF glyphs at the correct
   await expect(page.locator('.page-shell[data-page="21"] .search-match.selected')).toHaveText('target');
   await page.locator('#search-input').press('Enter');
   await expect(page.locator('.search-result.active')).toHaveAttribute('data-index', '62');
-  await page.screenshot({ path: 'test-results/find-light.png' });
-  await page.locator('#dark-mode-toggle').click();
-  await page.screenshot({ path: 'test-results/find-dark.png' });
 });
 
-test('a phrase across PDF lines uses the same occurrence in the list and on the page', async ({ page }) => {
+test('find highlights phrases and hyphenated words across PDF lines', async ({ page }) => {
   await page.locator('#search-toggle').click();
-  await page.locator('#search-input').fill('split target');
-  await expect(page.locator('.search-result')).toHaveCount(24);
-  await page.locator('.search-result').first().click();
-  await expect(page.locator('.page-shell[data-page="1"] .search-match.selected')).toHaveText(['split', 'target']);
+  const input = page.locator('#search-input');
+  const results = page.locator('.search-result');
+  for (const [query, parts] of [
+    ['split target', ['split', 'target']],
+    ['international', ['inter-', 'national']],
+  ] as const) {
+    await input.fill(query);
+    await expect(results).toHaveCount(24);
+    await expect(results.first()).toContainText(parts[0]);
+    await results.first().click();
+    await expect(page.locator('.page-shell[data-page="1"] .search-match.selected')).toHaveText([...parts]);
+  }
+  await input.fill('no-such-word');
+  await expect(page.locator('#search-status')).toHaveText('No matches found');
+  await expect(page.locator('.search-match')).toHaveCount(0);
 });
 
 test('tabs restore page and find state while releasing inactive page canvases', async ({ page }) => {
@@ -820,7 +797,6 @@ test('light PDF pages preserve original page and thumbnail colors in the dark ap
   await expect(raster).toBeVisible();
   await expect(thumbnail).toBeVisible();
   expect(await pageFill(page)).toEqual([255, 255, 255]);
-  await page.screenshot({ path: 'test-results/light-pages-dark-app.png' });
 });
 
 test('dark pages and thumbnails use the ui tint and white text', async ({ page }) => {
@@ -846,7 +822,6 @@ test('dark pages and thumbnails use the ui tint and white text', async ({ page }
   expect(colors.pageCorner).toEqual(background);
   expect(colors.thumbCorner).toEqual(background);
   expect(colors.hasWhiteText).toBe(true);
-  await page.screenshot({ path: 'test-results/dark-preserve.png' });
 });
 
 test('dark page fill stays consistent across zoom compositing and raster replacement', async ({ page }) => {
@@ -1042,7 +1017,6 @@ test('highlighter shares the tool palette and keeps saved highlights', async ({ 
   await expect(green).toHaveAttribute('aria-pressed', 'true');
   await expect(green).toHaveAttribute('aria-keyshortcuts', '2 Shift+G');
   await expect(green.locator('kbd')).toHaveText('2');
-  await page.screenshot({ path: 'test-results/markup-shortcuts.png' });
   await page.keyboard.press('2');
   await expect(highlights.first()).toHaveCSS('background-color', 'rgb(35, 131, 75)');
   await expect(highlights.first()).toHaveCSS('opacity', '0.55');
@@ -1107,7 +1081,6 @@ test('pencil and shapes persist and the eraser removes a drawing', async ({ page
   await expect(pencil.locator('kbd')).toHaveCSS('border-top-width', '1px');
   await expect(drawingPanel.locator('#drawing-width-keys kbd')).toHaveText(['8', '9', '0']);
   await expect(drawingPanel.locator('#drawing-width option')).toHaveText(['Thin', 'Medium', 'Thick']);
-  await page.screenshot({ path: 'test-results/drawing-shortcuts.png' });
   await page.keyboard.press('p');
   await expectToolIcon('pencil');
   await expect(drawingPanel).toBeHidden();
@@ -1284,17 +1257,6 @@ test('typing still lists and highlights matches after repeatedly switching sideb
     await expect(page.locator('.search-result')).toHaveCount(72);
     await expect(page.locator('.page-shell').first().locator('.search-match')).toHaveCount(3);
   }
-});
-
-test('PDF.js finds words hyphenated across lines and highlights both source pieces', async ({ page }) => {
-  await page.getByRole('tab', { name: 'Find', exact: true }).click();
-  await page.locator('#search-input').fill('international');
-  await expect(page.locator('.search-result')).toHaveCount(24);
-  await page.locator('.search-result').first().click();
-  await expect(page.locator('.search-match.selected')).toHaveText(['inter-', 'national']);
-  await page.locator('#search-input').fill('no-such-word');
-  await expect(page.locator('#search-status')).toHaveText('No matches found');
-  await expect(page.locator('.search-match')).toHaveCount(0);
 });
 
 test('contents supports nested entries, named destinations, and keyboard toggles', async ({ page }) => {

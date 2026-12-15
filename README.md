@@ -96,50 +96,30 @@ bun run test:native
 
 ## Keyboard shortcuts
 
-| Action | macOS | Windows and Linux |
-| --- | --- | --- |
-| Open files | ⌘O | Ctrl+O |
-| New tab | ⌘T | Ctrl+T |
-| New window | ⌘N | Ctrl+N |
-| Close tab (last tab closes window) | ⌘W | Ctrl+W |
-| Close window | ⌘⇧W | Ctrl+Shift+W |
-| Next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab | Ctrl+Tab / Ctrl+Shift+Tab |
-| Quit | ⌘Q | — |
-| Tile window | Fn+Ctrl+arrow key | — |
-| Toggle sidebar | B | B |
-| Show page thumbnails | T | T |
-| Show table of contents | O | O |
-| Previous page | Page Up or ← | Page Up or ← |
-| Next page | Page Down or → | Page Down or → |
-| Focus page number | G | G |
-| Go to the entered page number | Enter in the page field | Enter in the page field |
-| Zoom in | ⌘+ or ⌘= | Ctrl++ or Ctrl+= |
-| Zoom out | ⌘− | Ctrl+− |
-| Fit width | V | V |
-| Rotate pages clockwise | Shift+R | Shift+R |
-| Find | ⌘F | Ctrl+F |
-| Next Find match | F3 or Enter in Find | F3 or Enter in Find |
-| Previous Find match | Shift+F3 or Shift+Enter in Find | Shift+F3 or Shift+Enter in Find |
-| Toggle dark mode | D | D |
-| Toggle light PDF pages in dark mode | L | L |
-| Toggle image inversion on dark PDF pages | I | I |
-| Toggle Drawing Tools | A | A |
-| Pencil | P | P |
-| Rectangle | R | R |
-| Circle | C | C |
-| Show or hide Highlighter options | M | M |
-| Eraser | E | E |
-| Tool color (red / green / blue / yellow / pink / black / white) | 1 / 2 / 3 / 4 / 5 / 6 / 7 | 1 / 2 / 3 / 4 / 5 / 6 / 7 |
-| Drawing line width (thin / medium / thick) | 8 / 9 / 0 | 8 / 9 / 0 |
-| Stop drawing | X | X |
-| Undo a drawing, erasure, or text markup | ⌘Z | Ctrl+Z |
-| Redo a drawing, erasure, or text markup | ⇧⌘Z | Ctrl+Shift+Z or Ctrl+Y |
-| Highlight yellow | Shift+Y | Shift+Y |
-| Highlight green | Shift+G | Shift+G |
-| Highlight blue | Shift+B | Shift+B |
-| Highlight pink | Shift+P | Shift+P |
-| Underline | U | U |
-| Strikethrough | S | S |
-| Remove markup | Shift+Backspace | Shift+Backspace |
-| Dismiss a tool popup or exit the active drawing tool | Esc | Esc |
-| Submit / cancel PDF password prompt | Enter / Esc | Enter / Esc |
+| Action | Shortcut |
+| --- | --- |
+| Toggle sidebar | B |
+| Show page thumbnails | T |
+| Show table of contents | O |
+| Focus page number | G |
+| Fit width | V |
+| Rotate pages clockwise | Shift+R |
+| Toggle dark mode | D |
+| Toggle light PDF pages in dark mode | L |
+| Toggle image inversion on dark PDF pages | I |
+| Toggle Drawing Tools | A |
+| Pencil | P |
+| Rectangle | R |
+| Circle | C |
+| Show or hide Highlighter options | M |
+| Eraser | E |
+| Tool color (red / green / blue / yellow / pink / black / white) | 1 / 2 / 3 / 4 / 5 / 6 / 7 |
+| Drawing line width (thin / medium / thick) | 8 / 9 / 0 |
+| Stop drawing | X |
+| Highlight yellow | Shift+Y |
+| Highlight green | Shift+G |
+| Highlight blue | Shift+B |
+| Highlight pink | Shift+P |
+| Underline | U |
+| Strikethrough | S |
+| Remove markup | Shift+Backspace |
