@@ -36,12 +36,14 @@ test.beforeEach(async ({ page }) => {
     delete (ReadableStream.prototype as any)[Symbol.asyncIterator];
     (Math as any).sumPrecise = undefined;
     (Promise as any).withResolvers = undefined;
-    const stats = { renders: 0, extractions: 0 };
+    const stats = { renders: 0, extractions: 0, workerPages: new Set<number>() };
     Object.assign(window, { __pdfStats: stats });
     const NativeWorker = window.Worker;
     window.Worker = class extends NativeWorker {
       override postMessage(message: any, options?: any) {
         if (message?.action === 'GetTextContent' && message.data.pageIndex === 10) stats.extractions++;
+        if (message?.action === 'AppendOperatorList') stats.workerPages.add(message.data.pageProxyId);
+        if (message?.action === 'cleanupPage') stats.workerPages.delete(message.data.pageProxyId);
         super.postMessage(message, options);
       }
       constructor(url: string | URL, options?: WorkerOptions) {
@@ -957,7 +959,9 @@ test('find highlights remain inside the PDF after rotation and zoom', async ({ p
   for (const inset of Object.values(geometry)) expect(inset).toBeGreaterThanOrEqual(0);
 });
 
-test('scrolling through a long document keeps retained page canvases bounded', async ({ page }) => {
+test('scrolling through a long document bounds canvases and renderer worker pages', async ({ page }) => {
+  const workerPages = () => page.evaluate(() => (window as any).__pdfStats.workerPages.size);
+  expect(await workerPages()).toBeGreaterThan(0);
   const peak = await page.locator('#viewer').evaluate(async viewer => {
     let peakCanvases = 0;
     while (viewer.scrollTop + viewer.clientHeight < viewer.scrollHeight - 1) {
@@ -968,11 +972,14 @@ test('scrolling through a long document keeps retained page canvases bounded', a
     return peakCanvases;
   });
   expect(peak).toBeLessThan(10);
+  await expect(page.locator('.page-shell[data-page="1"] canvas')).toHaveCount(0);
+  await expect.poll(workerPages).toBeLessThan(14);
   for (const number of [5, 10, 15, 20, 24, 1]) {
     await page.locator('#page-number').fill(String(number));
     await page.locator('#page-number').press('Enter');
     await expect(page.locator(`.page-shell[data-page="${number}"] canvas`)).toBeVisible();
     await expect.poll(() => page.locator('.page-shell canvas').count()).toBeLessThan(8);
+    await expect.poll(workerPages).toBeLessThan(14);
   }
 });
 

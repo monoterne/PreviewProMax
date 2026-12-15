@@ -5,9 +5,22 @@ import { ui } from './i18n';
 
 type Viewport = ReturnType<PDFPageProxy['getViewport']>;
 
+// A page, its thumbnail and a pending zoom replacement can share the same PDF.js cache.
+const canvasPages = new WeakMap<HTMLCanvasElement, PDFPageProxy>();
+const rasterCounts = new WeakMap<PDFPageProxy, number>();
+
 export function releaseCanvas(canvas: HTMLCanvasElement) {
   canvas.width = 0;
   canvas.height = 0;
+  const page = canvasPages.get(canvas);
+  if (!page) return;
+  canvasPages.delete(canvas);
+  const remaining = rasterCounts.get(page)! - 1;
+  if (remaining) rasterCounts.set(page, remaining);
+  else {
+    rasterCounts.delete(page);
+    page.cleanup();
+  }
 }
 
 export function releaseCanvases(root: Element) {
@@ -23,6 +36,8 @@ export async function renderRaster(page: PDFPageProxy, viewport: Viewport, ratio
   canvas.height = Math.max(1, Math.floor(viewport.height * ratio));
   canvas.style.width = `${viewport.width}px`;
   canvas.style.height = `${viewport.height}px`;
+  canvasPages.set(canvas, page);
+  rasterCounts.set(page, (rasterCounts.get(page) ?? 0) + 1);
   try {
     if (preserveImages) page.imageCoordinates = null;
     // Let PDF.js choose the renderer worker or its main-thread fallback.
