@@ -563,6 +563,26 @@ fn legacy_item_two_tracks_transforms_and_explicit_spaces() {
             "Othe",
         ),
         (
+            "<4669727374> Tj 0.8 0 0 0.8 40 665 Tm <5365636f6e64> Tj",
+            "First",
+            "Othe",
+        ),
+        (
+            r"(First \(x\)\\) Tj 0.8 0 0 0.8 40 665 Tm (Second) Tj",
+            "First (x)\\",
+            "Othe",
+        ),
+        (
+            r"(F\151rst) Tj 0.8 0 0 0.8 40 665 Tm (Second) Tj",
+            "First",
+            "Othe",
+        ),
+        (
+            r"[(Fi)<7273> (\164)] TJ /F1 10 Tf 2 0 0 2 40 665 Tm <53 65 63 6f 6e 64> Tj",
+            "First",
+            "Seco",
+        ),
+        (
             "(First) Tj /F1 10 Tf 2 0 0 2 40 665 Tm (Second) Tj",
             "First",
             "Seco",
@@ -668,19 +688,49 @@ fn legacy_ambiguous_scaling_does_not_guess_item_indices() {
 }
 
 #[test]
-fn legacy_marked_content_flushes_items_and_keeps_empty_line_breaks() {
-    for marked in ["/P BMC", "/P << /MCID 0 >> BDC"] {
+fn legacy_unaligned_text_never_guesses_marked_or_scaled_boundaries() {
+    // StandardEncoding octal 256 is a single fi ligature. Its decoded byte
+    // cannot be aligned one-to-one with the f and i in the selection text.
+    for operators in [
+        "(First) Tj /P BMC (Second) Tj EMC",
+        "(First) Tj 0.8 0 0 0.8 40 665 Tm (Second) Tj",
+    ] {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("marked.pdf");
+        let path = dir.path().join("unaligned.pdf");
         let stream = format!(
-            "BT /F1 20 Tf 40 700 Td (First) Tj {marked} (Second) Tj EMC 0 -35 Td (Other line) Tj ET"
+            r"BT /F1 20 Tf 40 700 Td {operators} 0 -35 Td (Other line) Tj 0 -35 Td (\256) Tj ET"
         );
         std::fs::write(&path, sample_text_pdf(&stream)).unwrap();
         let (engine, events) = Engine::open(path);
         opened(&events);
         engine.legacy_pages([1]);
         let text = render(&engine, &events, key(1)).text.unwrap();
-        assert_eq!(text.legacy_offsets.len(), 4);
+        assert!(text.legacy_offsets.is_empty(), "{operators}");
+        assert!(text.copy(0..text.glyphs.len()).ends_with("Other line\nfi"));
+    }
+}
+
+#[test]
+fn legacy_marked_content_flushes_items_and_keeps_empty_line_breaks() {
+    // A later escaped string must not discard the earlier BMC/EMC boundaries.
+    for (marked, tail) in [
+        ("(First) Tj /P BMC (Second) Tj", "(Last part)"),
+        ("(First) Tj /P << /MCID 0 >> BDC (Second) Tj", "(Last part)"),
+        ("<4669727374> Tj /P BMC <5365636F6E64> Tj", "(Last part)"),
+        ("(First) Tj /P BMC (Second) Tj", r"(He said \(test\))"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("marked.pdf");
+        let stream = format!(
+            "BT /F1 20 Tf 40 700 Td {marked} EMC 0 -35 Td (Other line) Tj 0 -35 Td {tail} Tj ET"
+        );
+        std::fs::write(&path, sample_text_pdf(&stream)).unwrap();
+        let (engine, events) = Engine::open(path);
+        opened(&events);
+        engine.legacy_pages([1]);
+        let text = render(&engine, &events, key(1)).text.unwrap();
+        assert_eq!(text.legacy_offsets.len(), 5);
+        assert_eq!(text.copy(text.legacy_range(1, 0, 1, 4).unwrap()), "Seco");
         assert_eq!(text.copy(text.legacy_range(1, 0, 1, 6).unwrap()), "Second");
         assert_eq!(text.legacy_offsets[2], [None]);
         assert_eq!(text.copy(text.legacy_range(3, 0, 3, 5).unwrap()), "Other");
@@ -1096,5 +1146,61 @@ fn transformed_word_gaps_match_pdfjs_for_copy_find_and_selection() {
                 assert_eq!(hit.rects, text.rects(hit.range));
             }
         }
+    }
+}
+
+#[test]
+fn ligature_components_have_visible_hits_and_keep_their_item_offset() {
+    for rotation in [0, 90, 180, 270] {
+        let pdf = sample_rotated_pdf(r"BT /F1 20 Tf 40 700 Td (\256le \257) Tj ET", rotation);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ligatures.pdf");
+        std::fs::write(&path, pdf).unwrap();
+        let (engine, events) = Engine::open(path);
+        opened(&events);
+        engine.legacy_pages([1]);
+        let text = render(&engine, &events, key(1)).text.unwrap();
+        assert_eq!(text.copy(0..7), "file fl");
+        assert_eq!(text.legacy_range(0, 4, 0, 5), Some(5..7));
+        for (index, query) in [(1, "i"), (1, "ile"), (6, "l")] {
+            engine.find(index as u64, query.into());
+            let Event::Found(_, hits) = next(&events) else {
+                panic!("expected ligature")
+            };
+            assert_eq!(hits.len(), if query == "l" { 2 } else { 1 });
+            let hit = hits.last().unwrap();
+            assert_eq!(text.copy(hit.range.clone()), query);
+            assert_eq!(hit.rects.len(), 1, "{query} at {rotation} degrees");
+            let [x0, y0, x1, y1] = hit.rects[0];
+            assert!(x1 > x0 && y1 > y0);
+            let [l, t, r, b] = text.glyphs[index].rect;
+            let center = [(l + r) / 2., (t + b) / 2.];
+            assert_eq!(text.nearest(center), Some(index));
+            assert!((x0..=x1).contains(&center[0]) && (y0..=y1).contains(&center[1]));
+        }
+    }
+}
+
+#[test]
+fn words_stop_at_punctuation_and_keep_internal_apostrophes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("words.pdf");
+    std::fs::write(
+        &path,
+        sample_text_pdf(r"BT /F1 20 Tf 40 700 Td (alpha,beta!) Tj 0 -35 Td (can\047t stop.) Tj ET"),
+    )
+    .unwrap();
+    let (engine, events) = Engine::open(path);
+    opened(&events);
+    let text = render(&engine, &events, key(1)).text.unwrap();
+    for (index, word) in [
+        (0, "alpha"),
+        (5, ","),
+        (7, "beta"),
+        (10, "!"),
+        (12, "can’t"),
+        (18, "stop"),
+    ] {
+        assert_eq!(text.copy(text.word_at(index)), word);
     }
 }

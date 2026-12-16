@@ -710,8 +710,42 @@ impl Viewer {
     }
 }
 
+fn recent_names(tabs: &[crate::storage::SavedTab]) -> (String, String) {
+    let names = tabs
+        .iter()
+        .map(|tab| {
+            tab.path
+                .file_name()
+                .map_or_else(|| tr("document").into(), |s| s.to_string_lossy())
+        })
+        .collect::<Vec<_>>();
+    let title = if names.len() > 3 {
+        plural("moreDocuments", names.len() - 3).replace("{names}", &names[..3].join(", "))
+    } else {
+        names.join(", ")
+    };
+    (title, names.join("\n"))
+}
+
+// Reveal a new keyboard target once, leaving subsequent wheel scrolling alone.
+#[track_caller]
+fn keyboard_focus_changed(w: &mut Window, cx: &mut App) -> bool {
+    let last = w.use_state(cx, |_, _| None);
+    let target = w
+        .focused(cx)
+        .map(|handle| (handle.downgrade(), w.viewport_size()));
+    if *last.read(cx) == target {
+        return false;
+    }
+    last.update(cx, |previous, _| *previous = target);
+    w.last_input_was_keyboard()
+}
+
 impl Viewer {
-    fn welcome(&self, t: Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn welcome(&self, t: Theme, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let outer = w.use_state(cx, |_, _| ScrollHandle::new());
+        let choose = w.use_state(cx, |_, cx| cx.focus_handle().tab_stop(true));
+        let mut focused = choose.read(cx).is_focused(w).then_some(0);
         let mut body = stack()
             .items_center()
             .justify_center()
@@ -733,6 +767,7 @@ impl Viewer {
             )
             .child(
                 action("choose", "open", t, cx)
+                    .track_focus(choose.read(cx))
                     .aria_label(tr("chooseFile"))
                     .h(px(32.))
                     .px(px(12.))
@@ -755,9 +790,11 @@ impl Viewer {
         if !recent.is_empty() {
             let mut list = stack()
                 .id("recent-windows")
+                .track_scroll(&self.recent_scroll)
                 .w_full()
                 .max_w(px(520.))
-                .max_h(px((self.view[1] * 0.4).min(300.)))
+                .max_h(px(((self.top + self.view[1]) * 0.4).min(300.)))
+                .flex_shrink_0()
                 .overflow_y_scroll()
                 .mt(px(32.))
                 .gap(px(8.))
@@ -767,26 +804,24 @@ impl Viewer {
                         .child(tr("previouslyOpenWindows")),
                 );
             for (i, saved) in recent.into_iter().enumerate() {
-                let mut title = saved
-                    .tabs
-                    .iter()
-                    .take(2)
-                    .filter_map(|s| s.path.file_name())
-                    .map(|s| s.to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                if saved.tabs.len() > 2 {
-                    title =
-                        plural("moreDocuments", saved.tabs.len() - 2).replace("{names}", &title);
+                let (title, names) = recent_names(&saved.tabs);
+                let handle = w.use_keyed_state(
+                    (ElementId::from("recent"), saved.id.clone()),
+                    cx,
+                    |_, cx| cx.focus_handle().tab_stop(true),
+                );
+                if handle.read(cx).is_focused(w) {
+                    focused = Some(i + 1); // The list heading is child zero.
                 }
                 list = list.child(
                     row()
-                        .id(("recent", i))
-                        .focusable()
-                        .tab_stop(true)
+                        .id(handle.read(cx))
+                        .track_focus(handle.read(cx))
                         .cursor_pointer()
                         .role(Role::Button)
                         .aria_label(title.clone())
+                        .aria_description(names.clone())
+                        .tooltip(move |_, cx| cx.new(|_| Tip(names.clone(), t)).into())
                         .rounded(px(12.))
                         .px(px(12.))
                         .gap(px(8.))
@@ -802,8 +837,20 @@ impl Viewer {
             }
             body = body.child(list);
         }
+        // A short window also scrolls the welcome screen around the list.
+        if keyboard_focus_changed(w, cx)
+            && let Some(i) = focused
+        {
+            if i == 0 {
+                outer.read(cx).scroll_to_top_of_item(0);
+            } else {
+                outer.read(cx).scroll_to_bottom();
+                self.recent_scroll.scroll_to_item(i);
+            }
+        }
         div()
             .id("welcome")
+            .track_scroll(outer.read(cx))
             .size_full()
             .overflow_y_scroll()
             .child(body)
@@ -813,6 +860,7 @@ impl Viewer {
         let markup = self.popup == Some(Popup::Markup);
         let mut panel = stack()
             .id("popup")
+            .track_scroll(&self.palette_scroll)
             .track_focus(&self.palette_focus)
             .max_h(px((self.top + self.view[1] - 56.).max(60.)))
             .overflow_y_scroll()
@@ -1136,6 +1184,15 @@ impl Render for Viewer {
             224.
         };
         self.view = [(width - self.side).max(1.), (height - self.top).max(1.)];
+        if self.popup.is_none() {
+            self.palette_scroll.set_offset(Point::default());
+        } else if keyboard_focus_changed(w, cx) {
+            if self.done_tool.is_focused(w) || self.widths.iter().any(|f| f.is_focused(w)) {
+                self.palette_scroll.scroll_to_bottom();
+            } else {
+                self.palette_scroll.set_offset(Point::default());
+            }
+        }
         let mut root = stack()
             .id("root")
             .relative()
@@ -1207,7 +1264,7 @@ impl Render for Viewer {
                 }
                 content = content.child(pages);
             } else {
-                content = content.child(self.welcome(t, cx));
+                content = content.child(self.welcome(t, w, cx));
             }
             root = root.child(content);
         }
@@ -1261,5 +1318,26 @@ impl Render for Viewer {
         }
         self.test_frame(w, cx);
         menus::bind(root, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{plural, recent_names};
+    use crate::storage::SavedTab;
+
+    #[test]
+    fn recent_labels_preview_three_documents_and_describe_all_of_them() {
+        let tabs = ["A.pdf", "B.pdf", "C.pdf", "D.pdf"].map(|name| SavedTab {
+            path: std::path::Path::new("folder").join(name),
+            ..Default::default()
+        });
+        assert_eq!(recent_names(&tabs[..3]).0, "A.pdf, B.pdf, C.pdf");
+        let (title, names) = recent_names(&tabs);
+        assert_eq!(
+            title,
+            plural("moreDocuments", 1).replace("{names}", "A.pdf, B.pdf, C.pdf")
+        );
+        assert_eq!(names, "A.pdf\nB.pdf\nC.pdf\nD.pdf");
     }
 }

@@ -921,6 +921,92 @@ fn scrolling_the_focused_result_away_keeps_shortcuts(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn keyboard_focus_reveals_done_drawing_in_a_short_window(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    cx.simulate_resize(size(px(480.), px(320.)));
+    cx.simulate_keystrokes("a");
+    view.update_in(cx, |v, w, cx| v.command("lineWidth", w, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab tab");
+    view.update_in(cx, |v, w, _| {
+        assert!(v.done_tool.is_focused(w));
+        let panel = &v.palette_scroll;
+        let done = panel.bounds_for_item(panel.children_count() - 1).unwrap();
+        assert!(done.bottom() + panel.offset().y <= panel.bounds().bottom());
+    });
+    for _ in 0..16 {
+        cx.simulate_keystrokes("shift-tab");
+        if view.update_in(cx, |v, w, _| v.first_tool.is_focused(w)) {
+            break;
+        }
+    }
+    view.update_in(cx, |v, w, _| {
+        assert!(v.first_tool.is_focused(w));
+        assert_eq!(v.palette_scroll.offset().y, px(0.));
+    });
+}
+
+#[gpui::test]
+fn recent_keyboard_focus_is_visible_before_restoring_a_window(cx: &mut TestAppContext) {
+    let (dir, view, cx) = mount(cx);
+    let store = view.read_with(cx, |v, _| v.store.clone());
+    for i in 0..16 {
+        let path = dir.path().join(format!("window-{i}.pdf"));
+        std::fs::write(&path, PDF).unwrap();
+        store
+            .save(SavedWindow {
+                tabs: vec![super::SavedTab {
+                    path,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    primary(cx, "t");
+    let recent = store.recent();
+    let visible = |v: &Viewer, i: usize| {
+        let scroll = &v.recent_scroll;
+        let list = scroll.bounds();
+        assert_eq!(list.size.height, px(((v.top + v.view[1]) * 0.4).min(300.)));
+        let row = scroll.bounds_for_item(i + 1).unwrap();
+        let top = row.top() + scroll.offset().y;
+        let bottom = row.bottom() + scroll.offset().y;
+        assert!(
+            top >= list.top().max(px(v.top)) && bottom <= list.bottom().min(px(v.top + v.view[1])),
+            "row {i} at {top:?}..{bottom:?} in {list:?}, viewport {:?}",
+            v.view
+        );
+    };
+    let last = recent.len() - 1;
+    cx.simulate_keystrokes("shift-tab");
+    view.read_with(cx, |v, _| visible(v, last));
+    let scroll = view.read_with(cx, |v, _| v.recent_scroll.clone());
+    let before = scroll.offset().y;
+    cx.simulate_event(gpui::ScrollEvent {
+        position: scroll.bounds().center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(144.))),
+        ..Default::default()
+    });
+    assert!(scroll.offset().y > before);
+    cx.simulate_resize(size(px(480.), px(320.)));
+    view.read_with(cx, |v, _| visible(v, last));
+    for i in (0..last).rev() {
+        cx.simulate_keystrokes("shift-tab");
+        view.read_with(cx, |v, _| visible(v, i));
+    }
+    cx.simulate_keystrokes("shift-tab");
+    for i in 0..=last {
+        cx.simulate_keystrokes("tab");
+        view.read_with(cx, |v, _| visible(v, i));
+    }
+    enter(cx);
+    wait(&view, cx, "last recent window", |v| {
+        v.tab().state.path == recent[last].tabs[0].path
+    });
+}
+
+#[gpui::test]
 fn recent_window_waits_for_an_incoming_document(cx: &mut TestAppContext) {
     let (dir, view, cx) = mount(cx);
     let [incoming, first, last] = ["incoming.pdf", "first.pdf", "last.pdf"].map(|file| {

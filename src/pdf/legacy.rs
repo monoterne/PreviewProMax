@@ -1,7 +1,10 @@
 //! Recover the web viewer's PDF.js text item and UTF-16 boundaries without
 //! inserting synthetic characters into MuPDF's Find/copy glyph sequence.
 use super::Glyph;
-use mupdf::{Font, Page, Point, TextChar, TextPageFlags, WriteMode, pdf::PdfPage};
+use mupdf::{
+    Font, Page, Point, TextChar, TextPageFlags, WriteMode,
+    pdf::{PdfObject, PdfPage},
+};
 use regex::bytes::Regex;
 use std::{cell::OnceCell, sync::LazyLock};
 
@@ -40,10 +43,11 @@ struct Scales {
     text: Vec<f32>,
     matrix: Vec<f32>,
     items: Option<ItemHints>,
+    requires_alignment: bool,
 }
 
 // MuPDF has already combined Tf and Tm by the time we see the quads.
-// Only trust operator positions when the entire sequence of plain literal
+// Only trust operator positions when the entire sequence of decoded string
 // characters agrees with MuPDF. Blanks are positioned separately below.
 #[derive(Default)]
 struct ItemHints {
@@ -54,18 +58,28 @@ struct ItemHints {
 }
 
 impl ItemHints {
-    fn record(&mut self, hit: &regex::bytes::Captures<'_>) -> Option<()> {
+    fn record(&mut self, hit: &regex::bytes::Captures<'_>, contents: &PdfObject) -> Option<()> {
         if let Some(tf) = hit.name("size") {
             self.size = Some(str::from_utf8(tf.as_bytes()).ok()?.parse().ok()?);
         } else if hit.name("marked").is_some() {
             self.flushes.push(self.text.len());
         } else if &hit[0] == b"Q" {
             self.size = None; // Restored graphics state, require a fresh Tf.
-        } else if hit[0].starts_with(b"(") {
-            let literal = &hit[0][1..hit[0].len() - 1];
-            if literal.contains(&b'\\') || !literal.is_ascii() {
-                return None;
-            }
+        } else if let Some(string) = hit.name("string") {
+            // Let MuPDF handle hex digits, octal escapes and continuations.
+            // Borrow ordinary literals without a per-string allocation.
+            let token = string.as_bytes();
+            let decoded;
+            let literal = if token[0] == b'(' && !token.contains(&b'\\') {
+                &token[1..token.len() - 1]
+            } else {
+                let string = contents
+                    .document()?
+                    .new_object_from_str(str::from_utf8(token).ok()?)
+                    .ok()?;
+                decoded = string.as_bytes().ok()?;
+                &decoded
+            };
             let size = self.size?;
             if self
                 .last_size
@@ -95,7 +109,7 @@ impl Scales {
         static HINTS: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(
                 r"(?xs-u)
-                %[^\r\n]* | \( (?: \\. | [^()\\] )* \)
+                %[^\r\n]* | << | (?<string> \( (?: \\. | [^()\\] )* \) | <[\da-fA-F\s]*> )
                 | /[^\s<>()\[\]/%]*
                 | (?<percent>[+\-.\d]+)\s+Tz\b | (?<matrix>(?:[+\-.\d]+\s+){6})[Tc]m\b
                 | (?<unsupported>[()]|\bBI\b) | (?<size>[+\-.\d]+)\s+Tf\b
@@ -108,6 +122,7 @@ impl Scales {
             text: vec![1.],
             matrix: vec![1.],
             items: legacy.then(ItemHints::default),
+            requires_alignment: false,
         };
         let mut scan = |data: &[u8]| {
             for hit in HINTS.captures_iter(data) {
@@ -116,6 +131,7 @@ impl Scales {
                 }
                 let (list, ratio) = if let Some(tz) = hit.name("percent") {
                     let percent = str::from_utf8(tz.as_bytes()).ok()?.parse::<f32>().ok()?;
+                    scales.requires_alignment |= percent != 100.;
                     (&mut scales.text, percent.abs() / 100.)
                 } else if let Some(m) = hit.name("matrix") {
                     let mut n = str::from_utf8(m.as_bytes())
@@ -124,10 +140,12 @@ impl Scales {
                         .map(|s| s.parse::<f32>().ok());
                     let x = n.next()??.hypot(n.next()??);
                     let y = n.next()??.hypot(n.next()??);
+                    scales.requires_alignment |= x != 1. || y != 1.;
                     (&mut scales.matrix, x / y)
                 } else {
+                    scales.requires_alignment |= hit.name("marked").is_some();
                     if let Some(items) = &mut scales.items
-                        && items.record(&hit).is_none()
+                        && items.record(&hit, &contents).is_none()
                     {
                         scales.items = None;
                     }
@@ -221,15 +239,6 @@ impl<'a> Spacing<'a> {
         }
     }
 
-    fn flushes(&mut self, glyphs: &[Glyph]) -> Option<Vec<usize>> {
-        self.scales
-            .get_mut()?
-            .as_mut()?
-            .items
-            .take()?
-            .aligned(glyphs)
-    }
-
     fn gap(&mut self, gap: f32, observed: f32, explicit: bool) -> Option<Gap> {
         if (observed - 1.).abs() < 0.0001 || gap.abs() < 0.0001 {
             return Some(classify(gap, explicit));
@@ -316,6 +325,14 @@ pub(super) fn offsets(
     glyphs: &[Glyph],
     spacing_info: &mut Spacing<'_>,
 ) -> Option<Vec<Vec<Option<usize>>>> {
+    // Geometry alone cannot identify marked-content boundaries or tell a
+    // font change from a transform. Preserve the original ranges if the
+    // stream cannot be inspected or those positions cannot be verified.
+    let hints = spacing_info.scales.get_mut()?.as_mut()?;
+    let flushes = hints.items.take().and_then(|items| items.aligned(glyphs));
+    if flushes.is_none() && hints.requires_alignment {
+        return None;
+    }
     let spans = page
         .to_text_page(
             TextPageFlags::CLIP
@@ -328,7 +345,6 @@ pub(super) fn offsets(
     let mut previous = None;
     let mut next = 0;
     let mut spaces = 0;
-    let flushes = spacing_info.flushes(glyphs);
     let mut printable = 0;
     let mut changed_in_space = false;
     for block in spans.blocks() {

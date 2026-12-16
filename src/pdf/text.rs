@@ -1,13 +1,14 @@
 use super::{Event, MarkupResult, document::normalized};
 use crate::annotations::{Markup, Removal, Style};
 use anyhow::Result;
-use mupdf::{Page, Rect, TextCharFlags, TextPageFlags, pdf::PdfDocument};
+use mupdf::{Page, Point, Quad, Rect, TextCharFlags, TextPageFlags, pdf::PdfDocument};
 use regex::Regex;
 use std::{ops::Range, sync::LazyLock};
 use unicode_normalization::{
     UnicodeNormalization,
     char::{decompose_compatible, is_combining_mark},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Debug)]
 pub struct Glyph {
@@ -30,6 +31,21 @@ pub struct PageText {
     /// PDF.js item then DOM UTF-16 boundary to glyph index, only on pages
     /// with imported markup. No valid index exists inside a surrogate pair.
     pub legacy_offsets: Vec<Vec<Option<usize>>>,
+}
+
+// MuPDF assigns all of a ligature's advance to its first letter. Split
+// along the text baseline so individual hits also work on rotated pages.
+fn letter_quad(quad: &Quad, i: usize, count: usize) -> Quad {
+    let edge = |from: Point, to: Point, index: usize| {
+        let t = index as f32 / count as f32;
+        Point::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t)
+    };
+    Quad::new(
+        edge(quad.ul, quad.ur, i),
+        edge(quad.ul, quad.ur, i + 1),
+        edge(quad.ll, quad.lr, i),
+        edge(quad.ll, quad.lr, i + 1),
+    )
 }
 
 impl PageText {
@@ -55,45 +71,71 @@ impl PageText {
                 let line = directions.len();
                 let mut previous = None;
                 let mut spaces = 0;
-                for glyph in row.chars() {
-                    if let Some(ch) = glyph.char() {
+                let mut chars = row
+                    .chars()
+                    .filter_map(|glyph| {
+                        let ch = glyph.char()?;
                         let quad = glyph.quad();
-                        if line == directions.len() {
-                            // The top-to-bottom edge also works for zero-width glyphs.
-                            let down = quad.ll - quad.ul;
-                            directions.push(if down.x.abs() > down.y.abs() {
-                                if down.x < 0. { 90 } else { 270 }
-                            } else if down.y < 0. {
-                                180
-                            } else {
-                                0
-                            });
-                        }
-                        let mut space_before = false;
-                        if ch.is_whitespace() {
-                            if !glyph.flags().contains(TextCharFlags::SYNTHETIC) {
-                                spaces += 1;
-                            }
+                        Some((glyph, ch, quad))
+                    })
+                    .peekable();
+                while let Some((glyph, ch, quad)) = chars.next() {
+                    if line == directions.len() {
+                        // The top-to-bottom edge also works for zero-width glyphs.
+                        let down = quad.ll - quad.ul;
+                        directions.push(if down.x.abs() > down.y.abs() {
+                            if down.x < 0. { 90 } else { 270 }
+                        } else if down.y < 0. {
+                            180
                         } else {
-                            if let Some((prev, start)) = previous
-                                && let Some(split) =
-                                    spacing.word_gap(&prev, &glyph, row.wmode(), spaces == 1)
-                            {
-                                space_before = split && start == glyphs.len();
-                                for (i, blank) in glyphs[start..].iter_mut().enumerate() {
-                                    blank.suppressed = !split || i > 0;
-                                }
-                            }
-                            previous = Some((glyph, glyphs.len() + 1));
-                            spaces = 0;
+                            0
+                        });
+                    }
+                    let mut space_before = false;
+                    if ch.is_whitespace() {
+                        if !glyph.flags().contains(TextCharFlags::SYNTHETIC) {
+                            spaces += 1;
                         }
+                    } else {
+                        if let Some((prev, start)) = previous.take()
+                            && let Some(split) =
+                                spacing.word_gap(&prev, &glyph, row.wmode(), spaces == 1)
+                        {
+                            space_before = split && start == glyphs.len();
+                            for (i, blank) in glyphs[start..].iter_mut().enumerate() {
+                                blank.suppressed = !split || i > 0;
+                            }
+                        }
+                    }
+                    let start = glyphs.len();
+                    let mut add = |ch, space_before| {
                         glyphs.push(Glyph {
                             ch,
                             space_before,
                             suppressed: false,
-                            rect: normalized(Rect::from(quad), bounds),
+                            rect: [0.; 4],
                             line,
-                        });
+                        })
+                    };
+                    add(ch, space_before);
+                    if !ch.is_whitespace() {
+                        while let Some((_, letter, _)) = chars.next_if(|(_, c, q)| {
+                            !c.is_whitespace() && q.ul == q.ur && q.ul == quad.ur
+                        }) {
+                            add(letter, false);
+                        }
+                        previous = Some((glyph, glyphs.len()));
+                        spaces = 0;
+                    }
+                    let cluster = &mut glyphs[start..];
+                    let count = cluster.len();
+                    if count == 1 {
+                        cluster[0].rect = normalized(Rect::from(quad), bounds);
+                    } else {
+                        for (i, glyph) in cluster.iter_mut().enumerate() {
+                            glyph.rect =
+                                normalized(Rect::from(letter_quad(&quad, i, count)), bounds);
+                        }
                     }
                 }
             }
@@ -127,29 +169,41 @@ impl PageText {
         let Some(hit) = self.glyphs.get(index) else {
             return 0..0;
         };
-        let word = |glyph: &Glyph| {
-            glyph.line == hit.line && (glyph.suppressed || !glyph.ch.is_whitespace())
-        };
-        let mut range = index..index + 1;
-        if word(hit) {
-            while range.start > 0
-                && !self.glyphs[range.start].space_before
-                && word(&self.glyphs[range.start - 1])
-            {
-                range.start -= 1;
+        let start = self.glyphs.partition_point(|g| g.line < hit.line);
+        let mut line = String::new();
+        let mut positions = Vec::new();
+        let mut cursor = 0;
+        for (i, glyph) in self
+            .glyphs
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take_while(|(_, g)| g.line == hit.line)
+        {
+            if glyph.suppressed {
+                continue;
             }
-            while range.start < index && self.glyphs[range.start].suppressed {
-                range.start += 1;
+            if glyph.space_before {
+                line.push(' ');
             }
-            while self
-                .glyphs
-                .get(range.end)
-                .is_some_and(|g| !g.space_before && word(g))
-            {
-                range.end += 1;
+            if i <= index {
+                cursor = line.len();
+            }
+            positions.push((line.len(), i));
+            line.push(glyph.ch);
+        }
+        // Segmentation uses byte offsets. Stored selections use glyph indices.
+        for (offset, word) in line.split_word_bound_indices() {
+            let end = offset + word.len();
+            if (offset..end).contains(&cursor) {
+                let first = positions.partition_point(|&(byte, _)| byte < offset);
+                let past = positions.partition_point(|&(byte, _)| byte < end);
+                if first < past {
+                    return positions[first].1..positions[past - 1].1 + 1;
+                }
             }
         }
-        range
+        index..index + 1
     }
 
     pub fn nearest(&self, [x, y]: [f32; 2]) -> Option<usize> {
