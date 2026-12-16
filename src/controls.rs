@@ -38,7 +38,7 @@ impl Viewer {
             self.reset_number(w, cx);
         }
     }
-    fn jump(&mut self, page: usize, pos: Option<[f32; 2]>, cx: &mut Context<Self>) {
+    pub(crate) fn jump(&mut self, page: usize, pos: Option<[f32; 2]>, cx: &mut Context<Self>) {
         let height = self.view[1];
         let tab = self.tab_mut();
         if tab.info.is_none() {
@@ -46,7 +46,7 @@ impl Viewer {
         }
         tab.pending_hit = None;
         tab.layout.go(&mut tab.state, page, pos);
-        sidebar::reveal(tab, height);
+        sidebar::reveal_thumbnail(tab, height);
         self.changed(cx);
     }
     pub fn move_hit(&mut self, step: isize, w: &mut Window, cx: &mut Context<Self>) {
@@ -88,10 +88,15 @@ impl Viewer {
         let view = self.view;
         let t = self.tab_mut();
         let Some(info) = &t.info else { return };
+        t.pending_hit = None;
+        let previous = t.state.page;
         let anchor = anchor.or_else(|| t.layout.anchor(&t.state, view.map(|d| d / 2.)));
         t.state.zoom = zoom.clamp(0.4, 3.);
         t.state.fit = false;
         t.layout.update(&info.pages, &mut t.state, view, anchor);
+        if previous != t.state.page {
+            sidebar::reveal_thumbnail(t, view[1]);
+        }
         self.changed(cx);
     }
     fn show_highlighter(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -123,13 +128,7 @@ impl Viewer {
             && let Some(text) = tab.text.get(&page)
             && let Some(range) = sel.range(page, text.glyphs.len())
         {
-            let item = Markup {
-                page,
-                style: style.unwrap_or_default(),
-                rects: text.rects(range.clone()),
-                range: Some(range),
-                ..Default::default()
-            };
+            let item = Markup::from_text(page, style.unwrap_or_default(), text, range);
             self.edit(Operation::Mark(vec![item], style.is_none()), w, cx);
         } else {
             self.edit(Operation::Resolve(sel, style), w, cx);
@@ -263,9 +262,15 @@ impl Viewer {
             "pageNumber" => self.number.update(cx, |i, cx| i.select(w, cx)),
             "zoomIn" => self.zoom(zoom + 0.15, None, cx),
             "zoomOut" => self.zoom(zoom - 0.15, None, cx),
-            "fitWidth" => self.tab_mut().state.fit = true,
+            "fitWidth" => {
+                let tab = self.tab_mut();
+                tab.pending_hit = None;
+                tab.state.fit = true;
+            }
             "rotatePages" => {
-                self.tab_mut().state.rotation = (self.tab().state.rotation + 90) % 360;
+                let tab = self.tab_mut();
+                tab.pending_hit = None;
+                tab.state.rotation = (tab.state.rotation + 90) % 360;
             }
             "drawingTools" if self.popup.is_some() => {
                 self.popup = None;
@@ -438,6 +443,7 @@ impl Viewer {
                 self.tab_mut().pending_hit = None;
                 self.tool = None;
                 self.selection = None;
+                self.selecting = None;
                 self.stroke = None;
             }
             w.focus(&self.focus, cx);

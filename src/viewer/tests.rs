@@ -35,7 +35,7 @@ pub(crate) fn mount(cx: &mut TestAppContext) -> (TempDir, Entity<Viewer>, &mut V
 }
 
 #[track_caller]
-pub(super) fn wait(
+pub(crate) fn wait(
     view: &Entity<Viewer>,
     cx: &mut VisualTestContext,
     what: &str,
@@ -390,6 +390,11 @@ fn later_navigation_cancels_pending_find_and_tabs_disarm_tools(cx: &mut TestAppC
         assert!(v.tab().pending_hit.is_some());
         v.go(3, None, w, cx);
         assert!(v.tab().pending_hit.is_none());
+        for command in ["zoomIn", "fitWidth", "rotatePages"] {
+            v.move_hit(1, w, cx);
+            v.command(command, w, cx);
+            assert!(v.tab().pending_hit.is_none(), "{command}");
+        }
         v.move_hit(1, w, cx);
     });
     cx.simulate_keystrokes("e");
@@ -453,13 +458,19 @@ fn blank_paper_and_cancelled_link_click_do_nothing(cx: &mut TestAppContext) {
 #[gpui::test]
 fn compact_toolbar_drawing_button_accepts_clicks(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
-    for width in [801., 820., 960.] {
+    for width in [480., 640., 801., 820., 960.] {
         cx.simulate_resize(size(px(width), px(760.)));
         cx.simulate_click(point(px(width - 248.), px(24.)), Modifiers::none());
         assert!(
             view.read_with(cx, |v, _| v.popup.is_some()),
             "toolbar width {width}"
         );
+        // Six compact controls separate the palette's right edge from the window margin.
+        let left = width - 16. - 6. * 36. - 248.;
+        cx.simulate_click(point(px(left + 25.), px(167.)), Modifiers::none());
+        assert_eq!(view.read_with(cx, |v, _| v.color), Some(COLORS[0]));
+        cx.simulate_click(point(px(left + 53.), px(167.)), Modifiers::none());
+        assert_eq!(view.read_with(cx, |v, _| v.color), Some(COLORS[1]));
         cx.simulate_keystrokes("escape");
     }
 }

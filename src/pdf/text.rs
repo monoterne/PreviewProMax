@@ -4,7 +4,10 @@ use anyhow::Result;
 use mupdf::{Page, Rect, TextPageFlags, pdf::PdfDocument};
 use regex::Regex;
 use std::{ops::Range, sync::LazyLock};
-use unicode_normalization::char::{canonical_combining_class, decompose_compatible};
+use unicode_normalization::{
+    UnicodeNormalization,
+    char::{decompose_compatible, is_combining_mark},
+};
 
 #[derive(Clone, Debug)]
 pub struct Glyph {
@@ -16,6 +19,8 @@ pub struct Glyph {
 #[derive(Clone, Debug, Default)]
 pub struct PageText {
     pub glyphs: Vec<Glyph>,
+    /// Clockwise line orientation in page space, including PDF /Rotate.
+    pub(crate) directions: Vec<u16>,
     /// PDF.js item then DOM UTF-16 boundary to glyph index, only on pages
     /// with imported markup. No valid index exists inside a surrogate pair.
     pub legacy_offsets: Vec<Vec<Option<usize>>>,
@@ -36,26 +41,36 @@ impl PageText {
         let bounds = page.bounds()?;
         let text = page.to_text_page(TextPageFlags::CLIP)?;
         let mut glyphs = Vec::new();
-        let mut line = 0;
+        let mut directions = Vec::new();
         for block in text.blocks() {
             for row in block.lines() {
-                let start = glyphs.len();
+                let line = directions.len();
                 for glyph in row.chars() {
                     if let Some(ch) = glyph.char() {
+                        let quad = glyph.quad();
+                        if line == directions.len() {
+                            // The top-to-bottom edge also works for zero-width glyphs.
+                            let down = quad.ll - quad.ul;
+                            directions.push(if down.x.abs() > down.y.abs() {
+                                if down.x < 0. { 90 } else { 270 }
+                            } else if down.y < 0. {
+                                180
+                            } else {
+                                0
+                            });
+                        }
                         glyphs.push(Glyph {
                             ch,
-                            rect: normalized(Rect::from(glyph.quad()), bounds),
+                            rect: normalized(Rect::from(quad), bounds),
                             line,
                         });
                     }
-                }
-                if glyphs.len() != start {
-                    line += 1;
                 }
             }
         }
         Ok(Self {
             glyphs,
+            directions,
             legacy_offsets: Vec::new(),
         })
     }
@@ -86,18 +101,28 @@ impl PageText {
     }
 
     pub fn rects(&self, range: Range<usize>) -> Vec<[f32; 4]> {
+        self.lines(range).map(|(rect, _)| rect).collect()
+    }
+
+    pub(crate) fn lines(&self, range: Range<usize>) -> impl Iterator<Item = ([f32; 4], u16)> {
         self.glyphs
             .get(range)
             .unwrap_or_default()
             .chunk_by(|a, b| a.line == b.line)
             .map(|line| {
-                line.iter().fold(line[0].rect, |[x0, y0, x1, y1], glyph| {
+                let rect = line.iter().fold(line[0].rect, |[x0, y0, x1, y1], glyph| {
                     let [left, top, right, bottom] = glyph.rect;
                     [x0.min(left), y0.min(top), x1.max(right), y1.max(bottom)]
-                })
+                });
+                (
+                    rect,
+                    self.directions
+                        .get(line[0].line)
+                        .copied()
+                        .unwrap_or_default(),
+                )
             })
-            .filter(|[x0, y0, x1, y1]| x1 > x0 && y1 > y0)
-            .collect()
+            .filter(|([x0, y0, x1, y1], _)| x1 > x0 && y1 > y0)
     }
 
     /// The web viewer saved a PDF.js text item and a DOM UTF-16 offset.
@@ -176,11 +201,33 @@ struct Folded {
     source: Vec<usize>,
 }
 
+// PDF.js 6.5 keeps these marks meaningful even with accent matching off.
+// They include kana voicing marks, viramas and Tibetan vowel signs.
+fn ignored_mark(ch: char) -> bool {
+    const SIGNIFICANT: &[u32] = &[
+        0x094d, 0x09cd, 0x0a4d, 0x0acd, 0x0b4d, 0x0bcd, 0x0c4d, 0x0c56, 0x0ccd, 0x0d3b, 0x0d3c,
+        0x0d4d, 0x0dca, 0x0e3a, 0x0eba, 0x0f71, 0x0f72, 0x0f74, 0x0f7a, 0x0f7b, 0x0f7c, 0x0f7d,
+        0x0f80, 0x0f84, 0x1039, 0x103a, 0x1714, 0x1734, 0x17d2, 0x1a60, 0x1b44, 0x1baa, 0x1bab,
+        0x1bf2, 0x1bf3, 0x2d7f, 0x3099, 0x309a, 0xa806, 0xa82c, 0xa8c4, 0xa953, 0xa9c0, 0xaaf6,
+        0xabed,
+    ];
+    !ch.is_ascii() && is_combining_mark(ch) && !SIGNIFICANT.contains(&(ch as u32))
+}
+
+// PDF.js tests the letters before case folding. A lowercase letter before
+// an uppercase one signals a compound like non-English. A combining mark
+// immediately before the dash is handled as a continuation in its own right.
+fn broken_word(before: char, after: char) -> bool {
+    let before = before.nfd().last().unwrap_or(before);
+    is_combining_mark(before)
+        || (before.is_lowercase() && after.is_lowercase())
+        || (before.is_uppercase() && after.is_alphabetic())
+}
+
 impl Folded {
     fn normalize(value: &mut String, ch: char) {
         decompose_compatible(ch, |part| {
-            // Keep voicing marks and viramas when ignoring accents.
-            if matches!(canonical_combining_class(part), 220..=240) {
+            if ignored_mark(part) {
                 return;
             }
             let part = match part {
@@ -212,11 +259,8 @@ impl Folded {
                 let previous = &text.glyphs[index - 1];
                 if previous.line != glyph.line {
                     match previous.ch {
-                        '-' | '‐' | '\u{ad}' => {
-                            if index >= 2
-                                && text.glyphs[index - 2].ch.is_alphabetic()
-                                && glyph.ch.is_alphabetic()
-                            {
+                        '-' => {
+                            if index >= 2 && broken_word(text.glyphs[index - 2].ch, glyph.ch) {
                                 folded.value.pop();
                                 folded.source.truncate(folded.value.len());
                             }
@@ -387,15 +431,9 @@ impl Selection {
                     value.push_str(&text.copy(start..end));
                 }
                 Output::Markup(style, marks) => {
-                    let rects = text.rects(start..end);
-                    if !rects.is_empty() {
-                        marks.push(Markup {
-                            page,
-                            style: *style,
-                            range: Some(start..end),
-                            rects,
-                            legacy: None,
-                        });
+                    let mark = Markup::from_text(page, *style, &text, start..end);
+                    if !mark.rects.is_empty() {
+                        marks.push(mark);
                     }
                 }
             }

@@ -175,6 +175,20 @@ impl Capture {
         self.command("pages")?;
         self.command("drawingTools")?;
         self.capture("tools")?;
+        self.command("red")?;
+        let selected = self.capture("swatches")?;
+        // The palette ends directly below the drawing button, even when
+        // the localized Open label changes the toolbar width.
+        let red = crate::annotations::COLORS[0];
+        let right = (0..self.width)
+            .rev()
+            .find(|&x| self.pixel(&selected, [x as f32, 24.]) == red)
+            .expect("toolbar color preview") as f32
+            + 38.;
+        for offset in [218., 171., 124., 77.] {
+            assert_eq!(self.pixel(&selected, [right - offset, 85.]), red);
+        }
+        assert_ne!(self.pixel(&selected, [right - 30., 85.]), red);
         self.command("highlighter")?;
         self.capture("markup")?;
         self.command("drawingTools")?;

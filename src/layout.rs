@@ -83,6 +83,13 @@ impl Layout {
             ..p
         }
     }
+    pub fn nearest_visible(&self, t: &SavedTab, y: f32) -> Option<usize> {
+        let visible = self.visible(t);
+        (!visible.is_empty()).then(|| {
+            self.nearest(t.top + y)
+                .clamp(visible.start, visible.end - 1)
+        })
+    }
     fn nearest(&self, y: f32) -> usize {
         self.pages
             .partition_point(|p| p.y + p.h + 12. < y)

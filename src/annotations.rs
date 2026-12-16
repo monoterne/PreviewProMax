@@ -102,6 +102,8 @@ pub struct Markup {
     pub page: usize,
     pub style: Style,
     pub rects: Vec<[f32; 4]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub directions: Vec<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<Range<usize>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -109,13 +111,28 @@ pub struct Markup {
 }
 
 impl Markup {
+    pub fn from_text(page: usize, style: Style, text: &PageText, range: Range<usize>) -> Self {
+        let (rects, mut directions): (Vec<_>, Vec<_>) = text.lines(range.clone()).unzip();
+        if directions.iter().all(|d| *d == 0) {
+            directions.clear();
+        }
+        Self {
+            page,
+            style,
+            rects,
+            directions,
+            range: Some(range),
+            legacy: None,
+        }
+    }
+
     fn resolve_legacy(&mut self, text: &PageText) {
         if let Some(r) = self.legacy
             && let Some(range) =
                 text.legacy_range(r.start_item, r.start_offset, r.end_item, r.end_offset)
         {
-            self.rects = text.rects(range.clone());
-            self.range = Some(range);
+            *self = Self::from_text(self.page, self.style, text, range);
+            self.legacy = Some(r);
         }
     }
 
@@ -245,6 +262,7 @@ impl Annotations {
                     .find(|old| old.page == mark.page && old.legacy == mark.legacy)
             {
                 mark.rects.clone_from(&old.rects);
+                mark.directions.clone_from(&old.directions);
                 mark.range.clone_from(&old.range);
             }
         }

@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod drag_tests;
 pub(crate) mod scrollbar;
 
 use crate::{
@@ -11,6 +13,13 @@ use crate::{
     viewer::{Operation, Selection, Tab, Tool, Viewer},
 };
 use gpui::{prelude::*, *};
+use std::time::Duration;
+
+pub struct TextDrag {
+    start: (usize, usize),
+    position: Option<Point<Pixels>>,
+    scroll: Option<Task<()>>,
+}
 
 impl Tab {
     fn schedule(&mut self, view: [f32; 2], dark: bool, invert_images: bool, w: &mut Window) {
@@ -19,6 +28,7 @@ impl Tab {
         let count = info.pages.len();
         let old_page = t.page;
         let rotated = self.layout.rotation_changed(t.rotation);
+        let restore = self.layout.viewport == [0.; 2] && t.thumbnail_top == 0.;
         self.layout.update(&info.pages, t, view, None);
         let visible = self.layout.visible(t);
         let scale = w.scale_factor();
@@ -37,7 +47,7 @@ impl Tab {
             .map(|n| key(n, self.layout.page(n, t).w, false))
             .collect::<Vec<_>>();
         let neighbors = [visible.end, visible.start.saturating_sub(1)];
-        if old_page != t.page || (rotated && thumbnails) {
+        if thumbnails && (old_page != t.page || rotated || restore) {
             sidebar::reveal(self, view[1]);
         }
         if thumbnails {
@@ -94,16 +104,16 @@ impl Viewer {
         let previous = tab.state.page;
         tab.layout.scroll(&mut tab.state, dx, dy);
         if previous != tab.state.page {
-            sidebar::reveal(tab, height);
+            sidebar::reveal_thumbnail(tab, height);
         }
         self.changed(cx);
     }
     fn local(&self, pos: Point<Pixels>) -> [f32; 2] {
         [f32::from(pos.x) - self.side, f32::from(pos.y) - self.top]
     }
-    fn normalized(&self, page: usize, pos: Point<Pixels>) -> [f32; 2] {
+    fn normalized(&self, page: usize, pos: [f32; 2]) -> [f32; 2] {
         let t = self.tab();
-        let p = t.layout.page(page, &t.state).relative(self.local(pos));
+        let p = t.layout.page(page, &t.state).relative(pos);
         rotate(p.map(|x| x.clamp(0., 1.)), 360 - t.state.rotation)
     }
     fn press(&mut self, page: usize, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -111,7 +121,7 @@ impl Viewer {
         self.popup = None;
         self.selection = None;
         self.selecting = None;
-        let pos = self.normalized(page, e.position);
+        let pos = self.normalized(page, self.local(e.position));
         let tab = self.tab();
         match self.tool {
             Some(Tool::Draw(kind)) => {
@@ -166,7 +176,11 @@ impl Viewer {
                         }
                     }
                     if e.click_count == 1 {
-                        self.selecting = Some((page, i));
+                        self.selecting = Some(TextDrag {
+                            start: (page, i),
+                            position: None,
+                            scroll: None,
+                        });
                     } else {
                         self.selection = Some(Selection {
                             start: (page, a),
@@ -181,7 +195,7 @@ impl Viewer {
     }
     fn drag(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
         if let Some(page) = self.stroke.as_ref().map(|d| d.page) {
-            let mut end = self.normalized(page, pos);
+            let mut end = self.normalized(page, self.local(pos));
             let size = self.tab().info.as_ref().unwrap().pages[page - 1];
             let d = self.stroke.as_mut().unwrap();
             match d.kind {
@@ -199,27 +213,76 @@ impl Viewer {
                 }
             }
             cx.notify();
-        } else if let Some(start) = self.selecting {
-            let t = self.tab();
-            let y = self.local(pos)[1];
-            let Some(page) = t.layout.visible(&t.state).find(|n| {
-                let p = t.layout.page(*n, &t.state);
-                y >= p.y && y <= p.y + p.h
-            }) else {
-                return;
-            };
-            let p = self.normalized(page, pos);
-            if let Some(index) = t.text.get(&page).and_then(|text| text.nearest(p)) {
-                self.selection = Some(Selection {
-                    start,
-                    end: (page, index),
-                });
-                cx.notify();
-            }
+        } else if let Some(drag) = &mut self.selecting {
+            drag.position = Some(pos);
+            cx.notify();
         }
     }
-    pub fn finish_drag(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.selecting = None;
+    fn extend_selection(&mut self, start: (usize, usize), pos: Point<Pixels>) {
+        let t = self.tab();
+        let [x, y] = self.local(pos);
+        let y = y.clamp(0., self.view[1]);
+        let Some(page) = t.layout.nearest_visible(&t.state, y) else {
+            return;
+        };
+        let p = self.normalized(page, [x.clamp(0., self.view[0]), y]);
+        if let Some(index) = t.text.get(&page).and_then(|text| text.nearest(p)) {
+            self.selection = Some(Selection {
+                start,
+                end: (page, index),
+            });
+        }
+    }
+    fn edge_scroll(&self, pos: Point<Pixels>) -> [f32; 2] {
+        let t = self.tab();
+        let at = self.local(pos);
+        let offset = [t.state.left, t.state.top];
+        let max = t.layout.max_scroll();
+        [0, 1].map(|i| {
+            let edge = 24_f32.min(self.view[i] / 2.);
+            let delta = at[i] - at[i].clamp(edge, self.view[i] - edge);
+            (delta * 0.5)
+                .clamp(-18., 18.)
+                .clamp(-offset[i], max[i] - offset[i])
+        })
+    }
+    fn refresh_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = &self.selecting else { return };
+        let Some(pos) = drag.position else { return };
+        // The text at the edge can arrive after the pointer has stopped.
+        self.extend_selection(drag.start, pos);
+        let delta = self.edge_scroll(pos);
+        let drag = self.selecting.as_mut().unwrap();
+        if delta == [0.; 2] {
+            drag.scroll = None;
+        } else if drag.scroll.is_none() {
+            // Dropping the drag cancels the next tick, including on Escape.
+            drag.scroll = Some(cx.spawn(async move |v, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let _ = v.update(cx, |v, cx| {
+                    if let Some(drag) = &mut v.selecting
+                        && let Some(pos) = drag.position
+                    {
+                        drag.scroll = None;
+                        let [dx, dy] = v.edge_scroll(pos);
+                        v.scroll(dx, dy, cx);
+                    }
+                });
+            }));
+        }
+    }
+    fn finish_drag(&mut self, e: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(drag) = self.selecting.take() {
+            if drag.position.is_some() {
+                self.extend_selection(drag.start, e.position);
+            }
+            cx.notify();
+        }
+        if self.stroke.is_some() {
+            self.drag(e.position, cx);
+        }
         if let Some(d) = self.stroke.take() {
             self.edit(Operation::Draw(d), w, cx);
         }
@@ -235,6 +298,7 @@ impl Viewer {
             self.commit_number(w, cx);
         }
         self.tab_mut().schedule(view, dark, invert, w);
+        self.refresh_selection(cx);
         let t = self.tab();
         if !editing {
             let page = t.state.page.to_string();
@@ -243,6 +307,8 @@ impl Viewer {
             }
         }
         let pinch = w.use_keyed_state(("pinch", t.id as usize), cx, |_, _| None::<ZoomAnchor>);
+        let drag = cx.listener(|v, e: &MouseMoveEvent, _, cx| v.drag(e.position, cx));
+        let release = cx.listener(Self::finish_drag);
         let mut container = div()
             .id("viewer")
             .relative()
@@ -259,7 +325,26 @@ impl Viewer {
                     cx.notify();
                 }),
             )
-            .on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, _, cx| v.drag(e.position, cx)))
+            // Keep an active drag when the pointer leaves the page or window.
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, w, _| {
+                        w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
+                            if phase.capture() && e.dragging() {
+                                drag(e, w, cx);
+                            }
+                        });
+                        w.on_mouse_event(move |e: &MouseUpEvent, phase, w, cx| {
+                            if phase.capture() && e.button == MouseButton::Left {
+                                release(e, w, cx);
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
             .on_scroll(cx.listener(|v, e: &ScrollEvent, _, cx| {
                 let delta = e.delta.pixel_delta(px(36.));
                 let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
@@ -273,17 +358,25 @@ impl Viewer {
                     v.scroll(-dx, -dy, cx);
                 }
             }))
-            .on_pinch(cx.listener(move |v, e: &PinchEvent, _, cx| {
+            // GPUI suppresses hover after a key press, including for pinch
+            // events. Check the actual document bounds during capture.
+            .capture_pinch(cx.listener(move |v, e: &PinchEvent, _, cx| {
+                let at = v.local(e.position);
+                let inside = (0.0..view[0]).contains(&at[0]) && (0.0..view[1]).contains(&at[1]);
                 let t = v.tab();
                 // Repeatedly sampling the moving centroid loses the original
                 // PDF point when a gesture reverses or scrolling clamps.
                 let anchor = pinch.update(cx, |fixed, _| {
-                    if e.phase == TouchPhase::Cancelled {
+                    if !inside
+                        || v.modal.is_some()
+                        || v.popup.is_some()
+                        || e.phase == TouchPhase::Cancelled
+                    {
                         *fixed = None;
                         return None;
                     }
                     if e.phase == TouchPhase::Started || fixed.is_none() {
-                        *fixed = t.layout.anchor(&t.state, v.local(e.position));
+                        *fixed = t.layout.anchor(&t.state, at);
                     }
                     if e.phase == TouchPhase::Ended {
                         fixed.take()
@@ -427,6 +520,84 @@ mod tests {
     };
 
     #[gpui::test]
+    fn file_drops_after_keys_and_over_a_palette_open_once(cx: &mut TestAppContext) {
+        use gpui::{ExternalPaths, FileDropEvent};
+        let (dir, view, cx) = mount(cx);
+        let position = point(px(420.), px(300.));
+        let enter = |path| FileDropEvent::Entered {
+            position,
+            paths: ExternalPaths(vec![path].into()),
+        };
+        let copy = |name| {
+            let path = dir.path().join(name);
+            std::fs::copy(dir.path().join("viewer.pdf"), &path).unwrap();
+            path
+        };
+        cx.simulate_keystrokes("d");
+        cx.simulate_event(enter(copy("cancelled.pdf")));
+        cx.simulate_event(FileDropEvent::Exited);
+        for (i, name) in ["keyboard.pdf", "palette.pdf"].into_iter().enumerate() {
+            if i == 1 {
+                cx.simulate_keystrokes("a");
+                cx.simulate_mouse_move(position, None, Modifiers::none());
+                assert!(view.read_with(cx, |v, _| v.popup.is_some()));
+            }
+            let path = copy(name);
+            cx.simulate_event(enter(path.clone()));
+            cx.simulate_event(FileDropEvent::Pending { position });
+            cx.simulate_event(FileDropEvent::Submit { position });
+            crate::viewer::tests::wait(&view, cx, name, |v| v.tabs.len() >= i + 2);
+            view.read_with(cx, |v, _| {
+                assert_eq!(v.tabs.len(), i + 2);
+                assert_eq!(v.tab().state.path, path);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn pinch_and_scroll_after_keyboard_navigation_respect_document_bounds(cx: &mut TestAppContext) {
+        let (_dir, view, cx) = mount(cx);
+        cx.simulate_keystrokes("right");
+        let (zoom, top) = view.read_with(cx, |v, _| (v.tab().state.zoom, v.tab().state.top));
+        let position = point(px(420.), px(300.));
+        let pinch = PinchEvent {
+            position,
+            delta: 0.2,
+            phase: TouchPhase::Started,
+            ..Default::default()
+        };
+        for outside in [point(px(100.), px(300.)), point(px(420.), px(20.))] {
+            cx.simulate_event(PinchEvent {
+                position: outside,
+                ..pinch.clone()
+            });
+        }
+        assert_eq!(view.read_with(cx, |v, _| v.tab().state.zoom), zoom);
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-36.))),
+            ..Default::default()
+        });
+        assert_eq!(view.read_with(cx, |v, _| v.tab().state.top), top + 36.);
+        cx.simulate_event(pinch.clone());
+        let next = view.read_with(cx, |v, _| v.tab().state.zoom);
+        assert!((next - zoom * 1.2).abs() < 0.001);
+
+        cx.simulate_keystrokes("a");
+        assert!(view.read_with(cx, |v, _| v.popup.is_some()));
+        cx.simulate_event(pinch.clone());
+        assert_eq!(view.read_with(cx, |v, _| v.tab().state.zoom), next);
+        view.update(cx, |v, cx| {
+            v.popup = None;
+            v.modal = Some(false);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_event(pinch);
+        assert_eq!(view.read_with(cx, |v, _| v.tab().state.zoom), next);
+    }
+
+    #[gpui::test]
     fn repeated_keyboard_and_toolbar_zoom_keep_viewport_center(cx: &mut TestAppContext) {
         let (_dir, view, cx) = mount(cx);
         view.update_in(cx, |v, w, cx| v.go(12, None, w, cx));
@@ -465,6 +636,7 @@ mod tests {
     #[gpui::test]
     fn wheel_zoom_stays_at_the_pointer(cx: &mut TestAppContext) {
         let (_dir, view, cx) = mount(cx);
+        cx.simulate_keystrokes("d");
         let at = [0.35, 0.2];
         let (position, pointer, zoom) = view.read_with(cx, |v, _| {
             let t = v.tab();

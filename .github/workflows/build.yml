@@ -62,13 +62,22 @@ jobs:
             libxcb1-dev libx11-xcb-dev libssl-dev rpm dpkg-dev desktop-file-utils \
             mesa-vulkan-drivers fonts-dejavu dbus-x11 xdotool xvfb weston \
             flatpak appstream-compose ostree
-      - name: Locate the Windows SDK and LLVM
+      - name: Check Windows tools and install NSIS
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           rustc -vV
           (Get-Command clang.exe).Source
           (Get-Command llvm-objdump.exe).Source
+          $archive = Join-Path $env:RUNNER_TEMP 'nsis-3.13.zip'
+          Invoke-WebRequest 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8') {
+            throw 'Unexpected NSIS archive checksum'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          $nsis = Join-Path $env:RUNNER_TEMP 'nsis-3.13'
+          & "$nsis\makensis.exe" /VERSION
+          $nsis >> $env:GITHUB_PATH
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run test

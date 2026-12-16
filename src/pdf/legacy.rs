@@ -1,7 +1,7 @@
 //! Recover the web viewer's PDF.js text item and UTF-16 boundaries without
 //! inserting synthetic characters into MuPDF's Find/copy glyph sequence.
 use super::Glyph;
-use mupdf::{Page, Point, TextPageFlags};
+use mupdf::{Page, Point, TextChar, TextPageFlags, WriteMode};
 
 // A change in paint color or a new text object alone does not split a PDF.js
 // item. Compare font metrics at MuPDF span boundaries. The font-name API
@@ -14,6 +14,20 @@ struct FontMetrics {
     italic: bool,
     serif: bool,
     monospaced: bool,
+}
+
+// MuPDF's size is the geometric mean of the text matrix scales. Changing
+// horizontal scaling (Tz) therefore changes size without changing the PDF.js
+// font size. Recover the vertical em from the span's ascender/descender quad.
+fn em_height(first: &TextChar<'_>, mode: WriteMode, font: Option<FontMetrics>) -> f32 {
+    if let (WriteMode::Horizontal, Some(font)) = (mode, font) {
+        let quad = first.quad();
+        let em = (quad.ul - quad.ll).length() / (font.ascender - font.descender);
+        if em.is_finite() && em > 0. {
+            return em;
+        }
+    }
+    first.size()
 }
 
 // Project the distance from the previous glyph's end to the next origin
@@ -72,6 +86,7 @@ pub(super) fn offsets(page: &Page, glyphs: &[Glyph]) -> Option<Vec<Vec<Option<us
                 serif: f.is_serif(),
                 monospaced: f.is_monospaced(),
             });
+            let size = em_height(&first, run.wmode(), font);
             for glyph in run.chars() {
                 let Some(ch) = glyph.char().filter(|ch| !ch.is_whitespace()) else {
                     continue;
@@ -85,9 +100,10 @@ pub(super) fn offsets(page: &Page, glyphs: &[Glyph]) -> Option<Vec<Vec<Option<us
                 let count = source_length(ch, &glyphs[next..])?;
 
                 let mut split = true;
-                if let Some((origin, advance, size, last_font)) = previous {
-                    let style = font != last_font || glyph.size() != size;
-                    let (gap, rise) = spacing(origin, advance, size, glyph.origin());
+                if let Some((origin, advance, last_size, last_font)) = previous {
+                    let (gap, rise) = spacing(origin, advance, last_size, glyph.origin());
+                    // Allow for rounding when subtracting page coordinates.
+                    let style = font != last_font || (size - last_size).abs() > size * 0.0001;
                     // PDF.js 6.5 getTextContent thresholds. A font switch
                     // flushes the old item before processing the line break.
                     let newline = rise > 1. || (gap < -0.2 && rise > 0.5);
@@ -114,7 +130,7 @@ pub(super) fn offsets(page: &Page, glyphs: &[Glyph]) -> Option<Vec<Vec<Option<us
                 next += count;
                 item.push(Some(next));
                 let quad = glyph.quad();
-                previous = Some((glyph.origin(), quad.ur - quad.ul, glyph.size(), font));
+                previous = Some((glyph.origin(), quad.ur - quad.ul, size, font));
             }
         }
     }

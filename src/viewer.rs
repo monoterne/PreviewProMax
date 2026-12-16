@@ -182,7 +182,7 @@ pub struct Viewer {
     pub width: f32,
     pub popup: Option<Popup>,
     pub selection: Option<Selection>,
-    pub selecting: Option<(usize, usize)>,
+    pub selecting: Option<crate::pages::TextDrag>,
     pub stroke: Option<Drawing>,
     pub modal: Option<bool>,
     before_password: Option<FocusHandle>,
@@ -355,6 +355,8 @@ impl Viewer {
         &mut self.tabs[self.active]
     }
     fn deactivate(&mut self) {
+        self.selecting = None;
+        self.stroke = None;
         self.tab_mut().cancel_copy();
         self.save(false);
     }

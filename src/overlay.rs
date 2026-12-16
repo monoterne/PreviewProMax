@@ -31,8 +31,9 @@ impl Paper {
         )
     }
 
-    fn line(self, mut rect: Bounds<Pixels>, underline: bool) -> Bounds<Pixels> {
-        let (origin, extent) = if self.rotation.is_multiple_of(180) {
+    fn line(self, mut rect: Bounds<Pixels>, direction: u16, underline: bool) -> Bounds<Pixels> {
+        let angle = (self.rotation + direction % 360) % 360;
+        let (origin, extent) = if angle.is_multiple_of(180) {
             (&mut rect.origin.y, &mut rect.size.height)
         } else {
             (&mut rect.origin.x, &mut rect.size.width)
@@ -40,7 +41,7 @@ impl Paper {
         let width = px(2.);
         if !underline {
             *origin += (*extent - width) / 2.;
-        } else if matches!(self.rotation, 0 | 270) {
+        } else if matches!(angle, 0 | 270) {
             *origin += *extent - width;
         }
         *extent = width;
@@ -113,7 +114,13 @@ pub fn overlay(
     let mut marks = Vec::new();
     if let Some(annotations) = annotations {
         for mark in annotations.markup().iter().filter(|m| m.page == page) {
-            marks.extend(mark.rects.iter().map(|r| (*r, mark.style)));
+            marks.extend(mark.rects.iter().enumerate().map(|(i, r)| {
+                (
+                    *r,
+                    mark.style,
+                    mark.directions.get(i).copied().unwrap_or_default(),
+                )
+            }));
         }
     }
     let mut shades = Vec::new();
@@ -145,12 +152,12 @@ pub fn overlay(
         move |bounds, (), window, _| {
             let paper = Paper { bounds, rotation };
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                for (rect, style) in marks {
+                for (rect, style, direction) in marks {
                     let rect = paper.rect(rect);
                     window.paint_quad(match style {
                         Style::Highlight(rgb) => fill(rect, rgba((rgb << 8) | 0x8c)),
-                        Style::Underline => fill(paper.line(rect, true), rgb(0xe98b28)),
-                        Style::Strike => fill(paper.line(rect, false), rgb(0xdf6464)),
+                        Style::Underline => fill(paper.line(rect, direction, true), rgb(0xe98b28)),
+                        Style::Strike => fill(paper.line(rect, direction, false), rgb(0xdf6464)),
                     });
                 }
                 for (rect, color) in shades {
@@ -184,10 +191,20 @@ mod tests {
             let paper = Paper { bounds, rotation };
             let rect = paper.rect([0.25, 0.25, 0.5, 0.5]);
             assert_eq!(
-                paper.line(rect, true),
+                paper.line(rect, 0, true),
                 Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
             );
-            assert_eq!(paper.line(rect, false).center(), rect.center());
+            assert_eq!(paper.line(rect, 0, false).center(), rect.center());
+            let intrinsic = Paper {
+                bounds,
+                rotation: (rotation + 270) % 360,
+            };
+            for underline in [true, false] {
+                assert_eq!(
+                    paper.line(rect, 0, underline),
+                    intrinsic.line(rect, 90, underline)
+                );
+            }
         }
     }
 }

@@ -461,27 +461,35 @@ impl Viewer {
                     .when(doc, |el| {
                         el.child(swatch)
                             .child(
-                                control(
-                                    "drawingTools",
-                                    tool,
-                                    self.popup.is_some() || self.tool.is_some(),
-                                    true,
-                                    cx,
-                                )
-                                .track_focus(&self.tools_button)
-                                .map(|el| {
-                                    let label = self
-                                        .tool_name()
-                                        .map(|name| {
-                                            tr("activeDrawingTool").replace("{tool}", tr(name))
-                                        })
-                                        .unwrap_or_else(|| tr("drawingTools").into());
-                                    el.aria_label(label.clone()).tooltip(tooltip(
-                                        "drawingTools",
-                                        label,
-                                        t,
-                                    ))
-                                }),
+                                row()
+                                    .relative()
+                                    .child(
+                                        control(
+                                            "drawingTools",
+                                            tool,
+                                            self.popup.is_some() || self.tool.is_some(),
+                                            true,
+                                            cx,
+                                        )
+                                        .track_focus(&self.tools_button)
+                                        .map(|el| {
+                                            let label = self
+                                                .tool_name()
+                                                .map(|name| {
+                                                    tr("activeDrawingTool")
+                                                        .replace("{tool}", tr(name))
+                                                })
+                                                .unwrap_or_else(|| tr("drawingTools").into());
+                                            el.aria_label(label.clone()).tooltip(tooltip(
+                                                "drawingTools",
+                                                label,
+                                                t,
+                                            ))
+                                        }),
+                                    )
+                                    .when(self.popup.is_some() && self.modal.is_none(), |el| {
+                                        el.child(deferred(self.popup(t, cx)))
+                                    }),
                             )
                             .child(control(
                                 "find",
@@ -743,7 +751,7 @@ impl Viewer {
             .child(body)
             .into_any_element()
     }
-    fn popup(&self, t: Theme, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn popup(&self, t: Theme, cx: &mut Context<Self>) -> AnyElement {
         let markup = self.popup == Some(Popup::Markup);
         let mut panel = stack()
             .id("popup")
@@ -752,8 +760,9 @@ impl Viewer {
             .overflow_y_scroll()
             .occlude()
             .absolute()
-            .top(px(48.))
-            .right(px(if narrow { 196. } else { 252. }))
+            .top(px(40.))
+            .right_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .bg(rgb(t.panel))
             .rounded(px(20.))
             .p(px(8.))
@@ -762,7 +771,7 @@ impl Viewer {
             .shadow_lg()
             .w(px(248.))
             .gap(px(8.));
-        let mut tools = row().justify_between();
+        let mut tools = row().gap(px(4.)).mb(px(4.));
         for (name, symbol) in [
             ("pencil", "pencil"),
             ("rectangle", "rectangle"),
@@ -770,25 +779,36 @@ impl Viewer {
             ("highlighter", "highlight"),
             ("eraser", "eraser"),
         ] {
+            let active = self.tool_name() == Some(name) || (name == "highlighter" && markup);
+            let mut dot = div().size(px(8.)).rounded_full();
+            if let Some(color) = self.color
+                && name != "eraser"
+            {
+                dot = dot.bg(rgb(color)).border_1().border_color(rgb(t.muted));
+            }
             tools = tools.child(
-                action(name, name, t, cx)
-                    .flex_col()
-                    .w(px(38.))
-                    .h(px(54.))
-                    .gap(px(6.))
-                    .when(name == "pencil", |el| el.track_focus(&self.first_tool))
-                    .when(name == "highlighter", |el| {
-                        el.track_focus(&self.highlighter).aria_expanded(markup)
-                    })
-                    .when(name != "highlighter", |el| {
-                        el.aria_toggled((self.tool_name() == Some(name)).into())
-                    })
-                    .when(
-                        self.tool_name() == Some(name) || (name == "highlighter" && markup),
-                        |el| el.bg(rgb(t.soft)).border_color(rgb(t.strong)),
-                    )
-                    .child(icon(symbol).text_color(rgb(t.text)).size(px(18.)))
-                    .child(keycap(hint(name), t)),
+                row().flex_1().justify_center().child(
+                    action(name, name, t, cx)
+                        .flex_col()
+                        .w(px(36.))
+                        .h(px(54.))
+                        .gap(px(2.))
+                        .when(name == "pencil", |el| el.track_focus(&self.first_tool))
+                        .when(name == "highlighter", |el| {
+                            el.track_focus(&self.highlighter).aria_expanded(markup)
+                        })
+                        .when(name != "highlighter", |el| {
+                            el.aria_toggled((self.tool_name() == Some(name)).into())
+                        })
+                        .when(active, |el| el.bg(rgb(t.soft)))
+                        .child(
+                            icon(symbol)
+                                .text_color(rgb(if active { t.accent } else { t.text }))
+                                .size(px(18.)),
+                        )
+                        .child(dot)
+                        .child(keycap(hint(name), t)),
+                ),
             );
         }
         panel = panel.child(tools);
@@ -861,11 +881,17 @@ impl Viewer {
                             .size(px(24.))
                             .rounded_full()
                             .bg(rgb(color))
-                            .border_color(rgb(if self.color == Some(color) {
-                                t.accent
-                            } else {
-                                t.strong
-                            })),
+                            .border_color(rgb(t.strong))
+                            .when(self.color == Some(color), |el| {
+                                el.relative().child(
+                                    div()
+                                        .absolute()
+                                        .inset(px(-4.))
+                                        .rounded_full()
+                                        .border_2()
+                                        .border_color(rgb(t.accent)),
+                                )
+                            }),
                     )
                     .child(keycap(["1", "2", "3", "4", "5", "6", "7"][i], t)),
             );
@@ -884,6 +910,7 @@ impl Viewer {
                     .justify_between()
                     .text_color(rgb(t.muted))
                     .text_size(px(12.))
+                    .px(px(4.))
                     .child(tr("lineWidth"))
                     .child(row().children(["8", "9", "0"].into_iter().map(|n| keycap(n, t)))),
             );
@@ -907,19 +934,24 @@ impl Viewer {
                 panel = panel.child(
                     action("lineWidth", "lineWidth", t, cx)
                         .track_focus(&self.width_button)
+                        .mx(px(4.))
                         .justify_between()
                         .h(px(32.))
                         .rounded(px(6.))
                         .px(px(8.))
                         .border_color(rgb(t.border))
                         .child(tr(name))
-                        .child("⌄"),
+                        .child(icon("chevrons").size(px(12.)).text_color(rgb(t.text))),
                 );
             }
             panel = panel.child(
                 action("doneDrawing", "doneDrawing", t, cx)
                     .track_focus(&self.done_tool)
-                    .h(px(32.))
+                    .mt(px(4.))
+                    .h(px(33.))
+                    .border_0()
+                    .border_t_1()
+                    .border_color(rgb(t.border))
                     .px(px(8.))
                     .justify_between()
                     .child(tr("doneDrawing"))
@@ -1037,20 +1069,55 @@ impl Render for Viewer {
             .line_height(px(18.))
             .text_color(rgb(t.text))
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|v, _, w, cx| v.finish_drag(w, cx)),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|v, _, w, cx| v.finish_drag(w, cx)),
-            )
-            .on_drop(cx.listener(|v, paths: &ExternalPaths, w, cx| {
-                if v.modal.is_none() {
-                    v.open_paths(paths.paths().to_vec(), w, cx);
+            .on_key_down(cx.listener(Self::key));
+        // GPUI converts file entry into a drag and submission into a left
+        // mouse-up. Neither a keyboard shortcut nor a palette should require
+        // the root element to be hovered for a window-level drop.
+        let files = w.use_state(cx, |_, _| Vec::new());
+        let entered = files.clone();
+        let exited = files.clone();
+        let submit = cx.listener(move |v, _: &MouseUpEvent, w, cx| {
+            if files.read(cx).is_empty() || !cx.stop_active_drag(w) {
+                return;
+            }
+            cx.stop_propagation();
+            let paths = files.update(cx, |files, _| std::mem::take(files));
+            if v.modal.is_none() {
+                v.open_paths(paths, w, cx);
+            }
+        });
+        root = root
+            .on_drag_move(move |event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                let paths = event.drag(cx).paths();
+                if paths != entered.read(cx).as_slice() {
+                    let paths = paths.to_vec();
+                    entered.update(cx, |files, _| *files = paths);
                 }
-            }));
+            })
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, w, _| {
+                        w.on_mouse_event(move |e: &FileDropEvent, phase, _, cx| {
+                            if phase.capture()
+                                && matches!(e, FileDropEvent::Exited | FileDropEvent::Ended)
+                            {
+                                exited.update(cx, |files, _| files.clear());
+                            }
+                        });
+                        w.on_mouse_event(move |e: &MouseUpEvent, phase, w, cx| {
+                            if phase.capture()
+                                && e.button == MouseButton::Left
+                                && bounds.contains(&e.position)
+                            {
+                                submit(e, w, cx);
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            );
         {
             root = root
                 .child(self.toolbar(width, t, w, cx))
@@ -1068,23 +1135,21 @@ impl Render for Viewer {
             }
             root = root.child(content);
             if self.popup.is_some() {
-                root = root
-                    .child(
-                        div()
-                            .id("dismiss")
-                            .absolute()
-                            .inset_0()
-                            .occlude()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|v, _, w, cx| {
-                                    v.popup = None;
-                                    w.focus(&v.focus, cx);
-                                    cx.notify();
-                                }),
-                            ),
-                    )
-                    .child(self.popup(t, width <= 960., cx));
+                root = root.child(
+                    div()
+                        .id("dismiss")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|v, _, w, cx| {
+                                v.popup = None;
+                                w.focus(&v.focus, cx);
+                                cx.notify();
+                            }),
+                        ),
+                );
             }
         }
         if let Some(wrong) = self.modal {

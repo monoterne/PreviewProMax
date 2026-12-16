@@ -139,6 +139,60 @@ fn search_preserves_occurrences_and_line_breaks() {
 }
 
 #[test]
+fn search_respects_compound_hyphens_and_ignores_accents() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("normalization.pdf");
+    let stream = r"BT /F3 20 Tf 40 700 Td (non-) Tj 0 -35 Td (English) Tj
+        0 -35 Td (inter-) Tj 0 -35 Td (national) Tj
+        0 -35 Td (fran\347ais re\347u) Tj
+        0 -35 Td (UP-) Tj 0 -35 Td (PER) Tj ET";
+    std::fs::write(&path, sample_text_pdf(stream)).unwrap();
+    let (engine, events) = Engine::open(path);
+    opened(&events);
+    let text = render(&engine, &events, key(1)).text.unwrap();
+    let search = |query: &str| {
+        engine.find(1, query.into());
+        match next(&events) {
+            Event::Found(1, hits) => hits,
+            other => panic!("Expected results for {query}, got {other:?}"),
+        }
+    };
+    for (query, expected, original) in [
+        ("non-English", 0..11, "non-\nEnglish"),
+        ("international", 11..25, "inter-\nnational"),
+        ("francais", 25..33, "français"),
+        ("français", 25..33, "français"),
+        ("recu", 34..38, "reçu"),
+        ("rec\u{327}u", 34..38, "reçu"),
+        ("upper", 38..44, "UP-\nPER"),
+    ] {
+        let hits = search(query);
+        assert_eq!(hits.len(), 1, "{query}");
+        let hit = &hits[0];
+        assert_eq!(hit.range, expected, "{query}");
+        assert_eq!(hit.rects, text.rects(expected));
+        assert_eq!(text.copy(hit.range.clone()), original);
+        assert_eq!(
+            &hit.snippet[hit.matched.clone()],
+            original.replace('\n', " ")
+        );
+    }
+    for query in ["nonEnglish", "inter-national", "up-per"] {
+        assert!(search(query).is_empty(), "{query}");
+    }
+}
+
+#[test]
+fn search_keeps_pdfjs_significant_marks() {
+    for mark in ["\u{3099}", "\u{309a}", "\u{94d}", "\u{1b44}", "\u{f74}"] {
+        assert!(Search::new(1, mark).is_some(), "{mark:?}");
+    }
+    for mark in ["\u{327}", "\u{301}", "\u{20dd}", "\u{903}"] {
+        assert!(Search::new(1, mark).is_none(), "{mark:?}");
+    }
+}
+
+#[test]
 fn search_optional_spaces_keep_original_glyphs_and_snippets() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("punctuation.pdf");
@@ -352,14 +406,25 @@ fn failed_open_and_blocked_schemes() {
 }
 
 fn sample_text_pdf(stream: &str) -> String {
+    sample_rotated_pdf(stream, 0)
+}
+fn sample_rotated_pdf(stream: &str, rotation: u16) -> String {
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_string(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>".to_string(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /Rotate {rotation} /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 5 0 R /F3 7 0 R >> >> /Contents 6 0 R >>"
+        ),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".to_string(),
-        format!("<< /Length {} >>\nstream\n{stream}\nendstream",stream.len()),
+        format!(
+            "<< /Length {} >>\nstream\n{stream}\nendstream",
+            stream.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_string(),
     ];
+    let size = objects.len() + 1;
     let mut data = "%PDF-1.6\n".to_string();
     let mut xref = String::new();
     for (index, object) in objects.iter().enumerate() {
@@ -367,7 +432,7 @@ fn sample_text_pdf(stream: &str) -> String {
         data.push_str(&format!("{} 0 obj\n{object}\nendobj\n", index + 1));
     }
     let start = data.len();
-    data.push_str(&format!("xref\n0 7\n0000000000 65535 f \n{xref}trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"));
+    data.push_str(&format!("xref\n0 {size}\n0000000000 65535 f \n{xref}trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"));
     data
 }
 
@@ -447,6 +512,19 @@ fn legacy_items_match_pdfjs_for_spaces_empty_items_and_position_changes() {
         ("(First) Tj 30 0 Td (Second) Tj", 1, 0),
         ("(First) Tj 0 -10 Td (Second) Tj", 1, 0),
         ("(First) Tj 1 0 0 rg (Second) Tj", 0, 5),
+        // Tz changes the advances, but PDF.js keeps the font and font size.
+        ("(First) Tj 90 Tz (Second) Tj", 0, 5),
+        ("(First ) Tj 90 Tz (Second) Tj", 0, 6),
+        ("(First) Tj 90 Tz 0 -35 Td (Second) Tj", 1, 0),
+        ("90 Tz (First) Tj 120 Tz (Second) Tj", 0, 5),
+        ("0 1 -1 0 100 300 Tm (First) Tj 90 Tz (Second) Tj", 0, 5),
+        // 25 * sqrt(0.64) == 20. The geometric mean hides a real Tf change.
+        ("(First) Tj 64 Tz /F1 25 Tf (Second) Tj", 1, 0),
+        ("(First) Tj 64 Tz /F1 25 Tf 0 -35 Td (Second) Tj", 2, 0),
+        ("(First) Tj 90 Tz /F2 20 Tf (Second) Tj", 1, 0),
+        ("90 Tz [(First) -640 (Second)] TJ", 0, 6),
+        ("120 Tz [(First) -525 (Second)] TJ", 2, 0),
+        ("90 Tz (First) Tj 36 -5 Td (Second) Tj", 0, 5),
         ("(First) Tj 40 0 Td (Second) Tj", 0, 5),
         ("(First) Tj 41 0 Td (Second) Tj", 0, 6),
         ("[(First) -300 (Second)] TJ", 0, 6),
@@ -467,6 +545,23 @@ fn legacy_items_match_pdfjs_for_spaces_empty_items_and_position_changes() {
         let other = text.legacy_range(item + 1, 0, item + 1, 10).unwrap();
         assert_eq!(text.copy(other), "Other line", "{operators}");
     }
+}
+
+#[test]
+fn legacy_scaled_text_keeps_the_highlight_on_the_third_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scaled.pdf");
+    let stream = "BT /F1 20 Tf 40 700 Td 90 Tz [(First:) -650 (Name)] TJ
+        0 -35 Td (Other line) Tj 0 -35 Td (The end) Tj ET";
+    std::fs::write(&path, sample_text_pdf(stream)).unwrap();
+    let (engine, events) = Engine::open(path);
+    opened(&events);
+    engine.legacy_pages([1]);
+    let text = render(&engine, &events, key(1)).text.unwrap();
+    // PDF.js returned three items: "First: Name", "Other line", "The end".
+    let saved = text.legacy_range(2, 0, 2, 4).unwrap();
+    assert_eq!(text.copy(saved), "The ");
+    assert_eq!(text.legacy_offsets.len(), 3);
 }
 
 #[test]
@@ -502,6 +597,7 @@ fn legacy_items_split_on_font_or_size_without_adding_line_breaks() {
 #[test]
 fn legacy_offsets_are_utf16_not_bytes_or_glyph_counts() {
     let text = PageText {
+        directions: vec![0],
         legacy_offsets: vec![vec![Some(0), Some(1), None, Some(2), Some(3)]],
         glyphs: "Č𐐷č"
             .chars()
@@ -721,4 +817,25 @@ fn copy_includes_offscreen_pages_and_reversed_ranges_without_rasters() {
     );
     engine.copy(3, (0, 0), (1, usize::MAX));
     assert!(matches!(next(&events), Event::CopyFailed(3, _)));
+}
+
+#[test]
+fn markup_follows_the_intrinsic_text_direction_after_reopening() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rotated.pdf");
+    std::fs::write(
+        &path,
+        sample_rotated_pdf("BT /F1 20 Tf 40 400 Td (Words Along The Page) Tj ET", 90),
+    )
+    .unwrap();
+    let (engine, events) = Engine::open(path);
+    opened(&events);
+    let text = render(&engine, &events, key(1)).text.unwrap();
+    for style in [Style::Underline, Style::Strike] {
+        let mark = Markup::from_text(1, style, &text, 0..text.glyphs.len());
+        let mark: Markup = serde_json::from_slice(&serde_json::to_vec(&mark).unwrap()).unwrap();
+        assert_eq!(mark.directions, [90]);
+        let [left, top, right, bottom] = mark.rects[0];
+        assert!(bottom - top > right - left);
+    }
 }

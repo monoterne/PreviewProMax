@@ -34,6 +34,7 @@ pub fn icon(name: &str) -> Svg {
         "search" => r#"<circle cx="10.8" cy="10.8" r="6.2"/><path d="m15.5 15.5 5 5"/>"#,
         "minus" => r#"<path d="M5 12h14"/>"#,
         "plus" => r#"<path d="M5 12h14M12 5v14"/>"#,
+        "chevrons" => r#"<path d="m6 9 6-6 6 6M6 15l6 6 6-6"/>"#,
         "chevronLeft" => r#"<path d="m15 18-6-6 6-6"/>"#,
         "chevronRight" => r#"<path d="m9 18 6-6-6-6"/>"#,
         "rotate" => r#"<path d="M20 11a8 8 0 1 1-2.6-5.9M20 4v5h-5"/>"#,

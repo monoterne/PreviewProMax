@@ -139,6 +139,12 @@ fn reveal_row(top: &mut f32, y: f32, h: f32, view: f32) {
     }
 }
 
+pub fn reveal_thumbnail(tab: &mut Tab, height: f32) {
+    if tab.state.sidebar && panel(tab) == "pages" {
+        reveal(tab, height);
+    }
+}
+
 pub fn reveal(tab: &mut Tab, height: f32) {
     let row = match panel(tab) {
         "pages" => page_rows(tab).get(tab.state.page.saturating_sub(1)),
@@ -399,7 +405,13 @@ fn page_panel(
             .when(!current, |el| el.hover(move |s| s.bg(hover)))
             .child(paper)
             .child(page.to_string())
-            .on_click(cx.listener(move |view, _, w, cx| view.go(page, None, w, cx))),
+            .on_click(cx.listener(move |view, event: &ClickEvent, w, cx| {
+                if event.is_keyboard() {
+                    view.jump(page, None, cx);
+                } else {
+                    view.go(page, None, w, cx);
+                }
+            })),
         );
     }
     let count = tab.info.as_ref().map_or(0, |info| info.pages.len());
@@ -668,10 +680,11 @@ fn contents(
             .when_some(item.page, |el, page| {
                 el.hover(move |s| s.bg(hover)).on_click(cx.listener(
                     move |view, event: &ClickEvent, w, cx| {
-                        if !event.is_keyboard() {
-                            w.focus(&view.focus, cx);
+                        if event.is_keyboard() {
+                            view.jump(page, position, cx);
+                        } else {
+                            view.go(page, position, w, cx);
                         }
-                        view.go(page, position, w, cx);
                     },
                 ))
             })
@@ -1046,6 +1059,9 @@ mod tests {
         cx.simulate_keystrokes("shift-tab");
         activate(cx, "enter");
         assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 23);
+        cx.simulate_keystrokes("down");
+        activate(cx, "enter");
+        assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 24);
     }
 
     #[gpui::test]
@@ -1064,7 +1080,11 @@ mod tests {
         });
         activate(cx, "enter");
         assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 24);
-        view.update(cx, |v, cx| {
+        cx.simulate_keystrokes("up");
+        activate(cx, "enter");
+        assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 23);
+        view.update_in(cx, |v, w, cx| {
+            w.focus(&v.focus, cx);
             let tab = v.tab_mut();
             tab.links.clear();
             tab.state.panel = "search".into();
@@ -1080,6 +1100,14 @@ mod tests {
         view.read_with(cx, |v, _| {
             assert_eq!(v.tab().state.selected, Some(22));
             assert_eq!(v.tab().state.page, 23);
+        });
+        view.update(cx, |v, cx| {
+            let top = v.tab().state.results_top - 800.;
+            assert!(top > 0.);
+            v.tab_mut().state.results_top = top;
+            v.scroll(0., -1600., cx);
+            assert!(v.tab().state.page < 23);
+            assert_eq!(v.tab().state.results_top, top);
         });
     }
 
@@ -1109,6 +1137,47 @@ mod tests {
         cx.simulate_resize(size(px(760.), px(860.)));
         cx.run_until_parked();
         assert_eq!(view.read_with(cx, |v, _| v.tab().outline_top), 0.);
+    }
+
+    #[gpui::test]
+    fn zoom_and_initial_layout_reveal_the_active_thumbnail(cx: &mut gpui::TestAppContext) {
+        use gpui::{px, size};
+        let (_dir, view, cx) = crate::viewer::tests::mount(cx);
+        cx.simulate_resize(size(px(760.), px(480.)));
+        view.update_in(cx, |v, w, cx| {
+            v.go(5, None, w, cx);
+            v.scroll(0., 551., cx);
+            let t = v.tab();
+            assert_eq!(t.state.page, 5);
+            let anchor = t.layout.anchor(&t.state, [250., v.view[1] - 1.]);
+            v.zoom(3., anchor, cx);
+        });
+        cx.run_until_parked();
+        let visible = |v: &super::Viewer, page| {
+            let t = v.tab();
+            assert_eq!(t.state.page, page);
+            let (_, [_, h], y) = super::page_cards(t, v.view[1], 0.)
+                .find(|row| row.0 == page)
+                .unwrap();
+            assert!(y >= 0. && y + h + super::CARD_EXTRA <= v.view[1] - super::PAGES_TOP);
+        };
+        view.update(cx, |v, cx| {
+            visible(v, 6);
+            let t = v.tab_mut();
+            t.layout = Default::default();
+            t.state.top = 0.;
+            t.state.page = 24;
+            t.state.thumbnail_top = 0.;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            visible(v, 24);
+            v.tab_mut().state.thumbnail_top = 300.;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.tab().state.thumbnail_top), 300.);
     }
 
     #[gpui::test]
