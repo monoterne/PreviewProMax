@@ -184,8 +184,16 @@ Copy-Item -LiteralPath $fixture -Destination $installedFixture
 Assert-AppMachine $portablePath
 $marker = Join-Path $env:RUNNER_TEMP 'ui-passed'
 foreach ($flags in @('--smoke-test', ('--ui-test "{0}"' -f $marker))) {
-  $test = Start-Process -FilePath $portablePath -ArgumentList $flags -Wait -PassThru
-  if ($test.ExitCode -ne 0) { throw "Portable test $flags exited with code $($test.ExitCode)" }
+  # A GUI application has no console. Capture test output explicitly so
+  # release panics include the failing Rust call site in the workflow log.
+  $stdout = Join-Path $env:RUNNER_TEMP 'viewer-out.log'
+  $stderr = Join-Path $env:RUNNER_TEMP 'viewer-err.log'
+  $test = Start-Process -FilePath $portablePath -ArgumentList $flags -Wait -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+  Get-Content -LiteralPath $stdout, $stderr
+  if ($test.ExitCode -ne 0) {
+    if (Test-Path -LiteralPath $marker) { Get-Content -LiteralPath $marker }
+    throw "Portable test $flags exited with code $($test.ExitCode)"
+  }
 }
 if (!(Test-Path -LiteralPath $marker) -or (Get-Content -LiteralPath $marker -Raw).Trim() -ne 'ok') { throw 'Native UI did not pass' }
 

@@ -34,6 +34,20 @@ fn main() -> anyhow::Result<()> {
         let marker = args
             .next()
             .ok_or_else(|| anyhow::anyhow!("missing test output path"))?;
+        // A Windows GUI process can start with no attached standard error.
+        // Leave the panic at the requested test output path in that case.
+        #[cfg(windows)]
+        {
+            let path = marker.clone();
+            let default = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                use std::io::Write;
+                if let Ok(mut file) = std::fs::File::create_new(&path) {
+                    let _ = writeln!(file, "{info}");
+                }
+                default(info);
+            }));
+        }
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("viewer.pdf");
         std::fs::write(&path, smoke::PDF)?;

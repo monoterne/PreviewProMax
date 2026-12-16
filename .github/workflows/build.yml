@@ -80,7 +80,6 @@ jobs:
           $nsis >> $env:GITHUB_PATH
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
-      - run: bun run test
       - run: bun run ${{ matrix.build }}
 
       - name: Exercise packaged macOS viewer
@@ -125,6 +124,7 @@ jobs:
       - name: Test signed Flatpak export and installation
         if: runner.os == 'Linux'
         run: dbus-run-session -- bash tests/native/flatpak.sh target/release/bundle/deb/*.deb
+      - run: bun run test
       - name: Bundle matching source
         if: matrix.target == 'linux'
         run: packaging/source.sh
