@@ -2,7 +2,7 @@ use super::{Link, PageText, document};
 use anyhow::{Result, ensure};
 use mupdf::{
     ColorParams, Colorspace, Device, DisplayList, Image, Matrix, NativeDevice, Path, Pixmap, Rect,
-    pdf::PdfDocument,
+    StrokeState, Text, pdf::PdfDocument,
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -57,45 +57,112 @@ fn transform(bounds: Rect, key: RenderKey) -> Result<(Matrix, u32, u32)> {
     Ok((ctm, width, height))
 }
 
-// Record image placement on the display list. This includes inline and
-// transformed images inside forms, without decoding images for a second time
-// or confusing vector gradients with raster images.
-#[derive(Default)]
-struct Images(Vec<Matrix>);
+// Replay clips on the mask's own draw device. Replace each photo with its
+// transformed unit square so MuPDF clips it without decoding it a second time.
+struct ImageMask {
+    draw: Device,
+    pixels: Pixmap,
+    gray: Colorspace,
+    square: Path,
+}
+
+impl ImageMask {
+    fn new(width: u32, height: u32) -> Result<Self> {
+        let gray = Colorspace::device_gray();
+        let mut pixels = Pixmap::new_with_w_h(&gray, width as i32, height as i32, false)?;
+        pixels.clear_with(0)?;
+        let draw = Device::from_pixmap(&pixels)?;
+        let mut square = Path::new()?;
+        square.rect(0., 0., 1., 1.)?;
+        Ok(Self {
+            draw,
+            pixels,
+            gray,
+            square,
+        })
+    }
+}
+
+struct Images {
+    width: u32,
+    height: u32,
+    mask: Option<Result<ImageMask>>,
+    painted: bool,
+}
+
+impl Images {
+    // Text-only pages normally need no mask. The callbacks can't return an
+    // error, so keep the first draw failure for the caller of list.run().
+    fn paint(&mut self, f: impl FnOnce(&ImageMask) -> Result<(), mupdf::Error>) {
+        let state = self
+            .mask
+            .get_or_insert_with(|| ImageMask::new(self.width, self.height));
+        if let Ok(mask) = state
+            && let Err(error) = f(mask)
+        {
+            *state = Err(error.into());
+        }
+    }
+}
 
 impl NativeDevice for Images {
-    fn fill_image(&mut self, _: &Image, matrix: Matrix, _: f32, _: ColorParams) {
-        self.0.push(matrix);
+    fn fill_image(&mut self, _: &Image, matrix: Matrix, alpha: f32, cp: ColorParams) {
+        if alpha > 0. {
+            self.painted = true;
+            self.paint(|m| {
+                m.draw
+                    .fill_path(&m.square, false, &matrix, &m.gray, &[1.], 1., cp)
+            });
+        }
+    }
+
+    fn clip_path(&mut self, path: &Path, even_odd: bool, matrix: Matrix, _: Rect) {
+        self.paint(|m| m.draw.clip_path(path, even_odd, &matrix));
+    }
+
+    fn clip_stroke_path(&mut self, path: &Path, stroke: &StrokeState, matrix: Matrix, _: Rect) {
+        self.paint(|m| m.draw.clip_stroke_path(path, stroke, &matrix));
+    }
+
+    fn clip_text(&mut self, text: &Text, matrix: Matrix, _: Rect) {
+        self.paint(|m| m.draw.clip_text(text, &matrix));
+    }
+
+    fn clip_stroke_text(&mut self, text: &Text, stroke: &StrokeState, matrix: Matrix, _: Rect) {
+        self.paint(|m| m.draw.clip_stroke_text(text, stroke, &matrix));
+    }
+
+    fn clip_image_mask(&mut self, image: &Image, matrix: Matrix, _: Rect) {
+        self.paint(|m| m.draw.clip_image_mask(image, &matrix));
+    }
+
+    fn begin_mask(&mut self, area: Rect, _: bool, _: &Colorspace, _: &[f32], _: ColorParams) {
+        // A soft mask also consumes a pop_clip. Limit it to its bounds here.
+        self.paint(|m| {
+            let mut path = Path::new()?;
+            path.rect(area.x0, area.y0, area.x1, area.y1)?;
+            m.draw.clip_path(&path, false, &Matrix::IDENTITY)
+        });
+    }
+
+    fn pop_clip(&mut self) {
+        self.paint(|m| m.draw.pop_clip());
     }
 }
 
 fn image_mask(list: &DisplayList, ctm: &Matrix, width: u32, height: u32) -> Result<Option<Pixmap>> {
-    let images = Rc::new(RefCell::new(Images::default()));
+    let images = Rc::new(RefCell::new(Images {
+        width,
+        height,
+        mask: None,
+        painted: false,
+    }));
     let device = Device::from_native(images.clone())?;
     list.run(&device, ctm, Rect::new(0., 0., width as f32, height as f32))?;
     drop(device);
-    if images.borrow().0.is_empty() {
-        return Ok(None);
-    }
-    let gray = Colorspace::device_gray();
-    let mut mask = Pixmap::new_with_w_h(&gray, width as i32, height as i32, false)?;
-    mask.clear_with(0)?;
-    let draw = Device::from_pixmap(&mask)?;
-    let mut square = Path::new()?;
-    square.rect(0., 0., 1., 1.)?;
-    for matrix in &images.borrow().0 {
-        draw.fill_path(
-            &square,
-            false,
-            matrix,
-            &gray,
-            &[1.],
-            1.,
-            ColorParams::default(),
-        )?;
-    }
-    drop(draw);
-    Ok(Some(mask))
+    let mut images = images.borrow_mut();
+    let mask = images.mask.take().transpose()?;
+    Ok(mask.filter(|_| images.painted).map(|m| m.pixels))
 }
 
 fn darken(pixels: &mut [u8], mask: Option<&[u8]>) {

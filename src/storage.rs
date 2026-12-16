@@ -81,6 +81,14 @@ pub struct SavedTab {
     pub results_top: f32,
 }
 
+impl SavedTab {
+    pub fn clear_find(&mut self) {
+        self.query.clear();
+        self.selected = None;
+        self.results_top = 0.;
+    }
+}
+
 impl Default for SavedTab {
     fn default() -> Self {
         Self {
@@ -355,9 +363,38 @@ impl Storage {
             .collect()
     }
 
+    /// Remove Find state left by older versions, including archived windows.
+    pub fn forget_search(&self, path: &Path) -> Result<()> {
+        let has_search = |tab: &SavedTab| {
+            tab.path == path
+                && (!tab.query.is_empty() || tab.selected.is_some() || tab.results_top != 0.)
+        };
+        if !self
+            .sessions()
+            .windows
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .any(has_search)
+        {
+            return Ok(());
+        }
+        self.update(|s| {
+            for tab in s.windows.iter_mut().flat_map(|w| &mut w.tabs) {
+                if has_search(tab) {
+                    tab.clear_find();
+                }
+            }
+        })
+    }
+
     /// Save a live window. Leaving it open here restores it at next launch.
-    pub fn save(&self, mut window: SavedWindow) -> Result<()> {
-        if window.tabs.is_empty() {
+    pub fn save(&self, window: SavedWindow) -> Result<()> {
+        self.save_replacing(window, None)
+    }
+
+    /// Archive the full session and save its partial replacement in one write.
+    pub fn save_replacing(&self, mut window: SavedWindow, original: Option<&str>) -> Result<()> {
+        if window.tabs.is_empty() && original.is_none() {
             return self.archive(&window.id, window.frame);
         }
         ensure!(!window.id.is_empty(), "missing session ID");
@@ -371,6 +408,21 @@ impl Storage {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis() as u64;
+            if let Some(id) = original {
+                // A long-running window may have fallen below the Recents limit.
+                if let Some(index) = s.windows.iter().position(|w| w.id == id) {
+                    let mut full = s.windows.remove(index);
+                    full.updated = window.updated;
+                    s.windows.insert(0, full);
+                }
+                if window.tabs.is_empty() {
+                    s.open.retain(|old| old != id);
+                    return;
+                }
+                if let Some(slot) = s.open.iter_mut().find(|old| *old == id) {
+                    *slot = window.id.clone();
+                }
+            }
             s.windows.retain(|w| w.id != window.id);
             if !s.open.contains(&window.id) {
                 s.open.push(window.id.clone());
@@ -390,6 +442,18 @@ impl Storage {
                 }
             }
         })
+    }
+
+    pub(crate) fn legacy_edits(&self, key: &str, legacy: &str) -> Result<Option<String>> {
+        let db = self.0.annotations.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(db
+            .query_row(
+                "SELECT data FROM documents WHERE fingerprint = ?1
+                 AND NOT EXISTS (SELECT 1 FROM documents WHERE fingerprint = ?2)",
+                params![legacy, key],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     pub(crate) fn read_edits(&self, key: &str, revision: i64) -> Result<Option<(i64, String)>> {

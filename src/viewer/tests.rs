@@ -330,13 +330,8 @@ fn mouse_selection_and_drawing_history_follow_the_document(cx: &mut TestAppConte
     );
 }
 
-#[gpui::test]
-fn invalid_files_and_canceled_passwords_keep_the_active_pdf(cx: &mut TestAppContext) {
+fn encrypted_pdf(dir: &TempDir) -> std::path::PathBuf {
     use mupdf::pdf::{Encryption, PdfDocument, PdfWriteOptions};
-    let (dir, view, cx) = mount(cx);
-    let original = view.read_with(cx, |v, _| v.tab().id);
-    let bad = dir.path().join("invalid.pdf");
-    std::fs::write(&bad, b"invalid").unwrap();
     let encrypted = dir.path().join("encrypted.pdf");
     let mut options = PdfWriteOptions::default();
     options
@@ -348,7 +343,63 @@ fn invalid_files_and_canceled_passwords_keep_the_active_pdf(cx: &mut TestAppCont
         .unwrap()
         .write_to_with_options(&mut file, options)
         .unwrap();
-    drop(file);
+    encrypted
+}
+
+#[gpui::test]
+fn password_protected_find_state_stays_in_memory(cx: &mut TestAppContext) {
+    let (dir, view, cx) = mount(cx);
+    let encrypted = encrypted_pdf(&dir);
+    view.read_with(cx, |v, _| {
+        let older = SavedWindow {
+            tabs: vec![super::SavedTab {
+                path: encrypted.clone(),
+                query: "private-old-query".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        v.store.save(older.clone()).unwrap();
+        v.store.archive(&older.id, None).unwrap();
+    });
+    primary(cx, "f");
+    cx.simulate_keystrokes("a b e");
+    view.update_in(cx, |v, w, cx| v.open_paths(vec![encrypted], w, cx));
+    wait(&view, cx, "password prompt", |v| v.modal == Some(false));
+    cx.simulate_keystrokes("r e a d e r enter");
+    wait(&view, cx, "unlocked PDF", |v| v.tabs.len() == 2);
+    primary(cx, "f");
+    cx.simulate_keystrokes("t a r g e t");
+    wait(&view, cx, "private search", |v| v.tab().hits.len() == 72);
+    view.update_in(cx, |v, w, cx| {
+        v.select_hit(69, w, cx);
+        v.save(false);
+        assert_eq!(v.tab().state.query, "target");
+        assert_eq!(v.tab().state.selected, Some(69));
+        assert!(v.tab().state.results_top > 0.);
+    });
+
+    let profile = dir.path().join("profile");
+    let json = std::fs::read_to_string(profile.join("sessions.json")).unwrap();
+    assert!(!json.contains("private-old-query"));
+    assert!(!json.contains("target"));
+    assert!(!json.contains("reader"));
+    let saved = Storage::isolated(profile).unwrap().restore();
+    let tabs = &saved[0].tabs;
+    assert_eq!(tabs[0].query, "abe");
+    assert_eq!(tabs[1].page, 24);
+    assert!(tabs[1].query.is_empty());
+    assert_eq!(tabs[1].selected, None);
+    assert_eq!(tabs[1].results_top, 0.);
+}
+
+#[gpui::test]
+fn invalid_files_and_canceled_passwords_keep_the_active_pdf(cx: &mut TestAppContext) {
+    let (dir, view, cx) = mount(cx);
+    let original = view.read_with(cx, |v, _| v.tab().id);
+    let bad = dir.path().join("invalid.pdf");
+    std::fs::write(&bad, b"invalid").unwrap();
+    let encrypted = encrypted_pdf(&dir);
     primary(cx, "f");
     cx.simulate_keystrokes("a b");
     view.update_in(cx, |v, w, cx| v.open_paths(vec![bad], w, cx));
@@ -482,6 +533,57 @@ fn markup_covers_unloaded_pages_and_undo_is_atomic(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |v, _| count(v)), 0);
     primary(cx, "z");
     assert_eq!(view.read_with(cx, |v, _| count(v)), 24);
+}
+
+#[gpui::test]
+fn incomplete_startup_preserves_the_original_window_in_recents(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let store = Storage::isolated(profile.clone()).unwrap();
+    let first = dir.path().join("first.pdf");
+    let missing = dir.path().join("offline.pdf");
+    std::fs::write(&first, PDF).unwrap();
+    let saved = SavedWindow {
+        tabs: vec![
+            super::SavedTab {
+                path: first.clone(),
+                ..Default::default()
+            },
+            super::SavedTab {
+                path: missing.clone(),
+                page: 17,
+                ..Default::default()
+            },
+        ],
+        active: 1,
+        ..Default::default()
+    };
+    store.save(saved.clone()).unwrap();
+    cx.background_executor.allow_parking();
+    cx.update(menus::setup);
+    let (view, cx) =
+        cx.add_window_view(|w, cx| Viewer::new(store, saved.clone(), vec![], None, w, cx));
+    wait(&view, cx, "partial startup", |v| v.restoring.is_none());
+    view.update(cx, |v, _| v.save(false));
+    std::fs::write(&missing, PDF).unwrap();
+    let reopened = Storage::isolated(profile).unwrap();
+    let live = reopened.restore();
+    assert_eq!(live.len(), 1);
+    assert_ne!(live[0].id, saved.id);
+    assert_eq!(live[0].tabs.len(), 1);
+    assert_eq!(live[0].tabs[0].path, first);
+    let original = reopened
+        .recent()
+        .into_iter()
+        .find(|w| w.id == saved.id)
+        .unwrap();
+    assert_eq!(original.tabs, saved.tabs);
+    view.update_in(cx, |v, w, cx| v.restore(original, w, cx));
+    wait(&view, cx, "reconnected document", |v| v.pending.is_none());
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.tab().state.path, missing);
+        assert_eq!(v.tab().state.page, 17);
+    });
 }
 
 #[gpui::test]
@@ -1243,6 +1345,50 @@ fn hidden_window_waits_for_client_size(cx: &mut TestAppContext) {
         assert_eq!(v.view[0] + v.side, 860.);
         assert_eq!(v.view[1] + v.top, 680.);
         assert_eq!(v.tab_offset, 0.);
+    });
+}
+
+#[gpui::test]
+fn inactive_tabs_drop_large_and_unfinished_searches_and_resume_at_the_same_hit(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, view, cx) = mount(cx);
+    primary(cx, "f");
+    cx.simulate_keystrokes("t a r g e t");
+    wait(&view, cx, "initial results", |v| v.tab().hits.len() == 72);
+    view.update_in(cx, |v, w, cx| {
+        let tab = v.tab_mut();
+        let id = tab.id;
+        let generation = tab.query_id;
+        tab.state.selected = Some(20);
+        tab.state.results_top = 700.;
+        let hit = tab.hits[0].clone();
+        let count = super::INACTIVE_SEARCH_BUDGET / size_of::<super::Hit>() + 1;
+        v.event(
+            id,
+            super::Event::Found(generation, vec![hit.clone(); count]),
+            w,
+            cx,
+        );
+        v.command("newTab", w, cx);
+        v.event(id, super::Event::Found(generation, vec![hit]), w, cx);
+        assert_eq!(v.tabs[0].hits.capacity(), 0);
+        assert_eq!(v.tabs[0].hit_rows.bytes(), 0);
+        assert!(v.tabs[0].searching);
+        v.activate(0, w, cx);
+        // Switch away before the worker can post the replacement results.
+        let retry = v.tab().query_id;
+        v.activate(1, w, cx);
+        assert_ne!(v.tabs[0].query_id, retry);
+        v.activate(0, w, cx);
+    });
+    wait(&view, cx, "rebuilt results", |v| v.tab().hits.len() == 72);
+    view.update_in(cx, |v, w, cx| {
+        assert_eq!(v.tab().state.selected, Some(20));
+        assert_eq!(v.tab().state.results_top, 700.);
+        assert_eq!(v.tab().state.query, "target");
+        v.activate(1, w, cx);
+        assert_eq!(v.tabs[0].hits.len(), 72);
     });
 }
 

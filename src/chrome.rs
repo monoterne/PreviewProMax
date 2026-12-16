@@ -825,7 +825,7 @@ impl Viewer {
                 continue;
             }
             let [x, tab_width] = if let Some(resize) = &resize {
-                let [left, size] = resize.bounds(tab.id, x, each, w);
+                let [left, size] = resize.bounds(tab.strip_id, x, each, w);
                 tabs = tabs.children(resize.closing_gap(next_left, left - 4., t));
                 next_left = left + size + 4.;
                 [left, size]
@@ -836,7 +836,7 @@ impl Viewer {
             let is_active = i == self.active;
             let close = tr("closeDocument").replace("{name}", &title);
             let item = row()
-                .id(("tab", tab.id))
+                .id(("tab", tab.strip_id))
                 .role(Role::Tab)
                 .aria_selected(is_active)
                 .aria_label(title.clone())
@@ -880,7 +880,7 @@ impl Viewer {
                 )
                 .child(
                     row()
-                        .id(("close", tab.id))
+                        .id(("close", tab.strip_id))
                         .when(is_active, |el| {
                             el.tooltip(tooltip("closeDocument", close.clone(), t))
                         })
@@ -901,7 +901,7 @@ impl Viewer {
                         })),
                 );
             tabs = if t.motion {
-                let (item, state) = track_hover(item, ("tab-hover", tab.id), w, cx);
+                let (item, state) = track_hover(item, ("tab-hover", tab.strip_id), w, cx);
                 // One spring crosses from hover through idle to selected.
                 let target = if is_active {
                     1.
@@ -911,7 +911,7 @@ impl Viewer {
                     0.
                 };
                 tabs.child(item.with_spring(
-                    ("tab-selection", tab.id),
+                    ("tab-selection", tab.strip_id),
                     selection_spring(target),
                     move |item, position| {
                         let amount = position.clamp(0., 1.);

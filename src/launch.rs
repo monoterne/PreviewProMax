@@ -13,18 +13,23 @@ pub fn run(mut paths: Vec<PathBuf>, test: Option<PathBuf>) -> Result<()> {
         *path = std::path::absolute(&*path)?;
     }
     let (send, receive) = async_channel::unbounded::<Vec<PathBuf>>();
-    #[cfg(not(target_os = "macos"))]
-    let _instance = if test.is_none() {
-        let Some(instance) = instance::open(&Storage::root()?, &paths, send)? else {
-            return Ok(());
-        };
-        Some(instance)
-    } else {
-        None
+    let root = Storage::root()?;
+    let instance = instance::open(&root, send.clone())?;
+    let store = match &instance {
+        Some(_) => Some(Storage::open()?),
+        // Finder delivers files through AppKit while the second copy starts.
+        None if cfg!(target_os = "macos") && paths.is_empty() => None,
+        None => return instance::post(&root, &paths),
     };
 
-    let store = Storage::open()?;
     let app = gpui_platform::application();
+    #[cfg(target_os = "macos")]
+    let app = if store.is_none() {
+        // Collect the startup event without showing a second Dock icon.
+        app.with_windowing(gpui::WindowingRequest::Headless)
+    } else {
+        app
+    };
     #[cfg(target_os = "macos")]
     if test.is_none() {
         let reopen = send.clone();
@@ -39,14 +44,21 @@ pub fn run(mut paths: Vec<PathBuf>, test: Option<PathBuf>) -> Result<()> {
         });
     }
     app.run(move |cx| {
-        cx.set_app_identity("com.previewpromax.viewer", crate::TITLE);
-        crate::menus::setup(cx);
         // Merge early Finder events into the initial session. Other platforms
         // must deliver each launch separately, including empty requests.
         #[cfg(target_os = "macos")]
         while let Ok(files) = receive.try_recv() {
             paths.extend(files);
         }
+        let Some(store) = store else {
+            if let Err(error) = instance::post(&root, &paths) {
+                eprintln!("Forwarding launch request failed: {error}");
+            }
+            cx.quit();
+            return;
+        };
+        cx.set_app_identity("com.previewpromax.viewer", crate::TITLE);
+        crate::menus::setup(cx);
         crate::start(store, paths, test, cx);
         cx.spawn(async move |cx| {
             while let Ok(files) = receive.recv().await {
@@ -134,7 +146,6 @@ fn second_launch_opens_blank_window_but_files_and_reopen_use_the_front(
     });
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
 mod instance {
     use anyhow::Result;
     use async_channel::Sender;
@@ -149,6 +160,7 @@ mod instance {
         _lock: File,
     }
 
+    #[cfg(any(not(target_os = "macos"), test))]
     pub(super) fn forward(paths: Vec<PathBuf>, cx: &mut gpui::App) {
         if paths.is_empty() {
             crate::open_window(Default::default(), paths, None, cx);
@@ -158,11 +170,19 @@ mod instance {
         }
     }
 
-    pub fn open(
-        root: &Path,
-        paths: &[PathBuf],
-        send: Sender<Vec<PathBuf>>,
-    ) -> Result<Option<Primary>> {
+    // Publish the entire list atomically, including an empty reopen request.
+    pub fn post(root: &Path, paths: &[PathBuf]) -> Result<()> {
+        let mut packet = tempfile::Builder::new()
+            .prefix("open-")
+            .suffix(".json")
+            .tempfile_in(root)?;
+        serde_json::to_writer(&mut packet, paths)?;
+        let dest = root.join("inbox").join(packet.path().file_name().unwrap());
+        packet.into_temp_path().persist_noclobber(dest)?;
+        Ok(())
+    }
+
+    pub fn open(root: &Path, send: Sender<Vec<PathBuf>>) -> Result<Option<Primary>> {
         let inbox = root.join("inbox");
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
@@ -175,18 +195,7 @@ mod instance {
             .truncate(false)
             .open(root.join("viewer.lock"))?;
         match lock.try_lock() {
-            Err(TryLockError::WouldBlock) => {
-                // Commit the entire list atomically, including an empty request
-                // for a new window. No watcher sees an incomplete write.
-                let mut packet = tempfile::Builder::new()
-                    .prefix("open-")
-                    .suffix(".json")
-                    .tempfile_in(root)?;
-                serde_json::to_writer(&mut packet, paths)?;
-                let dest = inbox.join(packet.path().file_name().unwrap());
-                packet.into_temp_path().persist_noclobber(dest)?;
-                return Ok(None);
-            }
+            Err(TryLockError::WouldBlock) => return Ok(None),
             Err(TryLockError::Error(error)) => return Err(error.into()),
             Ok(()) => {}
         }
@@ -235,17 +244,49 @@ mod instance {
         Ok(())
     }
 
+    #[cfg(all(test, target_os = "macos"))]
+    #[test]
+    fn second_cli_process_forwards_before_opening_storage() {
+        let file = PathBuf::from("forwarded file.pdf");
+        if let Some(profile) = std::env::var_os("PPM_TEST_SECOND_LAUNCH") {
+            assert_eq!(std::env::var_os("PPM_PROFILE_DIR"), Some(profile));
+            return super::run(vec![file], None).unwrap();
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::write(root.join(&file), crate::smoke::PDF).unwrap();
+        // Fail immediately if the child tries to open storage or start a GUI.
+        fs::create_dir(root.join("annotations.sqlite3")).unwrap();
+        let owner = File::create(root.join("viewer.lock")).unwrap();
+        owner.lock().unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("launch::instance::second_cli_process_forwards_before_opening_storage")
+            .current_dir(&root)
+            .env("PPM_PROFILE_DIR", &root)
+            .env("PPM_TEST_SECOND_LAUNCH", &root)
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+        let (send, receive) = async_channel::unbounded();
+        drain(&root.join("inbox"), &send).unwrap();
+        assert_eq!(receive.try_recv().unwrap(), [root.join(file)]);
+        assert!(receive.is_empty());
+    }
+
     #[cfg(test)]
     #[test]
     fn forwards_only_within_one_profile_and_releases_lock() {
         let a = tempfile::tempdir().unwrap();
         let b = tempfile::tempdir().unwrap();
         let (send, receive) = async_channel::unbounded();
-        let first = open(a.path(), &[], send.clone()).unwrap().unwrap();
-        let _independent = open(b.path(), &[], send.clone()).unwrap().unwrap();
+        let first = open(a.path(), send.clone()).unwrap().unwrap();
+        let _independent = open(b.path(), send.clone()).unwrap().unwrap();
         let paths = [PathBuf::from("first file.pdf"), PathBuf::from("š.pdf")];
         for request in [paths.as_slice(), &[]] {
-            assert!(open(a.path(), request, send.clone()).unwrap().is_none());
+            assert!(open(a.path(), send.clone()).unwrap().is_none());
+            post(a.path(), request).unwrap();
             for _ in 0..100 {
                 if !receive.is_empty() {
                     break;
@@ -255,7 +296,7 @@ mod instance {
             assert_eq!(receive.try_recv().unwrap(), request);
         }
         drop(first);
-        let _restart = open(a.path(), &[], send).unwrap().unwrap();
+        let _restart = open(a.path(), send).unwrap().unwrap();
         assert!(receive.is_empty());
     }
 }

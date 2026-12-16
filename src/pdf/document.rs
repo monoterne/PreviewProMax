@@ -1,20 +1,24 @@
 use anyhow::{Result, ensure};
-use md5::{Digest, Md5};
+use md5::{Digest as _, Md5};
 use mupdf::{
     DestinationKind, Page, Rect,
     link::LinkDestination,
     pdf::{PdfDocument, PdfObject},
 };
-use std::{fs::File, io::Read, path::Path};
+use sha2::{Digest as _, Sha256};
+use std::{fmt::Write, fs::File, io::Read, path::Path};
 use url::Url;
 
 #[derive(Clone, Debug)]
 pub struct Info {
-    /// Original PDF.js fingerprint, without the storage prefix.
+    /// The original PDF trailer ID, or the SHA-256 of the entire file.
     pub fingerprint: String,
+    /// PDF.js' prefix hash is useful for finding old saves, never for new edits.
+    pub legacy_fingerprint: Option<String>,
     /// MuPDF page space includes the document's own /Rotate and CropBox.
     pub pages: Vec<[f32; 2]>,
     pub outline: Vec<Outline>,
+    pub outline_error: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -43,26 +47,57 @@ fn entry(object: &PdfObject, key: &str) -> Option<PdfObject> {
     object.get_dict(key).ok().flatten()
 }
 
-fn fingerprint(document: &PdfDocument, path: &Path) -> Result<String> {
-    // Match PDF.js' original identifier, including the zero padding it uses
-    // when the fallback MD5 input is shorter than 1024 bytes.
+fn hex(bytes: &[u8]) -> String {
+    let mut value = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(value, "{byte:02x}").unwrap();
+    }
+    value
+}
+
+fn fingerprint(
+    document: &PdfDocument,
+    path: &Path,
+    closed: impl Fn() -> bool,
+) -> Result<(String, Option<String>)> {
     let id = entry(&document.trailer()?, "ID")
         .and_then(|ids| ids.get_array(0).ok()?)
         .and_then(|id| id.as_bytes().ok())
         .filter(|id| id.len() == 16 && id.iter().any(|b| *b != 0));
     if let Some(id) = id {
-        return Ok(id.iter().map(|b| format!("{b:02x}")).collect());
+        return Ok((hex(&id), None));
     }
+    let (digest, legacy) = file_fingerprints(File::open(path)?, closed)?;
+    Ok((digest, Some(legacy)))
+}
+
+fn file_fingerprints(mut file: impl Read, closed: impl Fn() -> bool) -> Result<(String, String)> {
+    // Hash the original bytes before adding the padding PDF.js used for short files.
     let mut prefix = Vec::with_capacity(1024);
-    File::open(path)?.take(1024).read_to_end(&mut prefix)?;
+    file.by_ref().take(1024).read_to_end(&mut prefix)?;
+    let mut digest = Sha256::new();
+    digest.update(&prefix);
     prefix.resize(1024, 0);
-    Ok(format!("{:x}", Md5::digest(prefix)))
+    let mut chunk = [0; 64 * 1024];
+    loop {
+        ensure!(!closed(), "Viewer closed");
+        match file.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => digest.update(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok((
+        format!("sha256:{}", hex(&digest.finalize())),
+        hex(&Md5::digest(prefix)),
+    ))
 }
 
 pub(super) fn info(document: &PdfDocument, path: &Path, closed: impl Fn() -> bool) -> Result<Info> {
     let count = document.page_count()?;
     ensure!(count > 0, "Empty document");
-    let fingerprint = fingerprint(document, path)?;
+    let (fingerprint, legacy_fingerprint) = fingerprint(document, path, &closed)?;
     let mut pages = Vec::new();
     for index in 0..count {
         ensure!(!closed(), "Viewer closed");
@@ -78,11 +113,19 @@ pub(super) fn info(document: &PdfDocument, path: &Path, closed: impl Fn() -> boo
         .catalog()
         .ok()
         .and_then(|catalog| entry(&catalog, "Outlines"));
-    let outline = outlines(document.outlines().unwrap_or_default(), root, &pages);
+    let (outline, outline_error) = match document.outlines() {
+        Ok(items) => (outlines(items, root, &pages), false),
+        Err(error) => {
+            eprintln!("Failed to read PDF outline: {error}");
+            (Vec::new(), true)
+        }
+    };
     Ok(Info {
         fingerprint,
+        legacy_fingerprint,
         pages,
         outline,
+        outline_error,
     })
 }
 
@@ -181,4 +224,25 @@ pub(super) fn normalized(rect: Rect, page: Rect) -> [f32; 4] {
         (rect.y1 - page.y0) / page.height(),
     ]
     .map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 0. })
+}
+
+#[test]
+fn fallback_hashes_the_last_byte_even_for_short_or_multichunk_files() {
+    for size in [123, 200_000] {
+        let mut bytes = vec![1; size];
+        let (key, legacy) = file_fingerprints(&bytes[..], || false).unwrap();
+        bytes.push(0);
+        let (longer, padded) = file_fingerprints(&bytes[..], || false).unwrap();
+        assert_eq!(legacy, padded);
+        assert_ne!(key, longer);
+    }
+}
+
+#[test]
+fn closing_the_viewer_stops_hashing_between_chunks() {
+    let mut source = std::io::repeat(0).take(1024 * 1024);
+    let closed = std::cell::Cell::new(false);
+    let error = file_fingerprints(&mut source, || closed.replace(true)).unwrap_err();
+    assert_eq!(error.to_string(), "Viewer closed");
+    assert!(source.limit() > 0 && source.limit() < 1024 * 1024);
 }

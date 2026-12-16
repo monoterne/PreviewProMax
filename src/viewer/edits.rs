@@ -1,12 +1,12 @@
 //! Tabs displaying the same document share one ordered edit history in this window.
 //! Only extraction needs the worker. Later gestures wait behind it, including Undo.
-use super::{Annotations, Drawing, Event, RenderKey, Selection, Tab, Viewer};
+use super::{Annotations, Drawing, Event, Info, RenderKey, Selection, Tab, Viewer};
 use crate::{
-    annotations::{Markup, Style},
+    annotations::{Layers, Markup, Style},
     i18n::tr,
     pdf::MarkupResult,
 };
-use gpui::{Context, Window};
+use gpui::{Context, PromptButton, PromptLevel, Window};
 use std::collections::{HashSet, VecDeque};
 
 pub enum Operation {
@@ -163,6 +163,62 @@ impl History {
 }
 
 impl Viewer {
+    pub(super) fn confirm_legacy(
+        &mut self,
+        id: u64,
+        info: Info,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let layers = match Layers::legacy_candidate(&self.store, &info) {
+            Ok(Some(layers)) => layers,
+            Ok(None) => return self.complete_open(info, w, cx),
+            Err(error) => {
+                eprintln!("{error}");
+                self.message(tr("unableToSaveMarkup"), w, cx);
+                return self.complete_open(info, w, cx);
+            }
+        };
+        // Keep this tab pending so a batch of files can only show one prompt at a time.
+        let tab = self.pending.as_ref().unwrap();
+        let answer = w.prompt(
+            PromptLevel::Info,
+            &tr("legacyAnnotations").replace("{file}", &tab.name()),
+            Some(&format!(
+                "{}\n\n{}",
+                tab.state.path.display(),
+                tr("legacyAnnotationsHint")
+            )),
+            &[
+                PromptButton::cancel(tr("skipAnnotations")),
+                PromptButton::new(tr("copyAnnotations")),
+            ],
+            cx,
+        );
+        cx.spawn_in(w, async move |view, cx| {
+            let choice = answer.await;
+            let _ = view.update_in(cx, |v, w, cx| {
+                if v.pending.as_ref().is_none_or(|tab| tab.id != id) {
+                    return;
+                }
+                if let Ok(index) = choice {
+                    // An explicit skip records an empty document so we won't ask again.
+                    let copy = if index == 1 {
+                        layers
+                    } else {
+                        Layers::default()
+                    };
+                    if let Err(error) = copy.save_copy(&v.store, &info.fingerprint) {
+                        eprintln!("{error}");
+                        v.message(tr("unableToSaveMarkup"), w, cx);
+                    }
+                }
+                v.complete_open(info, w, cx);
+            });
+        })
+        .detach();
+    }
+
     pub fn edits(&self) -> Option<&Annotations> {
         self.histories
             .get(&self.tab().info.as_ref()?.fingerprint)
@@ -266,6 +322,70 @@ mod tests {
     use super::*;
     use crate::viewer::tests::{mount, wait};
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn matching_prefixes_require_a_separate_choice_and_never_share_edits(cx: &mut TestAppContext) {
+        let (dir, view, cx) = mount(cx);
+        let mut bytes = crate::smoke::PDF.to_vec();
+        let page = bytes.windows(8).position(|s| s == b"(Page 3)").unwrap();
+        assert!(page > 1024);
+        let a = dir.path().join("a.pdf");
+        let b = dir.path().join("b.pdf");
+        for (file, label) in [(&a, b'A'), (&b, b'B')] {
+            bytes[page + 6] = label;
+            std::fs::write(file, &bytes).unwrap();
+        }
+        let mark = Markup {
+            page: 3,
+            rects: vec![[0.1, 0.1, 0.3, 0.2]],
+            ..Default::default()
+        };
+        let legacy = view.update_in(cx, |v, w, cx| {
+            let key = v
+                .tab()
+                .info
+                .as_ref()
+                .unwrap()
+                .legacy_fingerprint
+                .clone()
+                .unwrap();
+            let mut original = Annotations::open(&v.store, &key).unwrap();
+            original.mark(vec![mark.clone()]).unwrap();
+            v.open_paths(vec![a.clone(), b.clone()], w, cx);
+            key
+        });
+        let prompts = cx.clone();
+        for (file, choice) in [("a.pdf", "skipAnnotations"), ("b.pdf", "copyAnnotations")] {
+            wait(&view, cx, "annotation prompt", |_| {
+                prompts.has_pending_prompt()
+            });
+            assert!(cx.pending_prompt().unwrap().0.contains(file));
+            cx.simulate_prompt_answer(tr(choice));
+        }
+        wait(&view, cx, "queued files", |v| v.pending.is_none());
+        view.update_in(cx, |v, w, cx| {
+            assert_eq!(v.histories.len(), 3);
+            assert_eq!(v.edits().unwrap().markup(), std::slice::from_ref(&mark));
+            v.edit(Operation::Clear, w, cx);
+            assert!(v.edits().unwrap().markup().is_empty());
+            assert_eq!(
+                Annotations::open(&v.store, &legacy).unwrap().markup(),
+                &[mark]
+            );
+            v.close_tab(2, w, cx);
+            assert!(v.edits().unwrap().markup().is_empty());
+            v.close_tab(1, w, cx);
+            v.open_paths(vec![a, b], w, cx);
+        });
+        wait(&view, cx, "reopen", |v| {
+            v.pending.is_none() || prompts.has_pending_prompt()
+        });
+        assert!(!cx.has_pending_prompt());
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.tabs.len(), 3);
+            assert!(v.edits().unwrap().markup().is_empty());
+        });
+    }
 
     fn imported_marks(v: &Viewer, data: &str) -> Annotations {
         // Seed the isolated profile with the unresolved geometry left by import.

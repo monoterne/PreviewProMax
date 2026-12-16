@@ -380,6 +380,47 @@ fn tabs_resize_from_their_current_edges_on_open_and_close() -> Result<()> {
 }
 
 #[test]
+fn filling_a_blank_tab_mid_resize_keeps_its_moving_edge() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("1.pdf");
+    fs::write(&path, smoke::PDF)?;
+    let mut capture = Capture::open(dir.path(), 1320, 1, true)?;
+    capture.wait(|v| v.tab().image(1, true).is_some())?;
+    capture.command("newTab")?;
+    capture.frame(0)?;
+    capture.frame(220)?;
+    capture
+        .window
+        .update(&mut capture.app, |v, w, cx| v.close_tab(0, w, cx))?;
+    capture.frame(0)?;
+    // The title and close button sit below this scan line. The selected
+    // tab is the rightmost solid fill; a fading gap remains on the left.
+    let edge = |image: &RgbaImage| {
+        let fill = image[(850, 57)];
+        (0..850).rev().find(|&x| image[(x, 57)] != fill).unwrap()
+    };
+    let before = edge(&capture.frame(40)?);
+    let blank = capture.window.update(&mut capture.app, |v, w, cx| {
+        let id = v.tab().id;
+        v.open_paths(vec![path], w, cx);
+        id
+    })?;
+    capture.wait(|v| v.tab().info.is_some())?;
+    assert_ne!(
+        capture
+            .window
+            .update(&mut capture.app, |v, _, _| v.tab().id)?,
+        blank
+    );
+    assert_eq!(edge(&capture.frame(0)?), before);
+    let settled = edge(&capture.frame(180)?);
+    if capture.app.update(|cx| crate::chrome::motion_enabled(cx)) {
+        assert!(settled < before);
+    }
+    Ok(())
+}
+
+#[test]
 fn closing_the_middle_tab_moves_the_hit_target_with_its_neighbor() -> Result<()> {
     let dir = tempfile::tempdir()?;
     fs::write(dir.path().join("1.pdf"), smoke::PDF)?;

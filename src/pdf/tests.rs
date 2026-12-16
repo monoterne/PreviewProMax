@@ -60,7 +60,14 @@ fn reference_fixture() {
     engine.legacy_pages([1]);
     assert_eq!(info.pages.len(), 24);
     assert_eq!(&info.pages[..2], &[[612., 792.], [500., 792.]]);
-    assert_eq!(info.fingerprint, "08efceef948e5f1b6351aa1bdc83d71d");
+    assert_eq!(
+        info.fingerprint,
+        "sha256:ede7c6920d14afdb83bf173206c242db7c896676444756934692e95b200cd0bc"
+    );
+    assert_eq!(
+        info.legacy_fingerprint.as_deref(),
+        Some("08efceef948e5f1b6351aa1bdc83d71d")
+    );
     let chapter = &info.outline[0];
     assert_eq!(chapter.title, "Chapter one");
     assert_eq!(chapter.page, Some(5));
@@ -289,6 +296,39 @@ fn dark_pages_and_thumbnails_keep_image_colors_at_all_rotations() {
         assert_eq!(draw(key), red);
         key.invert_images = true;
         assert_ne!(draw(key), red);
+    }
+}
+
+#[test]
+fn dark_pages_and_thumbnails_preserve_only_visible_parts_of_cropped_images() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cropped.pdf");
+    let red = "BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID ff0000> EI";
+    // Clip a full-page photo to the left half, cut a hole with the even-odd
+    // rule, then restore both clips before painting a second photo at top right.
+    let stream = format!(
+        "q 0 0 306 792 re W n q 0 0 612 792 re 76 198 154 396 re W* n
+         612 0 0 792 0 0 cm {red} Q Q
+         q 153 0 0 198 459 594 cm {red} Q"
+    );
+    std::fs::write(&path, sample_text_pdf(&stream)).unwrap();
+    let (engine, events) = Engine::open(path);
+    opened(&events);
+    for (width, thumbnail) in [(612, false), (128, true)] {
+        let request = RenderKey {
+            width,
+            thumbnail,
+            ..key(1)
+        };
+        let raster = render(&engine, &events, request);
+        let dark = raster.dark.expect("cropped photo does not cover the page");
+        for (x, y, photo) in [(1, 8, true), (4, 8, false), (14, 8, false), (14, 2, true)] {
+            let i = ((y * raster.height / 16 * width + x * width / 16) * 4) as usize;
+            let red = [0, 0, 255, 255];
+            let paper = [40, 36, 35, 255];
+            assert_eq!(raster.light[i..i + 4], if photo { red } else { [255; 4] });
+            assert_eq!(dark[i..i + 4], if photo { red } else { paper });
+        }
     }
 }
 
@@ -950,7 +990,7 @@ fn raster_throughput() {
 }
 
 #[test]
-fn short_pdfs_use_the_original_js_fingerprint_and_intrinsic_rotation() {
+fn short_pdfs_keep_the_original_js_lookup_and_intrinsic_rotation() {
     // Measured with the reference PDF.js build. An absent, truncated or
     // all-zero first ID falls back to the zero-padded original document.
     for (id, expected) in [
@@ -982,7 +1022,13 @@ fn short_pdfs_use_the_original_js_fingerprint_and_intrinsic_rotation() {
         let (engine, events) = Engine::open(path.clone());
         let info = opened(&events);
         assert_eq!(info.pages, [[200., 100.]]);
-        assert_eq!(info.fingerprint, expected);
+        if id == expected {
+            assert_eq!(info.fingerprint, expected);
+            assert_eq!(info.legacy_fingerprint, None);
+        } else {
+            assert_eq!(info.legacy_fingerprint.as_deref(), Some(expected));
+            assert!(info.fingerprint.starts_with("sha256:"));
+        }
         let raster = render(&engine, &events, key(1));
         assert_eq!(raster.height, 250);
         assert!(raster.text.unwrap().glyphs.is_empty());

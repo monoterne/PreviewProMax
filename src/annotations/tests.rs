@@ -56,6 +56,31 @@ fn edits_in_both_layers_share_a_history_and_preserve_order() -> Result<()> {
 }
 
 #[test]
+fn a_late_import_or_skip_never_replaces_another_windows_edits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let storage = Storage::isolated(dir.path().into())?;
+    let old = Layers {
+        drawings: vec![pencil()],
+        ..Default::default()
+    };
+    old.save_copy(&storage, "prefix")?;
+    let mut current = Annotations::open(&storage, "digest")?;
+    current.mark(vec![highlight(1, 0..3)])?;
+    assert!(old.save_copy(&storage, "digest").is_err());
+    assert!(Layers::default().save_copy(&storage, "digest").is_err());
+    assert!(storage.legacy_edits("digest", "prefix")?.is_none());
+    assert_eq!(
+        Annotations::open(&storage, "digest")?.markup(),
+        current.markup()
+    );
+    assert_eq!(
+        Annotations::open(&storage, "prefix")?.drawings(),
+        &[pencil()]
+    );
+    Ok(())
+}
+
+#[test]
 fn stale_history_and_stale_writes_cannot_replace_another_windows_work() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let storage = Storage::isolated(dir.path().into())?;

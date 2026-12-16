@@ -18,6 +18,8 @@ use std::{
     time::Duration,
 };
 
+// Keep small Find lists instant to revisit. Larger ones can be rebuilt from the query.
+const INACTIVE_SEARCH_BUDGET: usize = 2 * 1024 * 1024;
 const INACTIVE_RASTER_BUDGET: usize = 64 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -77,6 +79,9 @@ impl PageImages {
 #[derive(Default)]
 pub struct Tab {
     pub id: u64,
+    // Loading a document replaces the worker, but keeps the tab strip animation.
+    pub strip_id: u64,
+    pub(crate) password_required: bool,
     pub(crate) last_active: usize,
     pub state: SavedTab,
     pub displayed: Vec<crate::pages::DisplayedPage>,
@@ -117,9 +122,33 @@ impl Tab {
             .find(|(k, _)| k.page == page && k.thumbnail == thumbnail)
             .map(|(_, i)| i)
     }
+    fn saved_state(&self) -> SavedTab {
+        let mut state = self.state.clone();
+        if self.password_required {
+            state.clear_find();
+        }
+        state
+    }
+
+    fn large_search(&self) -> bool {
+        let mut bytes = self.hits.capacity() * size_of::<Hit>() + self.hit_rows.bytes();
+        if bytes > INACTIVE_SEARCH_BUDGET {
+            return true;
+        }
+        self.hits.iter().any(|hit| {
+            bytes += hit.snippet.capacity() + hit.rects.capacity() * size_of::<[f32; 4]>();
+            bytes > INACTIVE_SEARCH_BUDGET
+        })
+    }
+
     fn suspend(&mut self, w: &mut Window) {
         if let Some(engine) = &self.engine {
             engine.pause(true);
+            // Queue a fresh generation while paused. A late reply cannot refill
+            // this tab, and the worker only starts the replacement on resume.
+            if self.searching || self.large_search() {
+                self.request_search();
+            }
         }
         for image in self.rasters.values() {
             image.release(w);
@@ -154,10 +183,13 @@ impl Tab {
         }
     }
     pub fn search(&mut self) {
-        self.query_id += 1;
         self.layout.clear_match();
+        self.request_search();
+    }
+    fn request_search(&mut self) {
+        self.query_id += 1;
         self.pending_hit = None;
-        self.hits.clear();
+        self.hits = Vec::new();
         self.hit_rows = Default::default();
         self.searching = !self.state.query.trim().is_empty();
         self.search_error = false;
@@ -213,17 +245,20 @@ struct Restore {
     next: usize,
     selected: Option<u64>,
     missing: usize,
+    startup: bool,
     frame: Option<WindowFrame>,
 }
 impl Restore {
-    fn new(total: usize, active: usize, frame: Option<WindowFrame>) -> Option<Self> {
+    fn new(saved: &SavedWindow, startup: bool) -> Option<Self> {
+        let total = saved.tabs.len();
         (total > 0).then_some(Self {
             total,
-            active,
+            active: saved.active,
             next: 0,
             selected: None,
             missing: 0,
-            frame,
+            startup,
+            frame: if startup { None } else { saved.frame },
         })
     }
 }
@@ -275,6 +310,7 @@ pub struct Viewer {
     pub test: Option<PathBuf>,
     pub test_step: usize,
     session: SavedWindow,
+    partial_restore: Option<String>,
     serial: u64,
     queued: VecDeque<FileRequest>,
     pending: Option<Tab>,
@@ -373,6 +409,7 @@ impl Viewer {
             async {}
         })
         .detach();
+        let restoring = Restore::new(&session, true);
         let queued = std::mem::take(&mut session.tabs)
             .into_iter()
             .map(FileRequest::Open)
@@ -424,9 +461,10 @@ impl Viewer {
             reveal_tab: true,
             test,
             test_step: 0,
-            restoring: Restore::new(VecDeque::len(&queued), session.active, None),
+            restoring,
             queued,
             session,
+            partial_restore: None,
             serial: 0,
             pending: None,
             save_timer: None,
@@ -518,15 +556,19 @@ impl Viewer {
             .tabs
             .iter()
             .filter(|t| t.info.is_some())
-            .map(|t| t.state.clone())
+            .map(Tab::saved_state)
             .collect();
         self.session.active = self.tabs[..self.active]
             .iter()
             .filter(|t| t.info.is_some())
             .count()
             .min(self.session.tabs.len().saturating_sub(1));
-        if let Err(e) = self.store.save(self.session.clone()) {
-            eprintln!("{e}")
+        match self
+            .store
+            .save_replacing(self.session.clone(), self.partial_restore.as_deref())
+        {
+            Ok(()) => self.partial_restore = None,
+            Err(e) => eprintln!("{e}"),
         }
         if archive && let Err(e) = self.store.archive(&self.session.id, self.session.frame) {
             eprintln!("{e}")
@@ -689,7 +731,7 @@ impl Viewer {
         }
     }
     pub fn restore(&mut self, saved: SavedWindow, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(restore) = Restore::new(saved.tabs.len(), saved.active, saved.frame) {
+        if let Some(restore) = Restore::new(&saved, false) {
             self.queued.push_back(FileRequest::Restore(restore));
             self.queued
                 .extend(saved.tabs.into_iter().map(FileRequest::Open));
@@ -720,6 +762,7 @@ impl Viewer {
         let (engine, rx) = Engine::open(state.path.clone());
         self.pending = Some(Tab {
             id,
+            strip_id: id,
             state,
             engine: Some(engine),
             events: Some(rx.clone()),
@@ -769,6 +812,12 @@ impl Viewer {
                     self.activate(index, w, cx);
                 }
                 if restore.missing > 0 {
+                    if restore.startup {
+                        self.partial_restore = Some(std::mem::replace(
+                            &mut self.session.id,
+                            SavedWindow::default().id,
+                        ));
+                    }
                     self.message(&plural("unavailableFiles", restore.missing), w, cx);
                 }
                 self.changed(cx);
@@ -787,39 +836,48 @@ impl Viewer {
             cx.notify();
         }
     }
+    fn complete_open(&mut self, info: Info, w: &mut Window, cx: &mut Context<Self>) {
+        let mut tab = self.pending.take().unwrap();
+        tab.state.page = tab.state.page.clamp(1, info.pages.len());
+        if !self.histories.contains_key(&info.fingerprint) {
+            match Annotations::open(&self.store, &info.fingerprint) {
+                Ok(edits) => {
+                    self.histories
+                        .insert(info.fingerprint.clone(), History::new(edits));
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    self.message(tr("unableToSaveMarkup"), w, cx);
+                }
+            }
+        }
+        tab.thumbnail_rows = crate::sidebar::ThumbnailRows::new(&info.pages);
+        tab.info = Some(info);
+        if !tab.state.query.is_empty() {
+            tab.search();
+        }
+        if self.tab().info.is_none() {
+            tab.strip_id = self.tab().strip_id;
+            self.tabs[self.active] = tab;
+            self.show_active(w, cx);
+        } else {
+            self.tabs.push(tab);
+            self.activate(self.tabs.len() - 1, w, cx);
+        }
+        self.finish_open(w, cx);
+    }
     fn event(&mut self, id: u64, event: Event, w: &mut Window, cx: &mut Context<Self>) {
         if self.pending.as_ref().is_some_and(|t| t.id == id) {
             match event {
-                Event::Opened(info) => {
-                    let mut tab = self.pending.take().unwrap();
-                    tab.state.page = tab.state.page.clamp(1, info.pages.len());
-                    if !self.histories.contains_key(&info.fingerprint) {
-                        match Annotations::open(&self.store, &info.fingerprint) {
-                            Ok(edits) => {
-                                self.histories
-                                    .insert(info.fingerprint.clone(), History::new(edits));
-                            }
-                            Err(e) => {
-                                eprintln!("{e}");
-                                self.message(tr("unableToSaveMarkup"), w, cx);
-                            }
+                Event::Opened(info) => self.confirm_legacy(id, info, w, cx),
+                Event::Password { wrong } => {
+                    let pending = self.pending.as_mut().unwrap();
+                    if !pending.password_required {
+                        pending.password_required = true;
+                        if let Err(error) = self.store.forget_search(&pending.state.path) {
+                            eprintln!("Failed to clear saved search: {error}");
                         }
                     }
-                    tab.thumbnail_rows = crate::sidebar::ThumbnailRows::new(&info.pages);
-                    tab.info = Some(info);
-                    if !tab.state.query.is_empty() {
-                        tab.search();
-                    }
-                    if self.tab().info.is_none() {
-                        self.tabs[self.active] = tab;
-                        self.show_active(w, cx);
-                    } else {
-                        self.tabs.push(tab);
-                        self.activate(self.tabs.len() - 1, w, cx);
-                    }
-                    self.finish_open(w, cx);
-                }
-                Event::Password { wrong } => {
                     if self.before_password.is_none() {
                         self.before_password = if self.popup.is_some() {
                             Some(self.tools_button.clone())

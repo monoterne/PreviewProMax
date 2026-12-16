@@ -238,6 +238,7 @@ impl Viewer {
                 let id = self.next_tab_id();
                 self.tabs.push(Tab {
                     id,
+                    strip_id: id,
                     ..Tab::default()
                 });
                 self.activate(self.tabs.len() - 1, w, cx);

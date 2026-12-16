@@ -288,6 +288,11 @@ impl Worker {
                     markup = pending.markup.take();
                 }
                 if pending.paused {
+                    if pending.find.is_some() {
+                        // The replacement query waits for resume. Drop the
+                        // superseded matches before the worker goes to sleep.
+                        search = None;
+                    }
                     if markup.is_none() {
                         drop(pending);
                         self.ready.recv()?;

@@ -71,6 +71,23 @@ fn restores_open_windows_in_launch_order_and_archives_last_nonempty_tabs() -> Re
 }
 
 #[test]
+fn failed_startup_keeps_even_an_old_window_available_in_recents() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let storage = Storage::isolated(dir.path().into())?;
+    let first = window("offline.pdf");
+    storage.save(first.clone())?;
+    for _ in 0..RECENT_LIMIT {
+        storage.save(window("later.pdf"))?;
+    }
+    assert!(storage.recent().iter().all(|w| w.id != first.id));
+    storage.save_replacing(SavedWindow::default(), Some(&first.id))?;
+    let reopened = Storage::isolated(dir.path().into())?;
+    assert_eq!(reopened.recent()[0].tabs, first.tabs);
+    assert!(reopened.restore().iter().all(|w| w.id != first.id));
+    Ok(())
+}
+
+#[test]
 fn recent_limit_never_drops_live_windows() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let storage = Storage::load(dir.path().into(), None, None)?;

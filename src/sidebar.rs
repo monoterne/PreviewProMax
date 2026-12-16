@@ -106,6 +106,13 @@ pub struct HitRows {
 }
 
 impl HitRows {
+    pub fn bytes(&self) -> usize {
+        self.rows
+            .iter()
+            .map(|rows| rows.capacity() * size_of::<Row>())
+            .sum()
+    }
+
     pub fn new(hits: &[Hit]) -> Self {
         let mut rows = Self {
             rows: std::array::from_fn(|_| Vec::with_capacity(hits.len())),
@@ -627,6 +634,15 @@ fn outline_rows(tab: &Tab, width: f32, mut visit: impl FnMut(Chapter<'_>)) -> f3
     y
 }
 
+fn contents_message(tab: &Tab) -> Option<&'static str> {
+    match &tab.info {
+        None => Some("openToSeeContents"),
+        Some(info) if info.outline_error => Some("unableToReadContents"),
+        Some(info) if info.outline.is_empty() => Some("noContents"),
+        Some(_) => None,
+    }
+}
+
 fn contents(
     tab: &mut Tab,
     width: f32,
@@ -635,12 +651,7 @@ fn contents(
     nav: &Entity<Navigation>,
     cx: &mut Context<Viewer>,
 ) -> Stateful<Div> {
-    if tab.info.as_ref().is_none_or(|info| info.outline.is_empty()) {
-        let label = if tab.info.is_none() {
-            "openToSeeContents"
-        } else {
-            "noContents"
-        };
+    if let Some(label) = contents_message(tab) {
         return scroll_area(tab, height, 0., nav, theme, [tr(label)], cx).p(px(8.));
     }
     if tab.outline_top > 0. {
@@ -978,10 +989,22 @@ mod tests {
             info: Some(Info {
                 pages,
                 fingerprint: String::new(),
+                legacy_fingerprint: None,
                 outline: vec![],
+                outline_error: false,
             }),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn contents_distinguishes_empty_and_unreadable_outlines() {
+        let mut tab = tab();
+        assert_eq!(super::contents_message(&tab), Some("noContents"));
+        tab.info.as_mut().unwrap().outline_error = true;
+        assert_eq!(super::contents_message(&tab), Some("unableToReadContents"));
+        tab.info = None;
+        assert_eq!(super::contents_message(&tab), Some("openToSeeContents"));
     }
 
     #[test]

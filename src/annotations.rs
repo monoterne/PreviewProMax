@@ -1,6 +1,9 @@
 //! Annotations are keyed by PDF fingerprint. Coordinates are fractions of the
 //! unrotated page, independent of the current window size, rotation and zoom.
-use crate::{pdf::PageText, storage::Storage};
+use crate::{
+    pdf::{Info, PageText},
+    storage::Storage,
+};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
@@ -184,9 +187,36 @@ impl Removal {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-pub(crate) struct Layers {
+pub struct Layers {
     drawings: Vec<Drawing>,
     markup: Vec<Markup>,
+}
+
+impl Layers {
+    fn decode(data: &str) -> Result<Self> {
+        let layers: Self = serde_json::from_str(data)?;
+        ensure!(
+            layers.drawings.iter().all(Drawing::valid),
+            "invalid saved drawing"
+        );
+        Ok(layers)
+    }
+
+    pub fn legacy_candidate(storage: &Storage, info: &Info) -> Result<Option<Self>> {
+        let Some(legacy) = &info.legacy_fingerprint else {
+            return Ok(None);
+        };
+        let Some(data) = storage.legacy_edits(&info.fingerprint, legacy)? else {
+            return Ok(None);
+        };
+        let layers = Self::decode(&data)?;
+        Ok((!layers.drawings.is_empty() || !layers.markup.is_empty()).then_some(layers))
+    }
+
+    pub fn save_copy(&self, storage: &Storage, key: &str) -> Result<()> {
+        // Revision zero prevents a late decision from overwriting edits in another window.
+        storage.write_edits(key, 0, &serde_json::to_string(self)?)
+    }
 }
 
 // Keep only the changed strokes/ranges in history. Indices let undo put an
@@ -275,11 +305,7 @@ impl Annotations {
         let Some((revision, data)) = self.storage.read_edits(&self.key, self.revision)? else {
             return Ok(false);
         };
-        let mut layers: Layers = serde_json::from_str(&data)?;
-        ensure!(
-            layers.drawings.iter().all(Drawing::valid),
-            "invalid saved drawing"
-        );
+        let mut layers = Layers::decode(&data)?;
         // Another window might not have extracted text for this page yet.
         for mark in &mut layers.markup {
             if mark.legacy.is_none() {
