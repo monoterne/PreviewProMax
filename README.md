@@ -43,7 +43,9 @@ To update, run `flatpak update --user com.previewpromax.viewer`.
 
 ## Build
 
-Install [Rust stable](https://rustup.rs/) and a C++ toolchain with libclang. Use Xcode Command Line Tools on macOS, Visual Studio C++ Build Tools, Windows SDK, LLVM and NSIS on Windows, or the [Linux build packages](.github/workflows/build.yml) on Ubuntu.
+Install [Rust stable](https://rustup.rs/). Use Xcode Command Line Tools on macOS or the [Linux build packages](.github/workflows/build.yml) on Ubuntu.
+
+On Windows, install **Desktop development with C++** in Visual Studio Installer, including the Windows SDK, MSVC tools for your architecture and **C++ Clang Compiler for Windows**. Use native x64 or ARM64 Rust with the MSVC toolchain. In PowerShell, run `. .\packaging\windows-tools.ps1` before building. Install NSIS to package the installer.
 
 ```sh
 cargo run --locked           # launch the viewer

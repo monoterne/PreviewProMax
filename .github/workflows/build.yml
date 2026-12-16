@@ -56,13 +56,21 @@ jobs:
             libxcb1-dev libx11-xcb-dev libssl-dev rpm dpkg-dev desktop-file-utils \
             mesa-vulkan-drivers fonts-dejavu dbus-x11 xdotool xvfb weston \
             flatpak appstream-compose ostree
-      - name: Check Windows tools and install NSIS
+      - name: Select Visual Studio tools and install NSIS
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          rustc -vV
-          (Get-Command clang.exe).Source
-          (Get-Command llvm-objdump.exe).Source
+          . ./packaging/windows-tools.ps1
+          if ($ppmArchitecture -ine $env:RUNNER_ARCH) {
+            throw "Expected native MSVC Rust for $env:RUNNER_ARCH. Found: $ppmRustHost"
+          }
+          Write-Host "Rust host $ppmRustHost"
+          Write-Host "Visual Studio LLVM $env:LIBCLANG_PATH"
+          & $env:CLANG_PATH --version
+          if ($LASTEXITCODE -ne 0) { throw 'Visual Studio Clang failed to run' }
+          "LIBCLANG_PATH=$env:LIBCLANG_PATH" >> $env:GITHUB_ENV
+          "CLANG_PATH=$env:CLANG_PATH" >> $env:GITHUB_ENV
+          $env:LIBCLANG_PATH >> $env:GITHUB_PATH
           $archive = Join-Path $env:RUNNER_TEMP 'nsis-3.13.zip'
           Invoke-WebRequest 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip' -OutFile $archive
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8') {
