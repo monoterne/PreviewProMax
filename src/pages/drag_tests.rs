@@ -104,6 +104,26 @@ fn escape_stops_selection_and_edge_scroll_before_release(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn jumping_back_to_the_held_page_restores_input_without_rendering(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    cx.simulate_keystrokes("p 1");
+    view.read_with(cx, |v, _| v.tab().engine.as_ref().unwrap().pause(true));
+    for page in [18, 1] {
+        view.update(cx, |v, cx| v.jump(page, None, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert_eq!(v.tab().holding, page == 18));
+    }
+    let at = view.read_with(cx, |v, _| first_glyph(v));
+    cx.simulate_mouse_down(at, Left, Modifiers::none());
+    view.read_with(cx, |v, _| {
+        assert!(v.stroke.is_some());
+        assert!(v.tab().links.contains_key(&1));
+        v.tab().engine.as_ref().unwrap().pause(false);
+    });
+    cx.simulate_mouse_up(at, Left, Modifiers::none());
+}
+
+#[gpui::test]
 fn committing_a_page_number_cannot_draw_or_erase_on_the_old_page(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
     let at = point(px(450.), px(300.));

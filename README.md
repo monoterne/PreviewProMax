@@ -66,8 +66,7 @@ Downloads appear in `target/release/bundle/`. macOS 26+ builds use the adaptive 
 ```sh
 cargo check --locked --workspace --all-targets
 cargo test --locked --workspace
-cargo build --locked --release
-cargo xtask test-native      # requires a desktop with graphics support
+cargo xtask test-native      # builds and tests the release on a graphical desktop
 ```
 
 ## Keyboard shortcuts

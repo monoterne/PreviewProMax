@@ -1185,6 +1185,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn closing_sidebar_keeps_the_rotated_last_page_in_view(cx: &mut gpui::TestAppContext) {
+        use crate::viewer::tests::{mount, wait};
+        use gpui::{px, size};
+        let (_dir, view, cx) = mount(cx);
+        cx.simulate_resize(size(px(580.), px(1080.)));
+        cx.simulate_keystrokes("shift-r");
+        wait(&view, cx, "rotated pages", |v| {
+            let t = v.tab();
+            t.state.rotation == 90 && t.wanted.iter().all(|k| t.rasters.contains_key(k))
+        });
+        view.update(cx, |v, cx| {
+            v.tab().engine.as_ref().unwrap().pause(true);
+            v.jump(24, None, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("b");
+        view.read_with(cx, |v, _| {
+            let t = v.tab();
+            assert!(!t.state.sidebar && t.holding);
+            assert_eq!(t.state.page, 24);
+            assert!(t.layout.visible(&t.state).contains(&24));
+            t.engine.as_ref().unwrap().pause(false);
+        });
+        wait(&view, cx, "rotated last page", |v| !v.tab().holding);
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.tab().displayed.last().unwrap().page, 24);
+            assert!(v.tab().image(24, false).is_some());
+        });
+        cx.simulate_keystrokes("b");
+        view.read_with(cx, |v, _| {
+            let t = v.tab();
+            assert!(t.state.sidebar);
+            assert_eq!(t.state.page, 24);
+            assert!(t.layout.visible(&t.state).contains(&24));
+        });
+    }
+
+    #[gpui::test]
     fn keyboard_reaches_unmounted_thumbnails_and_results(cx: &mut gpui::TestAppContext) {
         let (_dir, view, cx) = crate::viewer::tests::mount(cx);
         view.update(cx, |v, cx| {

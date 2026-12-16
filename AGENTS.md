@@ -8,7 +8,7 @@
 
 ## Verification
 
-- Run `cargo check --locked --workspace --all-targets`, `cargo fmt --all --check` and `cargo test --locked --workspace`. For viewer changes run `cargo build --locked --release` then `cargo xtask test-native` on a desktop with graphics support.
+- Run `cargo check --locked --workspace --all-targets`, `cargo fmt --all --check` and `cargo test --locked --workspace`. For viewer changes run `cargo xtask test-native` to build and test the release on a desktop with graphics support.
 - For native, packaging, or dependency changes, run `cargo xtask dist` on the host and verify the artifacts.
 - Check bundle size and long-PDF scrolling after rendering changes. Check pages and thumbnails in both themes, narrow windows, and keyboard access after visual changes.
 - Keep user PDFs and extracted pages out of Git. Use synthetic fixtures with redistributable fonts.

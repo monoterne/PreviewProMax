@@ -230,7 +230,9 @@ impl Layout {
             t.top = y - anchor.screen[1];
         }
         self.scroll(t, 0., 0.);
-        if old.is_none() {
+        // Restore and fit-width changes should keep the selected page in view.
+        // Only a deliberate zoom around another point may move away from it.
+        if anchor.is_none() {
             if self.visible(t).contains(&saved) {
                 t.page = saved;
             } else {

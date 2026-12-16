@@ -105,11 +105,11 @@ impl Tab {
             .map(|n| key(n, self.layout.page(n, t).w, false))
             .collect::<Vec<_>>();
         // Only visible pages can delay a jump. An error must also end the wait.
-        if self.holding
+        let swap = self.holding
             && wanted
                 .iter()
-                .all(|k| self.rasters.contains_key(k) || self.failed.contains(k))
-        {
+                .all(|k| self.rasters.contains_key(k) || self.failed.contains(k));
+        if swap {
             self.holding = false;
         }
         let neighbors = [visible.end, visible.start.saturating_sub(1)];
@@ -133,24 +133,33 @@ impl Tab {
                 }
             }
         }
-        if wanted == self.wanted {
+        let changed = wanted != self.wanted;
+        if !swap && !changed {
             return;
         }
+        // Going straight back should restore input without another PDF draw.
+        // Release this extra viewport on swap, even if the request hasn't changed.
+        let held = |n| self.holding && self.displayed.iter().any(|page| page.page == n);
         self.failed.retain(|k| wanted.contains(k));
         self.rasters.retain(|k, image| {
             // Keep the last frame during a pinch or an image inversion change.
-            let keep = wanted.iter().any(|next| {
-                k.page == next.page && k.thumbnail == next.thumbnail && k.rotation == next.rotation
-            });
+            let keep = k.rotation == rotation
+                && ((!k.thumbnail && held(k.page))
+                    || wanted
+                        .iter()
+                        .any(|next| k.page == next.page && k.thumbnail == next.thumbnail));
             if !keep {
                 image.release(w);
             }
             keep
         });
-        let retained = |n: &usize| wanted.iter().any(|k| !k.thumbnail && k.page == *n);
+        let retained = |n: &usize| held(*n) || wanted.iter().any(|k| !k.thumbnail && k.page == *n);
         self.text.retain(|n, _| retained(n));
         self.links.retain(|n, _| retained(n));
         self.link_focus.retain(|n, _| retained(n));
+        if !changed {
+            return;
+        }
         let missing = wanted
             .iter()
             .copied()

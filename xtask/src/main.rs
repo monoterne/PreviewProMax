@@ -83,16 +83,38 @@ fn metadata() -> Result<Metadata> {
     Ok(serde_json::from_str(&json)?)
 }
 
-// Cargo puts xtask and the viewer under the same target triple. Metadata
-// reports only the root, even when build.target selects a subdirectory.
-fn release_dir() -> Result<PathBuf> {
-    let exe = env::current_exe()?;
-    let profile = exe.parent().context("Missing Cargo profile directory")?;
-    Ok(profile.with_file_name("release"))
-}
-
-fn executable(release: &Path) -> PathBuf {
-    release.join(APP).with_extension(env::consts::EXE_EXTENSION)
+// Command-line Cargo overrides used to launch xtask need not reach this build.
+fn build_viewer(notices: Option<&Path>) -> Result<PathBuf> {
+    let mut cargo = Command::new("cargo");
+    if OS == "windows"
+        && let Some(path) = notices
+    {
+        cargo.env("PPM_NOTICES", path);
+    }
+    let messages = output(cargo.args([
+        "build",
+        "--release",
+        "--locked",
+        "--bin",
+        APP,
+        "--message-format=json-render-diagnostics",
+    ]))?;
+    #[derive(Deserialize)]
+    struct Message {
+        reason: String,
+        executable: Option<PathBuf>,
+    }
+    let name = format!("{APP}{}", env::consts::EXE_SUFFIX);
+    for line in messages.lines() {
+        let message: Message = serde_json::from_str(line)?;
+        if message.reason == "compiler-artifact"
+            && let Some(path) = message.executable
+            && path.ends_with(&name)
+        {
+            return Ok(path);
+        }
+    }
+    bail!("Cargo did not report the {APP} executable")
 }
 
 fn dist(icon: Option<&OsStr>) -> Result<()> {
@@ -104,16 +126,14 @@ fn dist(icon: Option<&OsStr>) -> Result<()> {
         .find(|p| p.name == APP)
         .context("Missing viewer package")?
         .version;
-    let release = release_dir()?;
-    fs::create_dir_all(&release)?;
+    // Windows embeds notices during the build, before Cargo reports the executable.
+    let stage = tempfile::tempdir()?;
+    let staged = stage.path().join("THIRD-PARTY.txt.gz");
+    notices::write(&staged, &meta)?;
+    let binary = build_viewer(Some(&staged))?;
+    let release = binary.parent().context("Missing viewer directory")?;
     let notices = release.join("THIRD-PARTY.txt.gz");
-    notices::write(&notices, &meta)?;
-    let mut cargo = Command::new("cargo");
-    if OS == "windows" {
-        cargo.env("PPM_NOTICES", &notices);
-    }
-    run(cargo.args(["build", "--release", "--locked", "--bin", APP]))?;
-    let binary = executable(&release);
+    fs::copy(staged, &notices)?;
     println!("Executable {} bytes", binary.metadata()?.len());
     match OS {
         "macos" => run(Command::new("bash")
@@ -125,7 +145,7 @@ fn dist(icon: Option<&OsStr>) -> Result<()> {
             .arg("packaging/linux/build.sh")
             .arg(release)
             .arg(version)),
-        "windows" => windows(&release, version, &binary, &notices),
+        "windows" => windows(release, version, &binary, &notices),
         _ => bail!("Unsupported package host {OS}"),
     }
 }
@@ -177,7 +197,7 @@ fn test_native(path: Option<&Path>) -> Result<()> {
         None => {
             let meta = metadata()?;
             env::set_current_dir(&meta.workspace_root)?;
-            executable(&release_dir()?)
+            build_viewer(None)?
         }
     };
     let profile = tempfile::tempdir()?;
