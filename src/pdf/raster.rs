@@ -126,13 +126,15 @@ pub(super) fn render(
     key: RenderKey,
     legacy: bool,
     wanted: impl Fn() -> bool,
-) -> Result<Raster> {
+) -> Result<Option<Raster>> {
     ensure!((1..=pages.len()).contains(&key.page), "Invalid page number");
     let page = document.load_page((key.page - 1) as i32)?;
     let bounds = page.bounds()?;
     let (ctm, width, height) = transform(bounds, key)?;
     let list = page.to_display_list(true)?;
-    ensure!(wanted(), "Render canceled");
+    if !wanted() {
+        return Ok(None);
+    }
     let mask = if key.invert_images {
         None
     } else {
@@ -150,7 +152,9 @@ pub(super) fn render(
     let mut dark = (!preserved_scan).then(|| Vec::with_capacity(bytes));
     let rows = (1_048_576 / width).min(height);
     for y in (0..height).step_by(rows as usize) {
-        ensure!(wanted(), "Render canceled");
+        if !wanted() {
+            return Ok(None);
+        }
         let count = rows.min(height - y);
         let mut band = Pixmap::new(&colorspace, 0, y as i32, width as i32, count as i32, true)?;
         band.clear_with(255)?;
@@ -167,7 +171,9 @@ pub(super) fn render(
             dark.extend_from_slice(band.samples());
         }
     }
-    ensure!(wanted(), "Render canceled");
+    if !wanted() {
+        return Ok(None);
+    }
     let (text, links) = if key.thumbnail {
         (None, Vec::new())
     } else {
@@ -175,7 +181,7 @@ pub(super) fn render(
         let links = document::links(&page, bounds, pages).unwrap_or_default();
         (text, links)
     };
-    Ok(Raster {
+    Ok(Some(Raster {
         key,
         width,
         height,
@@ -183,5 +189,5 @@ pub(super) fn render(
         dark,
         text,
         links,
-    })
+    }))
 }

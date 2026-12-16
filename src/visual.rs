@@ -297,6 +297,17 @@ fn sidebar_jump_keeps_the_last_frame_until_the_destination_is_ready() -> Result<
                 "changed the document while waiting for page {page}"
             );
         }
+        capture.command("toggleSidebar")?;
+        capture
+            .app
+            .update_window(capture.window.into(), |_, w, cx| w.draw(cx).clear(cx))?;
+        let wider = capture.app.capture_screenshot(capture.window.into())?;
+        assert!(
+            (160..700).all(|y| (12..width - side - 20)
+                .all(|x| wider.get_pixel(x, y) == before.get_pixel(side + x, y))),
+            "lost the held page when the sidebar closed"
+        );
+        capture.command("toggleSidebar")?;
         capture.window.update(&mut capture.app, |v, _, _| {
             v.tab().engine.as_ref().unwrap().pause(false);
         })?;

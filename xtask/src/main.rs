@@ -64,7 +64,6 @@ fn output(cmd: &mut Command) -> Result<String> {
 #[derive(Deserialize)]
 struct Metadata {
     workspace_root: PathBuf,
-    target_directory: PathBuf,
     packages: Vec<notices::Package>,
 }
 
@@ -84,6 +83,14 @@ fn metadata() -> Result<Metadata> {
     Ok(serde_json::from_str(&json)?)
 }
 
+// Cargo puts xtask and the viewer under the same target triple. Metadata
+// reports only the root, even when build.target selects a subdirectory.
+fn release_dir() -> Result<PathBuf> {
+    let exe = env::current_exe()?;
+    let profile = exe.parent().context("Missing Cargo profile directory")?;
+    Ok(profile.with_file_name("release"))
+}
+
 fn executable(release: &Path) -> PathBuf {
     release.join(APP).with_extension(env::consts::EXE_EXTENSION)
 }
@@ -97,7 +104,7 @@ fn dist(icon: Option<&OsStr>) -> Result<()> {
         .find(|p| p.name == APP)
         .context("Missing viewer package")?
         .version;
-    let release = meta.target_directory.join("release");
+    let release = release_dir()?;
     fs::create_dir_all(&release)?;
     let notices = release.join("THIRD-PARTY.txt.gz");
     notices::write(&notices, &meta)?;
@@ -170,7 +177,7 @@ fn test_native(path: Option<&Path>) -> Result<()> {
         None => {
             let meta = metadata()?;
             env::set_current_dir(&meta.workspace_root)?;
-            executable(&meta.target_directory.join("release"))
+            executable(&release_dir()?)
         }
     };
     let profile = tempfile::tempdir()?;

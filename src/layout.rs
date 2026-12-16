@@ -64,7 +64,7 @@ impl Layout {
         let start = self.pages.partition_point(|p| p.y + p.h <= t.top);
         let end = self
             .pages
-            .partition_point(|p| p.y <= t.top + self.viewport[1]);
+            .partition_point(|p| p.y < t.top + self.viewport[1]);
         start + 1..end + 1
     }
     // A single horizontal scrollbar spans the widest page. Map its travel
@@ -249,6 +249,24 @@ pub fn thumbnail(page: [f32; 2], rotation: u16) -> [f32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_page_touching_the_bottom_edge_is_only_prefetched() {
+        let mut layout = Layout::default();
+        let mut tab = SavedTab {
+            fit: false,
+            zoom: 1.,
+            ..Default::default()
+        };
+        for height in [839., 840., 841.] {
+            layout.update(&[[612., 792.]; 24], &mut tab, [760., height], 960., None);
+            layout.go(&mut tab, 18, None);
+            assert_eq!(
+                layout.visible(&tab),
+                if height > 840. { 18..20 } else { 18..19 }
+            );
+        }
+    }
+
     #[test]
     fn cursor_zoom_and_virtualization() {
         let mut layout = Layout::default();

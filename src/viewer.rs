@@ -18,6 +18,7 @@ use std::{
     time::Duration,
 };
 
+#[derive(Clone)]
 pub struct PageImages {
     light: Arc<RenderImage>,
     dark: Option<Arc<RenderImage>>,
@@ -51,7 +52,8 @@ impl PageImages {
 pub struct Tab {
     pub id: u64,
     pub state: SavedTab,
-    pub previous_view: Option<SavedTab>,
+    pub displayed: Vec<crate::pages::DisplayedPage>,
+    pub holding: bool,
     pub info: Option<Info>,
     pub engine: Option<Engine>,
     pub layout: Layout,
@@ -97,7 +99,8 @@ impl Tab {
         }
         self.copy_id += 1;
         self.pending_hit = None;
-        self.previous_view = None;
+        self.displayed.clear();
+        self.holding = false;
         self.wanted.clear();
         self.text.clear();
         self.links.clear();

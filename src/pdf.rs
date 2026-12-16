@@ -315,8 +315,12 @@ impl Worker {
                 let wanted = || {
                     !self.events.is_closed() && self.pending.lock().unwrap().pages.contains(&key)
                 };
-                let result = raster::render(&document, &pages, key, legacy, wanted);
-                if wanted() {
+                // A canceled render must never consume a fresh request for
+                // the same key, even if the user has already jumped back.
+                if let Some(result) =
+                    raster::render(&document, &pages, key, legacy, wanted).transpose()
+                    && wanted()
+                {
                     self.pending.lock().unwrap().pages.retain(|p| *p != key);
                     self.post(match result {
                         Ok(raster) => Event::Rendered(raster),

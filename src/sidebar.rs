@@ -1162,15 +1162,19 @@ mod tests {
             view.read_with(cx, |v, _| {
                 let tab = v.tab();
                 assert_eq!(tab.state.page, page);
-                assert_eq!(tab.previous_view.as_ref().unwrap().page, 1);
-                assert!(tab.image(1, false).is_some());
+                assert_eq!(tab.displayed[0].page, 1);
+                assert!(tab.holding);
                 assert!(tab.image(page, false).is_none());
             });
         }
-        view.read_with(cx, |v, _| v.tab().engine.as_ref().unwrap().pause(false));
-        wait(&view, cx, "last thumbnail clicked", |v| {
-            v.tab().previous_view.is_none()
+        cx.simulate_keystrokes("b");
+        view.read_with(cx, |v, _| {
+            assert!(!v.tab().state.sidebar);
+            assert!(v.tab().holding);
+            assert_eq!(v.tab().displayed[0].page, 1);
+            v.tab().engine.as_ref().unwrap().pause(false);
         });
+        wait(&view, cx, "last thumbnail clicked", |v| !v.tab().holding);
         view.read_with(cx, |v, _| {
             let tab = v.tab();
             assert_eq!(tab.state.page, 18);

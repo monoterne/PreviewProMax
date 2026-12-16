@@ -327,9 +327,11 @@ fn raster_cap_and_cancellation() {
         turns.set(turns.get() + 1);
         turns.get() < 3
     });
-    assert!(result.is_err());
+    assert!(result.unwrap().is_none());
     assert_eq!(turns.get(), 3);
-    let raster = raster::render(&document, &pages, large, false, || true).unwrap();
+    let raster = raster::render(&document, &pages, large, false, || true)
+        .unwrap()
+        .unwrap();
     assert!(raster.width * raster.height <= 8_000_000);
     assert!(raster.width > 2000);
     assert_eq!(
