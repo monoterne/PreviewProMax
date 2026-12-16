@@ -6,7 +6,7 @@ use crate::{
     annotations::{Drawing, Shape},
     chrome::Theme,
     i18n::tr,
-    layout::{Rect, ZoomAnchor, rotate},
+    layout::{Rect, ScrollChange, ZoomAnchor, rotate},
     overlay::overlay,
     pdf::{RenderKey, Target},
     sidebar,
@@ -197,10 +197,14 @@ impl Viewer {
         let height = self.view[1];
         let tab = self.tab_mut();
         let previous = tab.state.page;
-        if tab.info.is_none() || !tab.layout.scroll(&mut tab.state, dx, dy) {
+        if tab.info.is_none() {
             return;
         }
-        tab.pending_hit = None;
+        match tab.layout.scroll(&mut tab.state, dx, dy) {
+            ScrollChange::None => return,
+            ScrollChange::ScrollbarOnly => {}
+            ScrollChange::Content => tab.pending_hit = None,
+        }
         if previous != tab.state.page {
             sidebar::reveal_thumbnail(tab, height);
         }

@@ -52,6 +52,13 @@ enum Destination {
     Match { first: [f32; 4], bounds: [f32; 4] },
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum ScrollChange {
+    None,
+    ScrollbarOnly,
+    Content,
+}
+
 #[derive(Default)]
 pub struct Layout {
     pages: Vec<Rect>,
@@ -120,21 +127,27 @@ impl Layout {
         t.left = t.left.clamp(0., self.max[0]);
         t.top = t.top.clamp(0., self.max[1]);
     }
-    pub fn scroll(&mut self, t: &mut SavedTab, dx: f32, dy: f32) -> bool {
+    pub fn scroll(&mut self, t: &mut SavedTab, dx: f32, dy: f32) -> ScrollChange {
         let before = (t.left, t.top);
         t.left += dx;
         t.top += dy;
         self.clamp_offsets(t);
-        // A sideways gesture on a fitted page must not cancel navigation.
         if (t.left, t.top) == before || self.pages.is_empty() {
-            return false;
+            return ScrollChange::None;
         }
-        // The shared scrollbar may move for a wider page elsewhere. Keep
-        // the destination when the currently selected page hasn't moved.
-        if t.top != before.1 || self.pages[t.page - 1].w > self.viewport[0] {
-            self.follow_scroll(t);
+        // A foldout elsewhere can move the scrollbar without moving any
+        // visible page. Only scrolling the content cancels queued navigation.
+        if t.top == before.1 {
+            let overflows = |n: usize| self.pages[n - 1].w > self.viewport[0];
+            if !self.visible(t).any(overflows) {
+                return ScrollChange::ScrollbarOnly;
+            }
+            if !overflows(t.page) {
+                return ScrollChange::Content;
+            }
         }
-        true
+        self.follow_scroll(t);
+        ScrollChange::Content
     }
     fn follow_scroll(&mut self, t: &mut SavedTab) {
         self.destination = None;
@@ -385,7 +398,10 @@ mod tests {
         let cover = layout.page(1, &tab);
         assert!(cover.x >= 0.);
         assert_eq!(cover.x + cover.w / 2., 380.);
-        layout.scroll(&mut tab, f32::MAX, 0.);
+        assert_eq!(
+            layout.scroll(&mut tab, f32::MAX, 0.),
+            ScrollChange::ScrollbarOnly
+        );
         assert_eq!(layout.page(1, &tab), cover);
         for n in [2, 3] {
             let page = layout.page(n, &tab);
@@ -397,6 +413,7 @@ mod tests {
         let link = foldout.at([0.6, 0.4]);
         assert!((link[0] - 24.).abs() < 0.001);
         assert!((foldout.relative(link)[0] - 0.6).abs() < 0.001);
+        assert_eq!(layout.scroll(&mut tab, -36., 0.), ScrollChange::Content);
         layout.reveal_match(&mut tab, 3, &[[0.2, 0.1, 0.3, 0.2]]);
         let found = layout.page(3, &tab);
         assert!(found.at([0.2, 0.1])[0] >= 0. && found.at([0.3, 0.2])[0] <= 760.);

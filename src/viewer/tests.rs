@@ -771,6 +771,41 @@ fn held_keys_repeat_navigation_but_not_appearance_toggles(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn panning_an_offscreen_foldout_does_not_cancel_queued_find(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    // Give the shared scrollbar some travel while the last pages stay centered.
+    view.update(cx, |v, _| {
+        v.tab_mut().info.as_mut().unwrap().pages[2] = [792., 612.];
+    });
+    cx.simulate_resize(size(px(760.), px(900.)));
+    view.update(cx, |v, cx| v.jump(24, None, cx));
+    wait(&view, cx, "last page", |v| {
+        v.tab().image(24, false).is_some()
+    });
+    view.read_with(cx, |v, _| v.tab().engine.as_ref().unwrap().pause(true));
+    primary(cx, "f");
+    cx.simulate_keystrokes("t a r g e t enter");
+    view.read_with(cx, |v, _| assert_eq!(v.tab().pending_hit, Some(1)));
+    cx.simulate_event(gpui::ScrollEvent {
+        position: point(px(420.), px(400.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(-36.), px(0.))),
+        ..Default::default()
+    });
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.tab().state.left, 36.);
+        assert_eq!(v.tab().pending_hit, Some(1));
+        v.tab().engine.as_ref().unwrap().pause(false);
+    });
+    wait(&view, cx, "first result", |v| {
+        !v.tab().searching && !v.tab().holding
+    });
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.tab().state.selected, Some(0));
+        assert_eq!(v.tab().state.page, 1);
+    });
+}
+
+#[gpui::test]
 fn find_and_page_entry_follow_the_last_requested_destination(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
     primary(cx, "f");
