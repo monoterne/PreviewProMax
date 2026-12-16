@@ -115,6 +115,7 @@ impl Tab {
     }
     pub fn search(&mut self) {
         self.query_id += 1;
+        self.layout.clear_match();
         self.pending_hit = None;
         self.hits.clear();
         self.hit_rows = Default::default();

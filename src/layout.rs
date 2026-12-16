@@ -44,9 +44,18 @@ pub struct ZoomAnchor {
     screen: [f32; 2],
 }
 
+// Keep the PDF coordinates of the last jump through a change in fit width.
+// The selected Find index survives other navigation and cannot serve this role.
+#[derive(Clone, Copy)]
+enum Destination {
+    Page(Option<[f32; 2]>),
+    Match { first: [f32; 4], bounds: [f32; 4] },
+}
+
 #[derive(Default)]
 pub struct Layout {
     pages: Vec<Rect>,
+    destination: Option<Destination>,
     pub viewport: [f32; 2],
     max: [f32; 2],
     margin: f32,
@@ -107,16 +116,18 @@ impl Layout {
             .min(self.pages.len() - 1)
             + 1
     }
-    pub fn scroll(&self, t: &mut SavedTab, dx: f32, dy: f32) {
+    pub fn scroll(&mut self, t: &mut SavedTab, dx: f32, dy: f32) {
+        self.destination = None;
         t.left = (t.left + dx).clamp(0., self.max[0]);
         t.top = (t.top + dy).clamp(0., self.max[1]);
         if !self.pages.is_empty() {
             t.page = self.nearest(t.top + self.viewport[1] * ACTIVE_PAGE_OFFSET);
         }
     }
-    pub fn go(&self, t: &mut SavedTab, n: usize, dest: Option<[f32; 2]>) {
+    pub fn go(&mut self, t: &mut SavedTab, n: usize, dest: Option<[f32; 2]>) {
         if self.pages.is_empty() {
             t.page = n.max(1);
+            self.destination = Some(Destination::Page(dest));
             return;
         }
         let page = n.clamp(1, self.pages.len());
@@ -133,24 +144,58 @@ impl Layout {
         }
         self.scroll(t, 0., 0.);
         t.page = page;
+        self.destination = Some(Destination::Page(dest));
     }
 
-    pub fn reveal_match(&self, t: &mut SavedTab, page: usize, rect: [f32; 4]) {
-        let Some(p) = self.pages.get(page.saturating_sub(1)) else {
+    pub fn clear_match(&mut self) {
+        if matches!(self.destination, Some(Destination::Match { .. })) {
+            self.destination = None;
+        }
+    }
+
+    pub fn reveal_match(&mut self, t: &mut SavedTab, page: usize, rects: &[[f32; 4]]) {
+        let Some((&first, rest)) = rects.split_first() else {
             self.go(t, page, None);
             return;
         };
-        let a = p.at(rotate([rect[0], rect[1]], t.rotation));
-        let b = p.at(rotate([rect[2], rect[3]], t.rotation));
-        t.top = a[1].min(b[1]) - self.viewport[1] * ACTIVE_PAGE_OFFSET;
+        let bounds = rest.iter().fold(first, |[l, top, r, b], line| {
+            [
+                l.min(line[0]),
+                top.min(line[1]),
+                r.max(line[2]),
+                b.max(line[3]),
+            ]
+        });
+        self.reveal_bounds(t, page, first, bounds);
+    }
+
+    fn reveal_bounds(&mut self, t: &mut SavedTab, page: usize, first: [f32; 4], bounds: [f32; 4]) {
+        if self.pages.is_empty() {
+            t.page = page.max(1);
+            self.destination = Some(Destination::Match { first, bounds });
+            return;
+        }
+        let page = page.clamp(1, self.pages.len());
+        let p = self.pages[page - 1];
+        let corners =
+            |[l, top, r, b]: [f32; 4]| [[l, top], [r, b]].map(|at| p.at(rotate(at, t.rotation)));
+        let [mut a, mut b] = corners(bounds);
+        let [width, height] = self.viewport;
+        // A very long match may span several screens. Show its first line.
+        if (b[0] - a[0]).abs() > width || (b[1] - a[1]).abs() > height {
+            [a, b] = corners(first);
+        }
+        let space = (height - (b[1] - a[1]).abs()).max(0.);
+        t.top = a[1].min(b[1]) - (height * ACTIVE_PAGE_OFFSET).min(space);
         let (left, right) = (a[0].min(b[0]), a[0].max(b[0]));
-        let scale = self.pan_scale(*p);
+        let scale = self.pan_scale(p);
         let offset = t.left * scale;
-        if scale > 0. && (left < offset || right > offset + self.viewport[0]) {
-            t.left = (left - 24.) / scale;
+        if scale > 0. && (left < offset || right > offset + width) {
+            t.left = (left - (width - (right - left)).clamp(0., 24.)) / scale;
         }
         self.scroll(t, 0., 0.);
         t.page = page;
+        self.destination = Some(Destination::Match { first, bounds });
     }
 
     pub fn anchor(&self, t: &SavedTab, screen: [f32; 2]) -> Option<ZoomAnchor> {
@@ -227,6 +272,17 @@ impl Layout {
         self.max = [overflow, (y + 40. - view[1]).max(0.)];
         if rotated {
             t.left = 0.;
+        }
+        if anchor.is_none()
+            && let Some(dest) = self.destination
+        {
+            match dest {
+                Destination::Page(point) => self.go(t, saved, point),
+                Destination::Match { first, bounds } => self.reveal_bounds(t, saved, first, bounds),
+            }
+            return;
+        }
+        if rotated {
             self.go(t, saved, None);
             return;
         }
@@ -324,7 +380,7 @@ mod tests {
         let link = foldout.at([0.6, 0.4]);
         assert!((link[0] - 24.).abs() < 0.001);
         assert!((foldout.relative(link)[0] - 0.6).abs() < 0.001);
-        layout.reveal_match(&mut tab, 3, [0.2, 0.1, 0.3, 0.2]);
+        layout.reveal_match(&mut tab, 3, &[[0.2, 0.1, 0.3, 0.2]]);
         let found = layout.page(3, &tab);
         assert!(found.at([0.2, 0.1])[0] >= 0. && found.at([0.3, 0.2])[0] <= 760.);
         assert_eq!(layout.page(1, &tab).x, cover.x);
@@ -384,6 +440,44 @@ mod tests {
     }
 
     #[test]
+    fn fit_width_keeps_an_outline_destination_until_the_reader_scrolls() {
+        let mut layout = Layout::default();
+        let mut tab = SavedTab::default();
+        let pages = [[612., 792.]; 24];
+        let point = [0.5, 720. / 792.];
+        layout.update(&pages, &mut tab, [560., 765.], 760., None);
+        layout.go(&mut tab, 24, Some(point));
+        for width in [560., 760., 560., 760.] {
+            layout.update(&pages, &mut tab, [width, 765.], 760., None);
+            let y = layout.page(24, &tab).at(point)[1];
+            assert!((0.0..765.).contains(&y), "y = {y}");
+        }
+        layout.scroll(&mut tab, 0., -5000.);
+        let scrolled = tab.page;
+        layout.update(&pages, &mut tab, [560., 765.], 760., None);
+        assert_eq!(tab.page, scrolled);
+        assert!(layout.page(scrolled, &tab).y < 765.);
+    }
+
+    #[test]
+    fn a_tall_match_shows_its_first_line_then_both_when_they_fit() {
+        let mut layout = Layout::default();
+        let mut tab = SavedTab {
+            fit: false,
+            zoom: 1.,
+            rotation: 180,
+            ..Default::default()
+        };
+        let lines = [[0.10, 0.1, 0.3, 0.12], [0.2, 0.8, 0.5, 0.82]];
+        layout.reveal_match(&mut tab, 2, &lines);
+        for height in [400., 800., 400.] {
+            layout.update(&[[600., 1000.]; 3], &mut tab, [700., height], 900., None);
+            assert!(layout.contains_rect(&tab, 2, lines[0]));
+            assert_eq!(layout.contains_rect(&tab, 2, lines[1]), height == 800.);
+        }
+    }
+
+    #[test]
     fn scrolling_links_and_find_share_the_active_page_offset() {
         let mut layout = Layout::default();
         let mut tab = SavedTab {
@@ -400,7 +494,7 @@ mod tests {
         layout.go(&mut tab, 2, Some([0.6, 0.99]));
         layout.scroll(&mut tab, 0., 1.);
         assert_eq!(tab.page, 2);
-        layout.reveal_match(&mut tab, 3, [0.25, 0.5, 0.4, 0.52]);
+        layout.reveal_match(&mut tab, 3, &[[0.25, 0.5, 0.4, 0.52]]);
         assert_eq!(layout.page(3, &tab).at([0.25, 0.5]), [24., 160.]);
         assert_eq!(tab.page, 3);
     }
@@ -421,7 +515,7 @@ mod tests {
         let mut restored = Layout::default();
         restored.update(&pages, &mut tab, viewport, 960., None);
         assert_eq!((tab.page, tab.top), (24, offset));
-        restored.reveal_match(&mut tab, 12, [0.1, 0.04, 0.3, 0.06]);
+        restored.reveal_match(&mut tab, 12, &[[0.1, 0.04, 0.3, 0.06]]);
         Layout::default().update(&pages, &mut tab, viewport, 960., None);
         assert_eq!(tab.page, 12);
     }

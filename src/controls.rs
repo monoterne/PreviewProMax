@@ -92,11 +92,8 @@ impl Viewer {
         tab.hold_view();
         let hit = &tab.hits[i];
         tab.state.selected = Some(i);
-        if let Some(rect) = hit.rects.first() {
-            tab.layout.reveal_match(&mut tab.state, hit.page, *rect);
-        } else {
-            tab.layout.go(&mut tab.state, hit.page, None);
-        }
+        tab.layout
+            .reveal_match(&mut tab.state, hit.page, &hit.rects);
         sidebar::reveal(tab, height);
         self.reset_number(w, cx);
         self.changed(cx);

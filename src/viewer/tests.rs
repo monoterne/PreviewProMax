@@ -137,6 +137,18 @@ fn closing_find_keeps_a_visible_match_but_respects_later_scrolling(cx: &mut Test
         v.tab().engine.as_ref().unwrap().pause(false);
     });
     wait(&view, cx, "rotated match", |v| !v.tab().holding);
+    // Keep the Find index for F3, but a new page jump takes precedence.
+    cx.simulate_keystrokes("b");
+    for page in [18, 24] {
+        view.update(cx, |v, cx| v.jump(page, None, cx));
+        cx.run_until_parked();
+    }
+    cx.simulate_keystrokes("b");
+    view.read_with(cx, |v, _| {
+        let t = v.tab();
+        assert_eq!(t.state.selected, Some(69));
+        assert!(t.layout.page(24, &t.state).y >= 0.);
+    });
     view.update(cx, |v, cx| v.scroll(0., -5000., cx));
     let scrolled = view.read_with(cx, |v, _| v.tab().state.page);
     assert!(scrolled < 24);

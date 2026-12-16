@@ -1185,6 +1185,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn closing_sidebar_keeps_the_whole_search_result(cx: &mut gpui::TestAppContext) {
+        use crate::viewer::tests::{mount, wait};
+        use gpui::{px, size};
+        let (_dir, view, cx) = mount(cx);
+        cx.simulate_resize(size(px(760.), px(900.)));
+        let lines = [[0.10, 0.76, 0.40, 0.78], [0.10, 0.84, 0.30, 0.86]];
+        view.update_in(cx, |v, w, cx| {
+            let t = v.tab_mut();
+            t.engine.as_ref().unwrap().pause(true);
+            let mut result = hit(24);
+            result.rects = lines.to_vec();
+            t.hits = vec![result];
+            v.select_hit(0, w, cx);
+        });
+        cx.run_until_parked();
+        let check_lines = |t: &Tab| {
+            for line in lines {
+                assert!(t.layout.contains_rect(&t.state, 24, line), "{line:?}");
+            }
+        };
+        view.read_with(cx, |v, _| check_lines(v.tab()));
+        cx.simulate_keystrokes("b");
+        view.read_with(cx, |v, _| {
+            assert!(!v.tab().state.sidebar && v.tab().holding);
+            check_lines(v.tab());
+            v.tab().engine.as_ref().unwrap().pause(false);
+        });
+        wait(&view, cx, "two-line search result", |v| !v.tab().holding);
+        view.read_with(cx, |v, _| check_lines(v.tab()));
+    }
+
+    #[gpui::test]
     fn closing_sidebar_keeps_the_rotated_last_page_in_view(cx: &mut gpui::TestAppContext) {
         use crate::viewer::tests::{mount, wait};
         use gpui::{px, size};

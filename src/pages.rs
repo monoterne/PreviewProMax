@@ -88,20 +88,7 @@ impl Tab {
         let rotated = self.layout.rotation_changed(t.rotation);
         let restore = self.layout.viewport == [0.; 2] && t.thumbnail_top == 0.;
         let window_width = f32::from(w.viewport_size().width);
-        // Fit width can keep the page but push its highlight off screen.
-        // Leave the reader alone if they already scrolled past the match.
-        let visible_match = t
-            .selected
-            .and_then(|i| self.hits.get(i))
-            .filter(|hit| hit.page == old_page)
-            .and_then(|hit| hit.rects.first().copied())
-            .filter(|&rect| self.layout.contains_rect(t, old_page, rect));
         self.layout.update(&info.pages, t, view, window_width, None);
-        if let Some(rect) = visible_match
-            && !self.layout.contains_rect(t, old_page, rect)
-        {
-            self.layout.reveal_match(t, old_page, rect);
-        }
         let visible = self.layout.visible(t);
         let scale = w.scale_factor();
         let rotation = t.rotation;
@@ -214,7 +201,7 @@ impl Viewer {
             };
             if !t.layout.contains_rect(&t.state, n, link.rect) {
                 t.pending_hit = None;
-                t.layout.reveal_match(&mut t.state, n, link.rect);
+                t.layout.reveal_match(&mut t.state, n, &[link.rect]);
                 sidebar::reveal_thumbnail(t, height);
                 self.changed(cx);
             }
