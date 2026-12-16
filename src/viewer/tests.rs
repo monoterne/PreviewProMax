@@ -105,6 +105,46 @@ fn keyboard_navigation_and_virtualized_pages(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn closing_find_keeps_a_visible_match_but_respects_later_scrolling(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    cx.simulate_resize(size(px(760.), px(900.)));
+    cx.simulate_keystrokes("shift-r shift-r");
+    primary(cx, "f");
+    cx.simulate_keystrokes("t a r g e t");
+    wait(&view, cx, "rotated search", |v| v.tab().hits.len() == 72);
+    view.update_in(cx, |v, w, cx| {
+        v.tab().engine.as_ref().unwrap().pause(true);
+        v.select_hit(69, w, cx);
+        w.focus(&v.focus, cx);
+    });
+    cx.run_until_parked();
+    let check_match = |v: &Viewer| {
+        let t = v.tab();
+        assert_eq!((t.state.page, t.state.rotation), (24, 180));
+        let [x, y, r, b] = t.hits[69].rects[0];
+        let page = t.layout.page(24, &t.state);
+        for at in [[x, y], [r, b]] {
+            let [x, y] = page.at(crate::layout::rotate(at, 180));
+            assert!((0.0..=v.view[0]).contains(&x), "x = {x}");
+            assert!((0.0..=v.view[1]).contains(&y), "y = {y}");
+        }
+    };
+    view.read_with(cx, |v, _| check_match(v));
+    cx.simulate_keystrokes("b");
+    view.read_with(cx, |v, _| {
+        assert!(!v.tab().state.sidebar);
+        check_match(v);
+        v.tab().engine.as_ref().unwrap().pause(false);
+    });
+    wait(&view, cx, "rotated match", |v| !v.tab().holding);
+    view.update(cx, |v, cx| v.scroll(0., -5000., cx));
+    let scrolled = view.read_with(cx, |v, _| v.tab().state.page);
+    assert!(scrolled < 24);
+    cx.simulate_keystrokes("b");
+    view.read_with(cx, |v, _| assert_eq!(v.tab().state.page, scrolled));
+}
+
+#[gpui::test]
 fn find_focus_wrapping_and_tab_restoration(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
     primary(cx, "f");

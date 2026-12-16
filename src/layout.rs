@@ -84,6 +84,16 @@ impl Layout {
             ..p
         }
     }
+    pub fn contains_rect(&self, t: &SavedTab, n: usize, [l, top, r, b]: [f32; 4]) -> bool {
+        if !self.visible(t).contains(&n) {
+            return false;
+        }
+        let page = self.page(n, t);
+        [[l, top], [r, b]].into_iter().all(|corner| {
+            let [x, y] = page.at(rotate(corner, self.rotation));
+            (0.0..=self.viewport[0]).contains(&x) && (0.0..=self.viewport[1]).contains(&y)
+        })
+    }
     pub fn nearest_visible(&self, t: &SavedTab, y: f32) -> Option<usize> {
         let visible = self.visible(t);
         (!visible.is_empty()).then(|| {

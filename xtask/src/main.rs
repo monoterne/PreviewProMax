@@ -99,6 +99,10 @@ fn build_viewer(notices: Option<&Path>) -> Result<PathBuf> {
         APP,
         "--message-format=json-render-diagnostics",
     ]))?;
+    viewer_executable(&messages)
+}
+
+fn viewer_executable(messages: &str) -> Result<PathBuf> {
     #[derive(Deserialize)]
     struct Message {
         reason: String,
@@ -115,6 +119,20 @@ fn build_viewer(notices: Option<&Path>) -> Result<PathBuf> {
         }
     }
     bail!("Cargo did not report the {APP} executable")
+}
+
+#[test]
+fn only_the_reported_viewer_executable_can_be_packaged() {
+    let other = r#"{"reason":"compiler-artifact","executable":null}
+{"reason":"compiler-artifact","executable":"target/debug/xtask"}"#;
+    assert!(viewer_executable(other).is_err());
+    let path = Path::new("other output/release/preview-pro-max")
+        .with_extension(env::consts::EXE_EXTENSION);
+    let viewer = serde_json::json!({"reason":"compiler-artifact","executable":path});
+    assert_eq!(
+        viewer_executable(&format!("{other}\n{viewer}")).unwrap(),
+        path
+    );
 }
 
 fn dist(icon: Option<&OsStr>) -> Result<()> {
