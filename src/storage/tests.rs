@@ -145,6 +145,43 @@ fn scales_only_tauri_desktop_frames_once_including_recent_and_last() -> Result<(
 }
 
 #[test]
+fn a_retried_webkit_import_preserves_explicit_native_preferences() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let origin = root.join("Default/top/origin-hash");
+    let local = origin.join("LocalStorage");
+    fs::create_dir_all(&local)?;
+    fs::write(origin.join("origin"), b"tauri\0localhost")?;
+    let previous = Connection::open(local.join("localstorage.sqlite3"))?;
+    previous.execute_batch("CREATE TABLE unrelated (a INTEGER)")?;
+    let load = |name| Storage::load(root.join(name), None, Some(root));
+    for name in ["untouched", "edited"] {
+        let store = load(name)?;
+        assert!(!store.sessions().imported);
+        if name == "edited" {
+            store.save_preferences(Preferences::default())?;
+        }
+    }
+    previous.execute_batch("CREATE TABLE ItemTable (key TEXT, value BLOB)")?;
+    for (key, value) in [("light-pages", "true"), ("invert-images", "false")] {
+        let bytes: Vec<u8> = value.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        previous.execute("INSERT INTO ItemTable VALUES (?1,?2)", params![key, bytes])?;
+    }
+    let retry = load("untouched")?;
+    assert!(retry.sessions().imported);
+    assert_eq!(
+        retry.preferences(),
+        Preferences {
+            dark: None,
+            light_pages: true,
+            invert_images: false
+        }
+    );
+    assert_eq!(load("edited")?.preferences(), Preferences::default());
+    Ok(())
+}
+
+#[test]
 fn imports_webkit_wal_utf16_legacy_palette_and_rotated_strokes_once() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -203,16 +240,19 @@ fn imports_webkit_wal_utf16_legacy_palette_and_rotated_strokes_once() -> Result<
         ],
         glyphs: vec![
             Glyph {
+                space_before: false,
                 ch: 'A',
                 rect: [0., 0., 0.1, 0.1],
                 line: 0,
             },
             Glyph {
+                space_before: false,
                 ch: 'B',
                 rect: [0.1, 0., 0.2, 0.1],
                 line: 0,
             },
             Glyph {
+                space_before: false,
                 ch: '😀',
                 rect: [0., 0.1, 0.1, 0.2],
                 line: 1,

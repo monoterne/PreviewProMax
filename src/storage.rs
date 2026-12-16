@@ -138,7 +138,9 @@ struct Sessions {
     open: Vec<String>,
     #[serde(deserialize_with = "legacy::frame")]
     last_frame: Option<WindowFrame>,
-    preferences: Preferences,
+    // Absent while a failed legacy import can retry. A native save, even
+    // of the defaults, takes precedence over any later import.
+    preferences: Option<Preferences>,
     imported: bool,
 }
 
@@ -269,9 +271,7 @@ impl Storage {
             // A retry never overwrites a native edit, even an empty annotation list.
             match legacy::import(web_data, &mut db) {
                 Ok(prefs) => {
-                    if first_run {
-                        sessions.preferences = prefs;
-                    }
+                    sessions.preferences.get_or_insert(prefs);
                     sessions.imported = true;
                 }
                 Err(error) => eprintln!("Unable to import previous viewer data: {error:#}"),
@@ -304,11 +304,11 @@ impl Storage {
     }
 
     pub fn preferences(&self) -> Preferences {
-        self.sessions().preferences
+        self.sessions().preferences.unwrap_or_default()
     }
 
     pub fn save_preferences(&self, preferences: Preferences) -> Result<()> {
-        self.update(|s| s.preferences = preferences)
+        self.update(|s| s.preferences = Some(preferences))
     }
 
     /// Convert imported frames, including recent windows, in one snapshot.

@@ -6,7 +6,7 @@ use crate::{
     annotations::{Drawing, Shape},
     chrome::Theme,
     i18n::tr,
-    layout::{ZoomAnchor, rotate},
+    layout::{Rect, ZoomAnchor, rotate},
     overlay::overlay,
     pdf::{RenderKey, Target},
     sidebar,
@@ -19,6 +19,28 @@ pub struct TextDrag {
     start: (usize, usize),
     position: Option<Point<Pixels>>,
     scroll: Option<Task<()>>,
+}
+
+// Pointer samples belong to the page as it was drawn on mouse-down.
+#[derive(Clone, Copy, PartialEq)]
+struct PageFrame {
+    tab: u64,
+    page: usize,
+    bounds: Rect,
+    rotation: u16,
+    origin: [f32; 2],
+    window: Size<Pixels>,
+}
+
+impl PageFrame {
+    fn current(self, viewer: &Viewer, w: &Window) -> bool {
+        self.tab == viewer.tab().id && self == viewer.page_frame(self.page, w)
+    }
+}
+
+pub struct Stroke {
+    frame: PageFrame,
+    drawing: Drawing,
 }
 
 impl Tab {
@@ -147,7 +169,38 @@ impl Viewer {
         let p = t.layout.page(page, &t.state).relative(pos);
         rotate(p.map(|x| x.clamp(0., 1.)), 360 - t.state.rotation)
     }
-    fn press(&mut self, page: usize, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+    fn page_frame(&self, page: usize, w: &Window) -> PageFrame {
+        let t = self.tab();
+        PageFrame {
+            tab: t.id,
+            page,
+            bounds: t.layout.page(page, &t.state),
+            rotation: t.state.rotation,
+            origin: [self.side, self.top],
+            window: w.viewport_size(),
+        }
+    }
+    fn cancel_moved_stroke(&mut self, w: &Window) {
+        if self
+            .stroke
+            .as_ref()
+            .is_some_and(|s| !s.frame.current(self, w))
+        {
+            self.stroke = None;
+        }
+    }
+    fn press(
+        &mut self,
+        frame: PageFrame,
+        e: &MouseDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !frame.current(self, w) {
+            cx.stop_propagation();
+            return;
+        }
+        let page = frame.page;
         w.focus(&self.focus, cx);
         self.popup = None;
         self.selection = None;
@@ -165,12 +218,15 @@ impl Viewer {
                 } else {
                     vec![pos, pos]
                 };
-                self.stroke = Some(Drawing {
-                    page,
-                    kind,
-                    width: self.width,
-                    color,
-                    points,
+                self.stroke = Some(Stroke {
+                    frame,
+                    drawing: Drawing {
+                        page,
+                        kind,
+                        width: self.width,
+                        color,
+                        points,
+                    },
                 });
             }
             Some(Tool::Erase) => {
@@ -224,11 +280,13 @@ impl Viewer {
         cx.stop_propagation();
         cx.notify();
     }
-    fn drag(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
-        if let Some(page) = self.stroke.as_ref().map(|d| d.page) {
+    fn drag(&mut self, pos: Point<Pixels>, w: &Window, cx: &mut Context<Self>) {
+        // A release can arrive before GPUI paints the changed layout.
+        self.cancel_moved_stroke(w);
+        if let Some(page) = self.stroke.as_ref().map(|s| s.frame.page) {
             let mut end = self.normalized(page, self.local(pos));
             let size = self.tab().info.as_ref().unwrap().pages[page - 1];
-            let d = self.stroke.as_mut().unwrap();
+            let d = &mut self.stroke.as_mut().unwrap().drawing;
             match d.kind {
                 Shape::Pencil if d.points.len() < 10000 => d.points.push(end),
                 Shape::Pencil => {}
@@ -312,10 +370,10 @@ impl Viewer {
             cx.notify();
         }
         if self.stroke.is_some() {
-            self.drag(e.position, cx);
+            self.drag(e.position, w, cx);
         }
-        if let Some(d) = self.stroke.take() {
-            self.edit(Operation::Draw(d), w, cx);
+        if let Some(stroke) = self.stroke.take() {
+            self.edit(Operation::Draw(stroke.drawing), w, cx);
         }
     }
 
@@ -329,6 +387,7 @@ impl Viewer {
             self.commit_number(w, cx);
         }
         self.tab_mut().schedule(view, dark, invert, w);
+        self.cancel_moved_stroke(w);
         self.refresh_selection(cx);
         let t = self.tab();
         if !editing {
@@ -338,7 +397,7 @@ impl Viewer {
             }
         }
         let pinch = w.use_keyed_state(("pinch", t.id as usize), cx, |_, _| None::<ZoomAnchor>);
-        let drag = cx.listener(|v, e: &MouseMoveEvent, _, cx| v.drag(e.position, cx));
+        let drag = cx.listener(|v, e: &MouseMoveEvent, w, cx| v.drag(e.position, w, cx));
         let release = cx.listener(Self::finish_drag);
         let mut container = div()
             .id("viewer")
@@ -431,7 +490,8 @@ impl Viewer {
                 }
             }));
         for n in t.layout.visible(&t.state) {
-            let p = t.layout.page(n, &t.state);
+            let frame = self.page_frame(n, w);
+            let p = frame.bounds;
             let selection = self
                 .selection
                 .and_then(|sel| {
@@ -452,7 +512,7 @@ impl Viewer {
                 .bg(rgb(if dark { 0x232428 } else { 0xffffff }))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |v, e, w, cx| v.press(n, e, w, cx)),
+                    cx.listener(move |v, e, w, cx| v.press(frame, e, w, cx)),
                 );
             if let Some(image) = t.image(n, false) {
                 page = page.child(img(image).size_full().object_fit(ObjectFit::Fill));
@@ -507,7 +567,7 @@ impl Viewer {
                 n,
                 t.state.rotation,
                 self.edits(),
-                self.stroke.as_ref(),
+                self.stroke.as_ref().map(|s| &s.drawing),
                 &selection,
                 &t.hits,
                 t.state.selected,

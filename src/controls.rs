@@ -63,6 +63,9 @@ impl Viewer {
         let tab = self.tab_mut();
         if tab.searching {
             tab.pending_hit = Some(step);
+            if self.number.read(cx).edited() {
+                self.reset_number(w, cx);
+            }
             return;
         }
         if tab.hits.is_empty() {
@@ -76,7 +79,7 @@ impl Viewer {
         let next = (current + step).rem_euclid(tab.hits.len() as isize) as usize;
         self.select_hit(next, w, cx)
     }
-    pub fn select_hit(&mut self, i: usize, _w: &mut Window, cx: &mut Context<Self>) {
+    pub fn select_hit(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
         let height = self.view[1];
         let tab = self.tab_mut();
         let Some(hit) = tab.hits.get(i) else { return };
@@ -87,6 +90,7 @@ impl Viewer {
             tab.layout.go(&mut tab.state, hit.page, None);
         }
         sidebar::reveal(tab, height);
+        self.reset_number(w, cx);
         self.changed(cx);
     }
     pub fn zoom(
@@ -438,6 +442,12 @@ impl Viewer {
             }
             self.reveal_focused_link(w, cx);
             if self.popup.is_some() && !self.palette_focus.contains_focused(w, cx) {
+                // A deferred panel renders after the rest of the window. Resume
+                // the toolbar's order when leaving its last control.
+                if !m.shift {
+                    w.focus(&self.tools_button, cx);
+                    w.focus_next(cx);
+                }
                 self.popup = None;
                 cx.notify();
             }

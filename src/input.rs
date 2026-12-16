@@ -75,7 +75,7 @@ pub struct TextInput {
     marked_range: Option<Range<usize>>,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
-    is_selecting: bool,
+    drag_position: Option<Point<Pixels>>,
 }
 
 pub struct ClipboardWrite;
@@ -112,7 +112,7 @@ impl TextInput {
         self.selection_reversed = state.reversed;
         self.marked_range = None;
         self.last_layout = None;
-        self.is_selecting = false;
+        self.drag_position = None;
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -213,7 +213,7 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
-        self.is_selecting = true;
+        self.drag_position = Some(event.position);
         window.request_virtual_keyboard();
 
         let index = self.index_for_mouse_position(event.position);
@@ -233,21 +233,6 @@ impl TextInput {
             }
         } else {
             self.move_to(index, window, cx)
-        }
-    }
-
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _: &mut Context<Self>) {
-        self.is_selecting = false;
-    }
-
-    fn on_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.is_selecting {
-            self.select_to(self.index_for_mouse_position(event.position), window, cx);
         }
     }
 
@@ -442,7 +427,7 @@ impl TextInput {
         self.marked_range = None;
         self.last_layout = None;
         self.last_bounds = None;
-        self.is_selecting = false;
+        self.drag_position = None;
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -758,6 +743,40 @@ impl Element for TextElement {
         cx: &mut App,
     ) {
         let focus_handle = self.input.read(cx).focus_handle.clone();
+        // The field's hover ends at its border. Keep tracking through release
+        // and use the unscrolled bounds to reach either end of a long line.
+        let field = self.input.clone();
+        let drag = move |pos: Point<Pixels>, release: bool, w: &Window, cx: &mut App| {
+            let Some(last) = field.read(cx).drag_position else {
+                return;
+            };
+            field.update(cx, |input, cx| {
+                input.drag_position = (!release).then_some(pos);
+                // A stationary release must preserve a double-click selection.
+                if last == pos || !input.focus_handle.is_focused(w) {
+                    return;
+                }
+                let offset = if pos.x < bounds.left() {
+                    0
+                } else if pos.x > bounds.right() {
+                    input.content.len()
+                } else {
+                    input.index_for_mouse_position(pos)
+                };
+                input.select_to(offset, w, cx);
+            });
+        };
+        let moved = drag.clone();
+        window.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
+            if phase.capture() && e.dragging() {
+                moved(e.position, false, w, cx);
+            }
+        });
+        window.on_mouse_event(move |e: &MouseUpEvent, phase, w, cx| {
+            if phase.capture() && e.button == MouseButton::Left {
+                drag(e.position, true, w, cx);
+            }
+        });
         window.handle_input(
             &focus_handle,
             ElementInputHandler::new(bounds, self.input.clone()),
@@ -837,9 +856,6 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
             .overflow_hidden()
             .line_height(px(18.))
@@ -868,11 +884,12 @@ impl TextInput {
             marked_range: None,
             last_bounds: None,
             last_layout: None,
-            is_selecting: false,
+            drag_position: None,
         })
     }
 
     pub fn select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drag_position = None;
         window.focus(&self.focus_handle, cx);
         self.select_all(&SelectAll, window, cx);
     }
@@ -1061,6 +1078,62 @@ mod tests {
             field.read_with(cx, |f, _| f.selected_range.clone()),
             0..secret.len()
         );
+    }
+
+    #[gpui::test]
+    fn a_page_field_click_keeps_the_caret_between_digits(cx: &mut TestAppContext) {
+        let (_dir, view, cx) = crate::viewer::tests::mount(cx);
+        cx.simulate_keystrokes("g 1 4 enter g");
+        let field = view.read_with(cx, |v, _| v.number.clone());
+        let position = field.read_with(cx, |input, _| {
+            assert_eq!(input.selected_range, 0..2);
+            caret(input, 1)
+        });
+        cx.simulate_click(position, gpui::Modifiers::none());
+        assert_eq!(field.read_with(cx, |f, _| f.selected_range.clone()), 1..1);
+        cx.simulate_keystrokes("backspace enter");
+        assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 4);
+        let padding = field.read_with(cx, |f, _| caret(f, 0) - point(px(4.), px(0.)));
+        cx.simulate_click(padding, gpui::Modifiers::none());
+        field.update_in(cx, |f, w, _| {
+            assert!(f.focus_handle.is_focused(w));
+            assert_eq!(f.selected_range, 1..1);
+        });
+    }
+
+    fn caret(field: &TextInput, index: usize) -> Point<Pixels> {
+        let bounds = field.last_bounds.unwrap();
+        let x = field.last_layout.as_ref().unwrap().x_for_index(index);
+        point(bounds.left() + x, bounds.center().y)
+    }
+
+    #[gpui::test]
+    fn find_drag_outside_tracks_both_edges_and_keeps_double_clicks(cx: &mut TestAppContext) {
+        let (_dir, view, cx) = crate::viewer::tests::mount(cx);
+        cx.dispatch_action(crate::menus::Find);
+        cx.simulate_keystrokes("a b c d e f g h");
+        let field = view.read_with(cx, |v, _| v.search.clone());
+        let start = field.read_with(cx, |f, _| caret(f, 4));
+        let button = MouseButton::Left;
+        let mods = gpui::Modifiers::none();
+        let right = point(px(340.), start.y);
+        let left = point(px(4.), start.y);
+        cx.simulate_mouse_down(start, button, mods);
+        cx.simulate_mouse_move(right, button, mods);
+        assert_eq!(field.read_with(cx, |f, _| f.selected_range.clone()), 4..8);
+        cx.simulate_mouse_up(right, button, mods);
+        assert_eq!(field.read_with(cx, |f, _| f.selected_range.clone()), 4..8);
+        cx.simulate_mouse_down(start, button, mods);
+        cx.simulate_mouse_up(left, button, mods);
+        assert_eq!(field.read_with(cx, |f, _| f.selected_range.clone()), 0..4);
+        cx.simulate_event(MouseDownEvent {
+            position: start,
+            button,
+            click_count: 2,
+            ..Default::default()
+        });
+        cx.simulate_mouse_up(start, button, mods);
+        assert_eq!(field.read_with(cx, |f, _| f.selected_range.clone()), 0..8);
     }
 
     #[gpui::test]

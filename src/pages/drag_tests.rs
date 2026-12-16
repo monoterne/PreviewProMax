@@ -37,7 +37,7 @@ fn drawing_tracks_moves_and_release_over_the_sidebar(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(moved, Left, Modifiers::none());
     view.read_with(cx, |v, _| {
         assert!(f32::from(moved.x) < v.side);
-        let [x, y] = v.stroke.as_ref().unwrap().points[1];
+        let [x, y] = v.stroke.as_ref().unwrap().drawing.points[1];
         assert_eq!(x, 0.);
         assert!((y - 0.25).abs() < 0.001);
     });
@@ -168,4 +168,59 @@ fn undo_and_redo_cancel_an_unfinished_stroke(cx: &mut TestAppContext) {
             }
         });
     }
+}
+
+#[gpui::test]
+fn a_stroke_cannot_span_changes_of_page_coordinates(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    view.update_in(cx, |v, w, cx| v.command("find", w, cx));
+    cx.simulate_keystrokes("t a r g e t");
+    crate::viewer::tests::wait(&view, cx, "find", |v| v.tab().hits.len() == 72);
+    cx.simulate_keystrokes("escape p 1");
+    let start = point(px(450.), px(320.));
+    for action in ["shift-f3", "shift-r", "ctrl-=", "down", "b", "resize"] {
+        cx.simulate_keystrokes("home");
+        cx.simulate_mouse_down(start, Left, Modifiers::none());
+        assert!(view.read_with(cx, |v, _| v.stroke.is_some()), "{action}");
+        if action == "resize" {
+            cx.simulate_resize(gpui::size(px(740.), px(640.)));
+        } else {
+            cx.simulate_keystrokes(action);
+        }
+        if action == "shift-f3" {
+            assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 24);
+        }
+        assert!(view.read_with(cx, |v, _| v.stroke.is_none()), "{action}");
+        cx.simulate_mouse_up(start, Left, Modifiers::none());
+        view.read_with(cx, |v, _| {
+            assert!(v.edits().unwrap().drawings().is_empty(), "{action}");
+        });
+    }
+    cx.simulate_click(start, Modifiers::none());
+    assert_eq!(
+        view.read_with(cx, |v, _| v.edits().unwrap().drawings().len()),
+        1
+    );
+}
+
+#[gpui::test]
+fn release_before_the_next_frame_checks_for_scroll(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    cx.simulate_keystrokes("p 1");
+    let position = view.read_with(cx, |v, _| first_glyph(v));
+    cx.simulate_mouse_down(position, Left, Modifiers::none());
+    view.update_in(cx, |v, w, cx| {
+        assert!(v.stroke.is_some());
+        v.scroll(0., 250., cx);
+        v.finish_drag(
+            &gpui::MouseUpEvent {
+                position,
+                button: Left,
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+        assert!(v.edits().unwrap().drawings().is_empty());
+    });
 }

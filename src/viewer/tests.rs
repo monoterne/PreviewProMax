@@ -718,6 +718,39 @@ fn held_keys_repeat_navigation_but_not_appearance_toggles(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn find_and_page_entry_follow_the_last_requested_destination(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    primary(cx, "f");
+    cx.simulate_keystrokes("t a r g e t");
+    wait(&view, cx, "find", |v| v.tab().hits.len() == 72);
+    cx.simulate_keystrokes("escape g 1 2 shift-f3 tab");
+    view.read_with(cx, |v, cx| {
+        assert_eq!(v.tab().state.page, 24);
+        assert_eq!(v.number.read(cx).content, "24");
+    });
+    view.update(cx, |v, _| v.tab_mut().searching = true);
+    cx.simulate_keystrokes("escape g 2 f3");
+    view.read_with(cx, |v, cx| {
+        assert_eq!(v.tab().pending_hit, Some(1));
+        assert!(!v.number.read(cx).edited());
+    });
+    cx.simulate_keystrokes("backspace");
+    assert!(view.read_with(cx, |v, _| v.tab().pending_hit.is_none()));
+}
+
+#[gpui::test]
+fn tab_from_done_drawing_continues_to_find(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    cx.simulate_keystrokes("a escape up tab");
+    enter(cx);
+    view.update_in(cx, |v, w, cx| {
+        assert!(v.popup.is_none());
+        assert_eq!(v.tab().state.panel, "search");
+        assert!(v.search.read(cx).focus_handle.is_focused(w));
+    });
+}
+
+#[gpui::test]
 fn editing_page_field_commits_on_blur_and_escape_cancels(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
     cx.simulate_keystrokes("g 1 2 tab");
@@ -956,5 +989,24 @@ fn palette_arrow_keys_and_field_shortcuts_move_focus_without_scrolling(cx: &mut 
     view.update_in(cx, |v, w, cx| {
         assert!(v.popup.is_none());
         assert!(v.number.read(cx).focus_handle.is_focused(w));
+    });
+}
+
+#[gpui::test]
+fn hidden_window_waits_for_client_size(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    let initial = view.read_with(cx, |v, _| v.view);
+    // Windows reports CW_USEDEFAULT until it places the hidden window.
+    for width in [i32::MIN as f32, 0., 120.] {
+        cx.simulate_resize(size(px(width), px(width)));
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.view), initial);
+    }
+    cx.simulate_resize(size(px(860.), px(680.)));
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.view[0] + v.side, 860.);
+        assert_eq!(v.view[1] + v.top, 680.);
+        assert_eq!(v.tab_offset, 0.);
     });
 }

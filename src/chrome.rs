@@ -57,6 +57,9 @@ impl Theme {
     }
 }
 
+const TAB_ACTIONS_WIDTH: f32 = 108.;
+const MIN_TAB_WIDTH: f32 = 120.;
+
 static ADAPTIVE: LazyLock<bool> = LazyLock::new(|| {
     if !cfg!(target_os = "macos") {
         return false;
@@ -260,6 +263,7 @@ impl Viewer {
         let tab = self.tab();
         let total = tab.info.as_ref().unwrap().pages.len();
         let current = tab.state.page;
+        let number = self.number.read(cx).focus_handle.clone();
         let nav = |name, symbol, cx: &mut Context<Self>| {
             button(
                 name,
@@ -303,10 +307,10 @@ impl Viewer {
                     .px(px(9.))
                     .h(px(30.))
                     .rounded_full()
-                    .when(self.number.read(cx).focus_handle.is_focused(w), |el| {
+                    .when(number.is_focused(w), |el| {
                         el.border_1().border_color(rgb(t.accent))
                     })
-                    .on_click(cx.listener(|v, _, w, cx| v.command("pageNumber", w, cx)))
+                    .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&number, cx))
                     .child(self.number.clone()),
             )
             .child(div().text_color(rgb(t.muted)).child(format!("/  {total}")))
@@ -552,10 +556,10 @@ impl Viewer {
         bar
     }
     fn tab_bar(&mut self, width: f32, t: Theme, cx: &mut Context<Self>) -> Div {
-        let avail = width - 108.;
+        let avail = width - TAB_ACTIONS_WIDTH;
         let count = self.tabs.len() as f32;
         let each = ((avail + 4.) / count - 4.).clamp(
-            if *ADAPTIVE { 80. } else { 120. },
+            if *ADAPTIVE { 80. } else { MIN_TAB_WIDTH },
             if *ADAPTIVE { width } else { 200. },
         );
         let max = ((each + 4.) * count - 4. - avail).max(0.);
@@ -1059,6 +1063,11 @@ impl Render for Viewer {
         let width = f32::from(size.width);
         let height = f32::from(size.height);
         let t = Theme::new(self.dark);
+        // A hidden Win32 window initially reports CW_USEDEFAULT for its size.
+        // Leave the document and tab positions alone until a tab can fit.
+        if width < TAB_ACTIONS_WIDTH + MIN_TAB_WIDTH || height <= 0. {
+            return stack().id("root").size_full().bg(rgb(t.viewer));
+        }
         if self.view[0] + self.side != width {
             if !self.tab_focus.is_focused(w) {
                 self.tab_cursor = self.active;

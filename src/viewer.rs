@@ -185,7 +185,7 @@ pub struct Viewer {
     pub popup: Option<Popup>,
     pub selection: Option<Selection>,
     pub selecting: Option<crate::pages::TextDrag>,
-    pub stroke: Option<Drawing>,
+    pub stroke: Option<crate::pages::Stroke>,
     pub modal: Option<bool>,
     before_password: Option<FocusHandle>,
     pub toast: Option<String>,
@@ -225,6 +225,12 @@ impl Viewer {
             })
             .detach();
         }
+        cx.observe(&number, |v, input, cx| {
+            if input.read(cx).edited() {
+                v.tab_mut().pending_hit = None;
+            }
+        })
+        .detach();
         cx.observe_in(&search, w, |v, input, _, cx| {
             let text = input.read(cx).content.to_string();
             let tab = v.tab_mut();

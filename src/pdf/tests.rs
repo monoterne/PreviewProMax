@@ -548,6 +548,97 @@ fn legacy_items_match_pdfjs_for_spaces_empty_items_and_position_changes() {
 }
 
 #[test]
+fn legacy_item_two_tracks_transforms_and_explicit_spaces() {
+    // PDF.js 6.5.438 getTextContent({ disableNormalization: true }). Each
+    // stream has two more lines after TJ, so a misplaced split still yields
+    // valid item indices that would silently highlight the wrong word.
+    for (operators, first, saved) in [
+        (
+            "1.2 0 0 1 40 700 Tm [(First) -550 (Second)] TJ",
+            "First Second",
+            "Last",
+        ),
+        (
+            "0.8 0 0 1 40 700 Tm [(First) -650 (Second)] TJ",
+            "First",
+            "Seco",
+        ),
+        (
+            "1 0 0 1.2 40 700 Tm [(First) -650 (Second)] TJ",
+            "First",
+            "Seco",
+        ),
+        (
+            "1.2 0 0 1 0 0 cm [(First) -550 (Second)] TJ",
+            "First Second",
+            "Last",
+        ),
+        (
+            "0 1.2 -1 0 100 300 Tm [(First) -550 (Second)] TJ",
+            "First Second",
+            "Last",
+        ),
+        ("120 Tz [(First) -550 (Second)] TJ", "First", "Seco"),
+        (
+            "1.2 0 0 1 40 700 Tm 90 Tz [(First) -650 (Second)] TJ",
+            "First Second",
+            "Last",
+        ),
+        ("[(First ) 200 (Second)] TJ", "First", "Seco"),
+        ("[(First) 200 ( Second)] TJ", "First", "Seco"),
+        ("[(First) -78 (Second)] TJ", "FirstSecond", "Last"),
+        ("[(First  ) 480 (Second)] TJ", "FirstSecond", "Last"),
+        ("[(First ) 247 (Second)] TJ", "First", "Seco"),
+        ("[(First ) 249 (Second)] TJ", "FirstSecond", "Last"),
+        ("[(First ) 175 (Second)] TJ", "First Second", "Last"),
+        ("[(First ) 177 (Second)] TJ", "First", "Seco"),
+        ("90 Tz [(First ) 170 (Second)] TJ", "First", "Seco"),
+        ("120 Tz [(First ) 190 (Second)] TJ", "First Second", "Last"),
+        (
+            "1.2 0 0 1 40 700 Tm [(First ) 180 (Second)] TJ",
+            "First",
+            "Seco",
+        ),
+        (
+            "1.2 0 0 1 40 700 Tm [(First) -93 (Second)] TJ",
+            "FirstSecond",
+            "Last",
+        ),
+    ] {
+        let stream = format!(
+            "BT /F1 20 Tf 40 700 Td {operators} 0 -35 Td (Other line) Tj 0 -35 Td (Last part) Tj ET"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("spacing.pdf");
+        std::fs::write(&path, sample_text_pdf(&stream)).unwrap();
+        let (engine, events) = Engine::open(path);
+        opened(&events);
+        engine.legacy_pages([1]);
+        let text = render(&engine, &events, key(1)).text.unwrap();
+        let range = text.legacy_range(2, 0, 2, 4).unwrap();
+        assert_eq!(text.copy(range), saved, "{operators}");
+        assert_eq!(text.legacy_offsets[0].len(), first.len() + 1, "{operators}");
+    }
+}
+
+#[test]
+fn legacy_ambiguous_scaling_does_not_guess_item_indices() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ambiguous.pdf");
+    // Both Tz and Tm could explain a 1.2-wide span, with different splits.
+    let stream = "BT /F1 20 Tf 40 700 Td 120 Tz (Heading) Tj
+        100 Tz 1.2 0 0 1 40 665 Tm [(First) -550 (Second)] TJ
+        0 -35 Td (Other line) Tj 0 -35 Td (Last part) Tj ET";
+    std::fs::write(&path, sample_text_pdf(stream)).unwrap();
+    let (engine, events) = Engine::open(path);
+    opened(&events);
+    engine.legacy_pages([1]);
+    let text = render(&engine, &events, key(1)).text.unwrap();
+    assert!(text.legacy_range(3, 0, 3, 4).is_none());
+    assert_eq!(text.copy(0..7), "Heading");
+}
+
+#[test]
 fn legacy_scaled_text_keeps_the_highlight_on_the_third_line() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("scaled.pdf");
@@ -603,6 +694,7 @@ fn legacy_offsets_are_utf16_not_bytes_or_glyph_counts() {
             .chars()
             .map(|ch| Glyph {
                 ch,
+                space_before: false,
                 rect: [0.; 4],
                 line: 0,
             })
@@ -839,5 +931,35 @@ fn markup_follows_the_intrinsic_text_direction_after_reopening() {
         assert_eq!(mark.directions, [90]);
         let [left, top, right, bottom] = mark.rects[0];
         assert!(bottom - top > right - left);
+    }
+}
+
+#[test]
+fn find_and_copy_respect_positioned_word_gaps_without_shifting_ranges() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("word-gap.pdf");
+    std::fs::write(
+        &path,
+        sample_text_pdf("BT /F1 20 Tf 40 700 Td [(First) -130 (Second)] TJ ET"),
+    )
+    .unwrap();
+    let (engine, events) = Engine::open(path);
+    opened(&events);
+    let text = render(&engine, &events, key(1)).text.unwrap();
+    for (id, query, expected) in [
+        (1, "First Second", 1),
+        (2, "FirstSecond", 0),
+        (3, "Second", 1),
+    ] {
+        engine.find(id, query.into());
+        let Event::Found(_, hits) = next(&events) else {
+            panic!("expected search results")
+        };
+        assert_eq!(hits.len(), expected, "{query}");
+        for hit in hits {
+            assert_eq!(text.copy(hit.range.clone()), query);
+            assert_eq!(hit.rects, text.rects(hit.range));
+            assert_eq!(&hit.snippet[hit.matched], query);
+        }
     }
 }

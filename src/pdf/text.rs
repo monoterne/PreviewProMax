@@ -12,6 +12,9 @@ use unicode_normalization::{
 #[derive(Clone, Debug)]
 pub struct Glyph {
     pub ch: char,
+    // Preserve glyph indices for selection and stored markup. A positioning
+    // gap can separate words without contributing a character of its own.
+    pub(crate) space_before: bool,
     pub rect: [f32; 4],
     pub line: usize,
 }
@@ -45,6 +48,7 @@ impl PageText {
         for block in text.blocks() {
             for row in block.lines() {
                 let line = directions.len();
+                let mut previous = None;
                 for glyph in row.chars() {
                     if let Some(ch) = glyph.char() {
                         let quad = glyph.quad();
@@ -59,8 +63,17 @@ impl PageText {
                                 0
                             });
                         }
+                        let space_before = !ch.is_whitespace()
+                            && previous.is_some_and(|(origin, advance, em)| {
+                                let (gap, rise) =
+                                    super::legacy::spacing(origin, advance, em, glyph.origin());
+                                gap > 0.102 && rise <= 0.25
+                            });
+                        previous = (!ch.is_whitespace())
+                            .then(|| (glyph.origin(), quad.ur - quad.ul, glyph.size()));
                         glyphs.push(Glyph {
                             ch,
+                            space_before,
                             rect: normalized(Rect::from(quad), bounds),
                             line,
                         });
@@ -81,6 +94,8 @@ impl PageText {
         for glyph in self.glyphs.get(range).unwrap_or_default() {
             if previous.is_some_and(|line| glyph.line != line) {
                 text.push('\n');
+            } else if previous.is_some() && glyph.space_before {
+                text.push(' ');
             }
             text.push(glyph.ch);
             previous = Some(glyph.line);
@@ -166,7 +181,11 @@ impl Hit {
         let mut matched = 0..0;
         let mut previous = text.glyphs[start].line;
         for (index, glyph) in text.glyphs.iter().enumerate().take(end).skip(start) {
-            if (previous != glyph.line || glyph.ch.is_whitespace()) && !snippet.ends_with(' ') {
+            if (previous != glyph.line
+                || (index > start && glyph.space_before)
+                || glyph.ch.is_whitespace())
+                && !snippet.ends_with(' ')
+            {
                 snippet.push(' ');
             }
             if index == range.start {
@@ -269,6 +288,8 @@ impl Folded {
                         '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' => {}
                         _ => folded.push(' ', index),
                     }
+                } else if glyph.space_before {
+                    folded.push(' ', index);
                 }
             }
             folded.push(glyph.ch, index);
