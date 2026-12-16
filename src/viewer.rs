@@ -34,6 +34,10 @@ impl PageImages {
         self.light.clone()
     }
 
+    pub fn background(dark: bool) -> Rgba {
+        rgb(if dark { 0x232428 } else { 0xffffff })
+    }
+
     // MuPDF already decoded the frame. Paint it through GPUI's image atlas
     // so the linker can drop the generic image decoders.
     pub fn render(&self, dark: bool, fit: ObjectFit) -> Canvas<()> {
@@ -46,6 +50,7 @@ impl PageImages {
                 if let Err(error) =
                     window.paint_image(bounds, dest, Default::default(), image, 0, false)
                 {
+                    window.paint_quad(fill(bounds, Self::background(dark)));
                     eprintln!("Unable to paint PDF image: {error}");
                 }
             },

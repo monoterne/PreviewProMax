@@ -1470,7 +1470,7 @@ impl Render for Viewer {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(rgb(t.viewer))
+            .when(self.tab().info.is_none(), |root| root.bg(rgb(t.viewer)))
             .text_size(px(13.))
             .line_height(px(18.))
             .text_color(rgb(t.text))
@@ -1525,8 +1525,8 @@ impl Render for Viewer {
             );
         {
             root = root
-                .child(self.toolbar(width, t, w, cx))
-                .child(self.tab_bar(width, t, w, cx));
+                .child(self.toolbar(width, t, w, cx).bg(rgb(t.viewer)))
+                .child(self.tab_bar(width, t, w, cx).bg(rgb(t.viewer)));
             let (side, view) = (self.side, self.view);
             let mut content = row().w_full().h(px(view[1])).gap(px(0.)).overflow_hidden();
             if self.tab().info.is_some() {

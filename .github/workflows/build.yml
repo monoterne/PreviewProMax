@@ -90,6 +90,9 @@ jobs:
           metal=$(swift -e 'import Metal; print(MTLCreateSystemDefaultDevice() != nil)')
           if [[ "$metal" == true ]]; then
             cargo xtask test-native "$exe"
+            if [[ "${{ matrix.target }}" == mac-adaptive ]]; then
+              cargo test --locked --features visual --bin preview-pro-max visual:: -- --test-threads=1
+            fi
           else
             echo "::warning::This host has no Metal device. Exercise window rendering separately on hardware."
             "$exe" --smoke-test

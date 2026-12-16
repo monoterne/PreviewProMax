@@ -304,6 +304,37 @@ fn viewer() -> Result<()> {
 }
 
 #[test]
+fn scrolling_keeps_the_gap_and_both_page_shadows() -> Result<()> {
+    for (scale, dark) in [(1, false), (2, true)] {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("1.pdf"), smoke::PDF)?;
+        let mut capture = Capture::open(dir.path(), 1320, scale, dark)?;
+        capture.wait(|v| v.tab().image(1, false).is_some())?;
+        capture.window.update(&mut capture.app, |v, _, cx| {
+            let t = v.tab();
+            let bottom = t.layout.page(1, &t.state).at([0., 1.])[1];
+            v.scroll(0., bottom - 300.25, cx);
+        })?;
+        capture.wait(|v| v.tab().image(2, false).is_some())?;
+        let image = capture.frame(220)?;
+        let [x, y] = capture.page_point(1, [0.5, 1.])?;
+        let margin = Theme::new(dark).viewer;
+        assert_eq!(capture.pixel(&image, [x, y + 12.]), margin);
+        for offset in [2., 22.] {
+            let shadow = capture.pixel(&image, [x, y + offset]);
+            assert!(shadow > 0 && shadow < margin);
+        }
+        for offset in [-5., 29.] {
+            assert_eq!(
+                capture.pixel(&image, [x, y + offset]),
+                if dark { 0x232428 } else { 0xffffff }
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn tabs_resize_from_their_current_edges_on_open_and_close() -> Result<()> {
     for (width, dark) in [(760, false), (1320, true)] {
         let dir = tempfile::tempdir()?;

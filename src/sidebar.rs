@@ -4,7 +4,7 @@ use crate::{
     layout::thumbnail,
     pages::scrollbar,
     pdf::{Hit, Outline},
-    viewer::{Tab, Viewer},
+    viewer::{PageImages, Tab, Viewer},
 };
 use gpui::{prelude::*, *};
 
@@ -397,7 +397,7 @@ fn page_panel(
             .w(px(w + 2.))
             .h(px(h + 2.))
             .flex_none()
-            .bg(rgb(if dark_paper { 0x232428 } else { 0xffffff }))
+            .bg(PageImages::background(dark_paper))
             .shadow(theme.control_shadow())
             .overflow_hidden()
             .border_1()

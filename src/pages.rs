@@ -13,7 +13,7 @@ use crate::{
     viewer::{Operation, PageImages, Selection, Tab, Tool, Viewer},
 };
 use gpui::{prelude::*, *};
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 pub struct TextDrag {
     start: (usize, usize),
@@ -190,6 +190,44 @@ impl Tab {
         self.engine.as_ref().unwrap().request(missing);
         self.wanted = wanted;
     }
+}
+
+// MuPDF fills every page with opaque pixels. A gap gets the shadows of
+// both adjoining pages, while each side margin gets only its own shadow.
+fn paint_margins(view: Bounds<Pixels>, pages: &[Bounds<Pixels>], theme: Theme, w: &mut Window) {
+    let shadows = theme.page_shadow();
+    let mut paint = |a, b, adjacent: [Option<Bounds<Pixels>>; 2]| {
+        let bounds = Bounds::from_corners(a, b).intersect(&view);
+        if bounds.is_empty() {
+            return;
+        }
+        w.paint_quad(fill(bounds, rgb(theme.viewer)));
+        w.with_content_mask(Some(ContentMask { bounds }), |w| {
+            for paper in adjacent.into_iter().flatten() {
+                w.paint_drop_shadows(paper, Default::default(), &shadows);
+            }
+        });
+    };
+    let mut top = view.top();
+    let mut previous = None;
+    for &p in pages {
+        let left = point(view.left(), p.top());
+        let right = point(view.right(), p.bottom());
+        paint(
+            point(view.left(), top),
+            point(view.right(), p.top()),
+            [previous, Some(p)],
+        );
+        paint(left, p.bottom_left(), [Some(p), None]);
+        paint(p.top_right(), right, [Some(p), None]);
+        top = p.bottom();
+        previous = Some(p);
+    }
+    paint(
+        point(view.left(), top),
+        view.bottom_right(),
+        [previous, None],
+    );
 }
 
 impl Viewer {
@@ -474,13 +512,19 @@ impl Viewer {
         let pinch = w.use_keyed_state(("pinch", t.id as usize), cx, |_, _| None::<ZoomAnchor>);
         let drag = cx.listener(|v, e: &MouseMoveEvent, w, cx| v.drag(e.position, w, cx));
         let release = cx.listener(Self::finish_drag);
+        // Use GPUI's final, pixel-aligned rectangles for the background too.
+        let paper = Rc::new(Cell::new(Vec::new()));
+        let measured = paper.clone();
+        let mut sheets = div()
+            .absolute()
+            .inset_0()
+            .on_children_prepainted(move |pages, _, _| measured.set(pages));
         let mut container = div()
             .id("viewer")
             .relative()
             .overflow_hidden()
             .w(px(view[0]))
             .h(px(view[1]))
-            .bg(rgb(theme.viewer))
             // A click that commits a page number still targets the old page.
             .capture_any_mouse_down(cx.listener(|v, e: &MouseDownEvent, w, cx| {
                 if e.button == MouseButton::Left && v.number.read(cx).edited() {
@@ -505,7 +549,8 @@ impl Viewer {
             .child(
                 canvas(
                     |_, _, _| (),
-                    move |_, _, w, _| {
+                    move |bounds, _, w, _| {
+                        paint_margins(bounds, &paper.take(), theme, w);
                         w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
                             if phase.capture() && e.dragging() {
                                 drag(e, w, cx);
@@ -575,8 +620,9 @@ impl Viewer {
                 .w(px(p.w))
                 .h(px(p.h))
                 .overflow_hidden()
-                .shadow(theme.page_shadow())
-                .bg(rgb(if dark { 0x232428 } else { 0xffffff }))
+                .when(displayed.image.is_none(), |page| {
+                    page.bg(PageImages::background(dark))
+                })
                 .when(!t.holding, |page| {
                     let frame = self.page_frame(n, w);
                     page.on_mouse_down(
@@ -634,7 +680,7 @@ impl Viewer {
                     );
                 }
             }
-            container = container.child(page.child(overlay(
+            sheets = sheets.child(page.child(overlay(
                 n,
                 displayed.rotation,
                 self.edits(),
@@ -655,6 +701,7 @@ impl Viewer {
                     .child(n.to_string()),
             );
         }
+        container = container.child(sheets);
         // Avoid intercepting the last few pixels of a selection or drawing.
         if self.selecting.is_none() && self.stroke.is_none() {
             let max = t.layout.max_scroll();
