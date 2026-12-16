@@ -41,6 +41,7 @@ pub struct Tab {
     pub failed: HashSet<RenderKey>,
     pub text: HashMap<usize, PageText>,
     pub links: HashMap<usize, Vec<Link>>,
+    pub link_focus: HashMap<usize, Vec<FocusHandle>>,
 }
 impl Tab {
     pub fn name(&self) -> String {
@@ -69,6 +70,7 @@ impl Tab {
         self.wanted.clear();
         self.text.clear();
         self.links.clear();
+        self.link_focus.clear();
         self.failed.clear();
     }
     fn cancel_copy(&mut self) {
@@ -722,6 +724,9 @@ impl Viewer {
             }
             Event::Found(generation, hits) if generation == tab.query_id => {
                 tab.hit_rows = crate::sidebar::HitRows::new(&hits);
+                if active && self.side > 0. {
+                    crate::sidebar::resize_results(tab, self.side, self.view[1]);
+                }
                 tab.hits = hits;
                 tab.searching = false;
                 tab.state.selected = tab.state.selected.filter(|i| *i < tab.hits.len());
@@ -750,6 +755,10 @@ impl Viewer {
                             history.refresh_legacy(tab, Some(r.key));
                         }
                     }
+                    tab.link_focus
+                        .entry(page)
+                        .or_default()
+                        .resize_with(r.links.len(), || cx.focus_handle().tab_stop(true));
                     tab.links.insert(page, r.links);
                 }
                 let Some(buffer) = image::RgbaImage::from_raw(r.width, r.height, r.bgra) else {

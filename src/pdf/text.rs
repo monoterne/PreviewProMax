@@ -1,5 +1,5 @@
-use super::{Event, document::normalized};
-use crate::annotations::{Markup, Style};
+use super::{Event, MarkupResult, document::normalized};
+use crate::annotations::{Markup, Removal, Style};
 use anyhow::Result;
 use mupdf::{Page, Rect, TextPageFlags, pdf::PdfDocument};
 use regex::Regex;
@@ -393,6 +393,7 @@ impl Search {
 pub(super) enum Output {
     Copy(String),
     Markup(Style, Vec<Markup>),
+    Remove([bool; 2], Removal),
 }
 
 pub(super) struct Selection {
@@ -415,39 +416,48 @@ impl Selection {
     pub fn step(&mut self, document: &PdfDocument, page_count: usize) -> Result<bool> {
         let (page, start) = self.next;
         anyhow::ensure!(page > 0 && self.end.0 <= page_count, "Invalid page range");
-        let text = PageText::extract(&document.load_page((page - 1) as i32)?)?;
         let last = page == self.end.0;
+        let legacy = matches!(&self.output, Output::Remove(legacy, _) if legacy[usize::from(last)]);
+        let text = PageText::read(&document.load_page((page - 1) as i32)?, legacy)?;
         let end = if last {
             self.end.1.saturating_add(1).min(text.glyphs.len())
         } else {
             text.glyphs.len()
         };
-        if start < end {
-            match &mut self.output {
-                Output::Copy(value) => {
-                    if !value.is_empty() {
-                        value.push('\n');
-                    }
-                    value.push_str(&text.copy(start..end));
+        self.next = (page + 1, 0);
+        match &mut self.output {
+            Output::Remove(_, removal) => {
+                removal.endpoint(page, text, start..end);
+                self.next = (self.end.0, 0);
+            }
+            _ if start >= end => {}
+            Output::Copy(value) => {
+                if !value.is_empty() {
+                    value.push('\n');
                 }
-                Output::Markup(style, marks) => {
-                    let mark = Markup::from_text(page, *style, &text, start..end);
-                    if !mark.rects.is_empty() {
-                        marks.push(mark);
-                    }
+                value.push_str(&text.copy(start..end));
+            }
+            Output::Markup(style, marks) => {
+                let mark = Markup::from_text(page, *style, &text, start..end);
+                if !mark.rects.is_empty() {
+                    marks.push(mark);
                 }
             }
         }
-        self.next = (page + 1, 0);
         Ok(last)
     }
 
     pub fn finish(self, result: Result<bool>) -> Event {
         match (self.output, result) {
             (Output::Copy(value), Ok(_)) => Event::Copied(self.id, value),
-            (Output::Markup(_, marks), Ok(_)) => Event::Markup(self.id, marks),
+            (Output::Markup(_, marks), Ok(_)) => Event::Markup(self.id, MarkupResult::Add(marks)),
+            (Output::Remove(_, removal), Ok(_)) => {
+                Event::Markup(self.id, MarkupResult::Remove(removal))
+            }
             (Output::Copy(_), Err(error)) => Event::CopyFailed(self.id, error.to_string()),
-            (Output::Markup(..), Err(error)) => Event::MarkupFailed(self.id, error.to_string()),
+            (Output::Markup(..) | Output::Remove(..), Err(error)) => {
+                Event::MarkupFailed(self.id, error.to_string())
+            }
         }
     }
 }

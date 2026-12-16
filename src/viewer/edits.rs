@@ -4,6 +4,7 @@ use super::{Annotations, Drawing, Event, RenderKey, Selection, Tab, Viewer};
 use crate::{
     annotations::{Markup, Style},
     i18n::tr,
+    pdf::MarkupResult,
 };
 use gpui::{Context, Window};
 use std::collections::{HashSet, VecDeque};
@@ -107,12 +108,13 @@ impl History {
             let wrote = match op {
                 Operation::Resolve(selection, style) => {
                     self.owner = tab.id;
-                    tab.engine.as_ref().unwrap().markup(
-                        tab.id,
-                        selection.start,
-                        selection.end,
-                        style.unwrap_or_default(),
-                    );
+                    let engine = tab.engine.as_ref().unwrap();
+                    if let Some(style) = style {
+                        engine.markup(tab.id, selection.start, selection.end, style);
+                    } else {
+                        self.sync(tab)?;
+                        engine.remove_markup(tab.id, selection.start, selection.end);
+                    }
                     self.pending.push_front(op);
                     break;
                 }
@@ -146,13 +148,16 @@ impl History {
     pub(super) fn resolved(
         &mut self,
         tab: &Tab,
-        items: Vec<Markup>,
+        result: MarkupResult,
     ) -> anyhow::Result<Option<&'static str>> {
         let Some(Operation::Resolve(_, style)) = self.pending.pop_front() else {
             anyhow::bail!("unexpected selection result")
         };
-        self.pending
-            .push_front(Operation::Mark(items, style.is_none()));
+        self.wrote |= match (style, result) {
+            (Some(_), MarkupResult::Add(items)) => self.annotations.mark(items)?,
+            (None, MarkupResult::Remove(selection)) => self.annotations.remove_pages(selection)?,
+            _ => anyhow::bail!("wrong selection result"),
+        };
         self.advance(tab)
     }
 }
@@ -279,19 +284,25 @@ mod tests {
     use crate::viewer::tests::{mount, wait};
     use gpui::TestAppContext;
 
-    fn imported_underline(v: &Viewer) -> Annotations {
+    fn imported_marks(v: &Viewer, data: &str) -> Annotations {
         // Seed the isolated profile with the unresolved geometry left by import.
         let key = &v.tab().info.as_ref().unwrap().fingerprint;
         let db =
             rusqlite::Connection::open(v.store.directory().join("annotations.sqlite3")).unwrap();
-        let data = r#"{"drawings":[],"markup":[{"page":24,"style":"underline","rects":[],
-            "legacy":{"startItem":0,"startOffset":0,"endItem":0,"endOffset":4}}]}"#;
         db.execute(
             "INSERT INTO documents(fingerprint, revision, data) VALUES (?1, 1, ?2)",
             rusqlite::params![key, data],
         )
         .unwrap();
         Annotations::open(&v.store, key).unwrap()
+    }
+
+    fn imported_underline(v: &Viewer) -> Annotations {
+        imported_marks(
+            v,
+            r#"{"drawings":[],"markup":[{"page":24,"style":"underline","rects":[],
+            "legacy":{"startItem":0,"startOffset":0,"endItem":0,"endOffset":4}}]}"#,
+        )
     }
 
     fn assert_underline(v: &Viewer) {
@@ -340,6 +351,66 @@ mod tests {
             });
             view.read_with(cx, |v, _| assert_underline(v));
         }
+    }
+
+    #[gpui::test]
+    fn remove_selection_covers_unseen_imports_and_only_overlapping_endpoints(
+        cx: &mut TestAppContext,
+    ) {
+        let (_dir, view, cx) = mount(cx);
+        view.update_in(cx, |v, w, cx| {
+            // Page 24 hasn't been rendered. It has two imported marks
+            // on "Page 24", one touching the selection and one outside it.
+            let data = r#"{"drawings":[],"markup":[
+                {"page":1,"style":"underline","rects":[],
+                 "legacy":{"startItem":0,"startOffset":0,"endItem":0,"endOffset":4}},
+                {"page":12,"style":"underline","rects":[],
+                 "legacy":{"startItem":0,"startOffset":0,"endItem":0,"endOffset":4}},
+                {"page":24,"style":"underline","rects":[],
+                 "legacy":{"startItem":0,"startOffset":0,"endItem":0,"endOffset":4}},
+                {"page":24,"style":"strike","rects":[],
+                 "legacy":{"startItem":0,"startOffset":5,"endItem":0,"endOffset":7}}
+            ]}"#;
+            imported_marks(v, data);
+            v.sync(w, cx);
+            assert!(!v.tab().text.contains_key(&12));
+            assert!(!v.tab().text.contains_key(&24));
+            // A reversed drag, inclusive of the first four glyphs on page 24.
+            v.selection = Some(Selection {
+                start: (24, 3),
+                end: (1, 4),
+            });
+        });
+        cx.simulate_keystrokes("shift-backspace");
+        wait(&view, cx, "remove selection", |v| {
+            v.selection.is_none() && v.histories.values().all(|h| !h.saving())
+        });
+        let saved = view.update_in(cx, |v, w, cx| {
+            let key = v.tab().info.as_ref().unwrap().fingerprint.clone();
+            let saved = Annotations::open(&v.store, &key).unwrap();
+            let marks = saved.markup();
+            assert_eq!(marks.len(), 2);
+            assert_eq!(marks[0].page, 1);
+            assert_eq!((marks[1].page, marks[1].style), (24, Style::Strike));
+            assert!(!v.tab().text.contains_key(&12));
+            v.go(12, None, w, cx);
+            saved
+        });
+        wait(&view, cx, "visit middle page", |v| {
+            v.tab().text.contains_key(&12)
+        });
+        view.update_in(cx, |v, w, cx| {
+            assert_eq!(v.edits().unwrap().markup(), saved.markup());
+            v.command("undo", w, cx);
+            let marks = v.edits().unwrap().markup();
+            assert_eq!(marks.len(), 4);
+            assert_eq!(marks[1].page, 12);
+            assert_eq!(marks[1].range, Some(0..4));
+            assert!(marks.iter().all(|m| m.legacy.is_some()));
+            assert!(!v.edits().unwrap().can_undo());
+            v.command("redo", w, cx);
+            assert_eq!(v.edits().unwrap().markup(), saved.markup());
+        });
     }
 
     #[gpui::test]

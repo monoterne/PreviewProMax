@@ -339,6 +339,38 @@ impl Viewer {
         })
     }
 
+    fn drawing_control(&self, button: Stateful<Div>, t: Theme, cx: &mut Context<Self>) -> Div {
+        let label = self
+            .tool_name()
+            .map(|name| tr("activeDrawingTool").replace("{tool}", tr(name)))
+            .unwrap_or_else(|| tr("drawingTools").into());
+        let control = row().relative().child(
+            button
+                .track_focus(&self.tools_button)
+                .aria_label(label.clone())
+                .tooltip(tooltip("drawingTools", label, t)),
+        );
+        if self.popup.is_none() || self.modal.is_some() {
+            return control;
+        }
+        // Both the toggle and the deferred panel belong to the palette.
+        // Outside clicks still reach their target.
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(None));
+        let panel = bounds.clone();
+        control
+            .child(deferred(self.popup(t, cx)))
+            .on_children_prepainted(move |children, _, _| {
+                panel.set(children.get(1).copied());
+            })
+            .on_mouse_down_out(cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                if !bounds.get().is_some_and(|b| b.contains(&e.position)) {
+                    v.popup = None;
+                    w.focus(&v.focus, cx);
+                    cx.notify();
+                }
+            }))
+    }
+
     fn toolbar(&self, width: f32, t: Theme, w: &Window, cx: &mut Context<Self>) -> Div {
         let tab = self.tab();
         let doc = tab.info.is_some();
@@ -460,37 +492,17 @@ impl Viewer {
                     .top(px(8.))
                     .when(doc, |el| {
                         el.child(swatch)
-                            .child(
-                                row()
-                                    .relative()
-                                    .child(
-                                        control(
-                                            "drawingTools",
-                                            tool,
-                                            self.popup.is_some() || self.tool.is_some(),
-                                            true,
-                                            cx,
-                                        )
-                                        .track_focus(&self.tools_button)
-                                        .map(|el| {
-                                            let label = self
-                                                .tool_name()
-                                                .map(|name| {
-                                                    tr("activeDrawingTool")
-                                                        .replace("{tool}", tr(name))
-                                                })
-                                                .unwrap_or_else(|| tr("drawingTools").into());
-                                            el.aria_label(label.clone()).tooltip(tooltip(
-                                                "drawingTools",
-                                                label,
-                                                t,
-                                            ))
-                                        }),
-                                    )
-                                    .when(self.popup.is_some() && self.modal.is_none(), |el| {
-                                        el.child(deferred(self.popup(t, cx)))
-                                    }),
-                            )
+                            .child(self.drawing_control(
+                                control(
+                                    "drawingTools",
+                                    tool,
+                                    self.popup.is_some() || self.tool.is_some(),
+                                    true,
+                                    cx,
+                                ),
+                                t,
+                                cx,
+                            ))
                             .child(control(
                                 "find",
                                 "search",
@@ -581,6 +593,13 @@ impl Viewer {
             .on_scroll(cx.listener(move |v, e: &ScrollEvent, _, cx| {
                 let p = e.delta.pixel_delta(px(40.));
                 v.tab_offset = (v.tab_offset - f32::from(p.x + p.y)).clamp(0., max);
+                // Keep a keyboard stop on the visible strip without activating the tab.
+                let first = (v.tab_offset / (each + 4.)).ceil() as usize;
+                let last = ((v.tab_offset + avail - each) / (each + 4.)).floor() as usize;
+                v.tab_cursor = v
+                    .tab_cursor
+                    .clamp(first, last.max(first))
+                    .min(v.tabs.len() - 1);
                 cx.notify();
             }));
         for (i, tab) in self.tabs.iter().enumerate() {
@@ -1082,9 +1101,8 @@ impl Render for Viewer {
             }
             cx.stop_propagation();
             let paths = files.update(cx, |files, _| std::mem::take(files));
-            if v.modal.is_none() {
-                v.open_paths(paths, w, cx);
-            }
+            // The window's open queue waits for any pending password prompt.
+            v.open_paths(paths, w, cx);
         });
         root = root
             .on_drag_move(move |event: &DragMoveEvent<ExternalPaths>, _, cx| {
@@ -1134,23 +1152,6 @@ impl Render for Viewer {
                 content = content.child(self.welcome(t, cx));
             }
             root = root.child(content);
-            if self.popup.is_some() {
-                root = root.child(
-                    div()
-                        .id("dismiss")
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|v, _, w, cx| {
-                                v.popup = None;
-                                w.focus(&v.focus, cx);
-                                cx.notify();
-                            }),
-                        ),
-                );
-            }
         }
         if let Some(wrong) = self.modal {
             root = root.child(self.dialog(t, wrong, cx));

@@ -112,7 +112,21 @@ fn find_focus_wrapping_and_tab_restoration(cx: &mut TestAppContext) {
     assert!(view.read_with(cx, |v, _| v.tool.is_none() && v.popup.is_none()));
     cx.simulate_keystrokes("enter");
     assert_eq!(view.read_with(cx, |v, _| v.tab().state.selected), Some(0));
-    cx.simulate_keystrokes("shift-enter");
+    for key in ["f3", "alt-f3", "ctrl-f3", "cmd-f3"] {
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held: key == "f3",
+            prefer_character_input: false,
+        });
+        assert_eq!(
+            view.read_with(cx, |v, _| v.tab().state.selected),
+            Some(0),
+            "{key}"
+        );
+    }
+    cx.simulate_keystrokes("f3");
+    assert_eq!(view.read_with(cx, |v, _| v.tab().state.selected), Some(1));
+    cx.simulate_keystrokes("shift-f3 shift-enter");
     assert_eq!(view.read_with(cx, |v, _| v.tab().state.selected), Some(71));
     wait(&view, cx, "Find scroll", |v| {
         v.tab().image(24, false).is_some()
@@ -230,7 +244,7 @@ fn invalid_files_and_canceled_passwords_keep_the_active_pdf(cx: &mut TestAppCont
         assert!(v.search.read(cx).focus_handle.is_focused(w));
         assert_eq!(v.search.read(cx).content, "abe");
         assert!(v.tool.is_none());
-        v.open_paths(vec![encrypted], w, cx);
+        v.open_paths(vec![encrypted.clone()], w, cx);
     });
     wait(&view, cx, "password prompt", |v| v.modal == Some(false));
     primary(cx, "o");
@@ -247,6 +261,30 @@ fn invalid_files_and_canceled_passwords_keep_the_active_pdf(cx: &mut TestAppCont
         assert_eq!(v.tabs.len(), 1);
         assert_eq!(v.tab().id, original);
         assert!(v.tab().image(1, false).is_some());
+        v.open_paths(vec![encrypted], w, cx);
+    });
+
+    use gpui::{ExternalPaths, FileDropEvent};
+    wait(&view, cx, "second password prompt", |v| {
+        v.modal == Some(false)
+    });
+    let dropped = dir.path().join("dropped.pdf");
+    std::fs::write(&dropped, PDF).unwrap();
+    let position = point(px(420.), px(300.));
+    cx.simulate_event(FileDropEvent::Entered {
+        position,
+        paths: ExternalPaths(vec![dropped.clone()].into()),
+    });
+    cx.simulate_event(FileDropEvent::Submit { position });
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.modal, Some(false));
+        assert_eq!(v.tabs.len(), 1);
+    });
+    cx.simulate_keystrokes("escape");
+    wait(&view, cx, "dropped document", |v| v.pending.is_none());
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.tabs.len(), 2);
+        assert_eq!(v.tab().state.path, dropped);
     });
 }
 
@@ -432,6 +470,43 @@ fn roving_focus_reveals_tabs_before_activation(cx: &mut TestAppContext) {
         assert!(v.tab_offset > 0.);
         assert_eq!(v.tab().state.page, 1);
     });
+    cx.simulate_event(gpui::ScrollEvent {
+        position: point(px(120.), px(104.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(20000.), px(0.))),
+        ..Default::default()
+    });
+    view.update_in(cx, |v, w, _| {
+        assert_eq!(v.tab_offset, 0.);
+        assert_eq!(v.active, 0);
+        assert!(v.tab_cursor < 9 && v.tab_focus.is_focused(w));
+    });
+    cx.simulate_keystrokes("right");
+    enter(cx);
+    view.read_with(cx, |v, _| assert_eq!(v.active, v.tab_cursor));
+}
+
+#[gpui::test]
+fn keyboard_reveals_links_outside_the_visible_part_of_a_page(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    view.update(cx, |v, cx| {
+        let tab = v.tab_mut();
+        let links = tab.links.get_mut(&1).unwrap();
+        links.retain(|l| l.target == crate::pdf::Target::Page(12));
+        let mut hidden = links[0].clone();
+        hidden.rect = [0.1, 0.93, 0.4, 0.96];
+        hidden.target = crate::pdf::Target::Page(20);
+        links.push(hidden);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("shift-tab");
+    view.read_with(cx, |v, _| {
+        let t = v.tab();
+        let [_, y] = t.layout.page(1, &t.state).at([0.4, 0.96]);
+        assert!(y > 0. && y <= v.view[1]);
+    });
+    enter(cx);
+    assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 20);
 }
 
 #[gpui::test]
@@ -453,6 +528,21 @@ fn blank_paper_and_cancelled_link_click_do_nothing(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 1);
     cx.simulate_click(link, Modifiers::none());
     assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 12);
+}
+
+#[gpui::test]
+fn dismiss_palette_and_activate_the_clicked_control(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    let dark = view.read_with(cx, |v, _| v.dark);
+    cx.simulate_keystrokes("a");
+    cx.simulate_click(point(px(820.), px(24.)), Modifiers::none());
+    view.read_with(cx, |v, _| {
+        assert!(v.popup.is_none());
+        assert_ne!(v.dark, dark);
+    });
+    cx.simulate_keystrokes("a");
+    cx.simulate_click(point(px(712.), px(24.)), Modifiers::none());
+    assert!(view.read_with(cx, |v, _| v.popup.is_none()));
 }
 
 #[gpui::test]
@@ -709,7 +799,14 @@ fn same_tab_keeps_selection_and_highlight_shortcut_disarms_eraser(cx: &mut TestA
     cx.simulate_keystrokes("escape p 1");
     let pt = location(&view, cx, [0.3, 0.2]);
     cx.simulate_click(pt, Modifiers::none());
-    cx.simulate_keystrokes("e shift-y escape");
+    cx.simulate_keystrokes("e shift-y");
+    view.read_with(cx, |v, _| {
+        assert!(v.popup.is_none() && v.tool.is_none());
+        assert_eq!(v.color, Some(COLORS[3]));
+    });
+    cx.simulate_keystrokes("m");
+    assert!(view.read_with(cx, |v, _| v.popup == Some(super::Popup::Markup)));
+    cx.simulate_keystrokes("escape");
     cx.simulate_click(pt, Modifiers::none());
     view.read_with(cx, |v, _| {
         assert!(v.tool.is_none());

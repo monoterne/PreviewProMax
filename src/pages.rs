@@ -83,6 +83,7 @@ impl Tab {
         let retained = |n: &usize| wanted.iter().any(|k| !k.thumbnail && k.page == *n);
         self.text.retain(|n, _| retained(n));
         self.links.retain(|n, _| retained(n));
+        self.link_focus.retain(|n, _| retained(n));
         let missing = wanted
             .iter()
             .copied()
@@ -108,6 +109,36 @@ impl Viewer {
         }
         self.changed(cx);
     }
+    pub(crate) fn reveal_focused_link(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let height = self.view[1];
+        let t = self.tab_mut();
+        for n in t.layout.visible(&t.state) {
+            let Some(i) = t
+                .link_focus
+                .get(&n)
+                .and_then(|handles| handles.iter().position(|f| f.is_focused(w)))
+            else {
+                continue;
+            };
+            let Some(link) = t.links.get(&n).and_then(|links| links.get(i)) else {
+                return;
+            };
+            let p = t.layout.page(n, &t.state);
+            let [x, y, r, b] = link.rect;
+            let visible = |at| {
+                let [x, y] = p.at(rotate(at, t.state.rotation));
+                (0.0..=t.layout.viewport[0]).contains(&x) && (0.0..=height).contains(&y)
+            };
+            if !visible([x, y]) || !visible([r, b]) {
+                t.pending_hit = None;
+                t.layout.reveal_match(&mut t.state, n, link.rect);
+                sidebar::reveal_thumbnail(t, height);
+                self.changed(cx);
+            }
+            return;
+        }
+    }
+
     fn local(&self, pos: Point<Pixels>) -> [f32; 2] {
         [f32::from(pos.x) - self.side, f32::from(pos.y) - self.top]
     }
@@ -316,6 +347,17 @@ impl Viewer {
             .w(px(view[0]))
             .h(px(view[1]))
             .bg(rgb(theme.viewer))
+            // A click that commits a page number still targets the old page.
+            .capture_any_mouse_down(cx.listener(|v, e: &MouseDownEvent, w, cx| {
+                if e.button == MouseButton::Left && v.number.read(cx).edited() {
+                    let top = v.tab().state.top;
+                    w.focus(&v.focus, cx);
+                    v.commit_number(w, cx);
+                    if v.tab().state.top != top {
+                        cx.stop_propagation();
+                    }
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|v, _, w, cx| {
@@ -424,6 +466,13 @@ impl Viewer {
                     let [x, y, r, b] = link.rect;
                     let a = rotate([x, y], t.state.rotation);
                     let b = rotate([r, b], t.state.rotation);
+                    let left = a[0].min(b[0]) * p.w;
+                    let top = a[1].min(b[1]) * p.h;
+                    let width = (a[0] - b[0]).abs() * p.w;
+                    let height = (a[1] - b[1]).abs() * p.h;
+                    if width == 0. || height == 0. {
+                        continue;
+                    }
                     let target = link.target.clone();
                     let position = link.position;
                     let label = match &target {
@@ -436,13 +485,12 @@ impl Viewer {
                             .role(Role::Link)
                             .aria_label(format!("{} · {label}", tr("pdfLink")))
                             .absolute()
-                            .left(px(a[0].min(b[0]) * p.w))
-                            .top(px(a[1].min(b[1]) * p.h))
-                            .w(px((a[0] - b[0]).abs() * p.w))
-                            .h(px((a[1] - b[1]).abs() * p.h))
+                            .left(px(left))
+                            .top(px(top))
+                            .w(px(width))
+                            .h(px(height))
                             .cursor_pointer()
-                            .focusable()
-                            .tab_stop(true)
+                            .track_focus(&t.link_focus[&n][i])
                             .border_1()
                             .border_color(transparent_black())
                             .hover(move |s| s.bg(rgba(0x739fea33)))

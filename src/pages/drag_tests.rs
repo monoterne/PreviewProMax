@@ -99,3 +99,73 @@ fn escape_stops_selection_and_edge_scroll_before_release(cx: &mut TestAppContext
     });
     cx.simulate_mouse_up(end, Left, Modifiers::none());
 }
+
+#[gpui::test]
+fn committing_a_page_number_cannot_draw_or_erase_on_the_old_page(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    let at = point(px(450.), px(300.));
+    let end = point(px(550.), px(350.));
+    cx.simulate_keystrokes("p 1 g 1 2");
+    cx.simulate_mouse_down(at, Left, Modifiers::none());
+    cx.simulate_mouse_move(end, Left, Modifiers::none());
+    cx.simulate_mouse_up(end, Left, Modifiers::none());
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.tab().state.page, 12);
+        assert!(v.edits().unwrap().drawings().is_empty());
+    });
+    cx.simulate_click(at, Modifiers::none());
+    view.read_with(cx, |v, _| {
+        let drawings = v.edits().unwrap().drawings();
+        assert_eq!(drawings.len(), 1);
+        assert_eq!(drawings[0].page, 12);
+    });
+    cx.simulate_keystrokes("e g 1");
+    cx.simulate_click(at, Modifiers::none());
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.tab().state.page, 1);
+        assert_eq!(v.edits().unwrap().drawings().len(), 1);
+    });
+    // A keyboard jump while the button is down must also leave page 1 alone.
+    cx.simulate_keystrokes("p");
+    cx.simulate_mouse_down(at, Left, Modifiers::none());
+    assert!(view.read_with(cx, |v, _| v.stroke.is_some()));
+    cx.simulate_keystrokes("right");
+    cx.simulate_mouse_up(end, Left, Modifiers::none());
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.tab().state.page, 2);
+        assert_eq!(v.edits().unwrap().drawings().len(), 1);
+    });
+}
+
+#[gpui::test]
+fn undo_and_redo_cancel_an_unfinished_stroke(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    let start = view.read_with(cx, |v, _| first_glyph(v));
+    let end = point(start.x + px(42.), start.y + px(45.));
+    cx.simulate_keystrokes("p 1");
+    cx.simulate_click(start, Modifiers::none());
+    let original = view.read_with(cx, |v, _| v.edits().unwrap().drawings().to_vec());
+    assert_eq!(original.len(), 1);
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    for key in ["z", "shift-z"] {
+        cx.simulate_mouse_down(start, Left, Modifiers::none());
+        cx.simulate_mouse_move(end, Left, Modifiers::none());
+        assert!(view.read_with(cx, |v, _| v.stroke.is_some()));
+        cx.simulate_keystrokes(&format!("{modifier}-{key}"));
+        cx.simulate_mouse_up(end, Left, Modifiers::none());
+        view.read_with(cx, |v, _| {
+            let edits = v.edits().unwrap();
+            if key == "z" {
+                assert!(edits.drawings().is_empty());
+                assert!(edits.can_redo());
+            } else {
+                assert_eq!(edits.drawings(), original);
+                assert!(!edits.can_redo());
+            }
+        });
+    }
+}

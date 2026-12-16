@@ -29,16 +29,26 @@ impl Viewer {
         }
         w.focus(&self.focus, cx);
     }
-    pub(super) fn commit_number(&mut self, w: &Window, cx: &mut Context<Self>) {
+    fn entered_page(&self, step: i8, cx: &App) -> usize {
         let input = self.number.read(cx);
-        if input.edited() {
-            if let Ok(page) = input.content.trim().parse() {
-                self.jump(page, None, cx);
-            }
+        let value = input.content.trim().parse::<f64>().unwrap_or_default();
+        // Arrow keys step to the next integer. Enter and blur round to the nearest.
+        let page = match step {
+            1 => value.floor() + 1.,
+            -1 => value.ceil() - 1.,
+            _ => value.round(),
+        };
+        let total = self.tab().info.as_ref().map_or(1, |info| info.pages.len());
+        (page as usize).min(total).max(1)
+    }
+    pub(super) fn commit_number(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if self.number.read(cx).edited() {
+            self.jump(self.entered_page(0, cx), None, cx);
             self.reset_number(w, cx);
         }
     }
     pub(crate) fn jump(&mut self, page: usize, pos: Option<[f32; 2]>, cx: &mut Context<Self>) {
+        self.stroke = None;
         let height = self.view[1];
         let tab = self.tab_mut();
         if tab.info.is_none() {
@@ -99,9 +109,12 @@ impl Viewer {
         }
         self.changed(cx);
     }
-    fn show_highlighter(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn stop_drawing(&mut self) {
         self.tool = None;
         self.stroke = None;
+    }
+    fn show_highlighter(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.stop_drawing();
         self.popup = Some(Popup::Markup);
         let current = COLORS
             .iter()
@@ -317,6 +330,8 @@ impl Viewer {
                 w.focus(&self.tools_button, cx);
             }
             "undo" | "redo" => {
+                // Mouse-up must not commit a new edit after history changed.
+                self.stroke = None;
                 let operation = if name == "undo" {
                     Operation::Undo
                 } else {
@@ -407,6 +422,9 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
+        if k == "f3" && (e.is_held || m.control || m.alt || m.platform) {
+            return;
+        }
         if matches!(k, "tab" | "escape" | "f3") || (k == "enter" && (number || search)) {
             cx.stop_propagation();
         }
@@ -418,6 +436,7 @@ impl Viewer {
             } else {
                 w.focus_next(cx)
             }
+            self.reveal_focused_link(w, cx);
             if self.popup.is_some() && !self.palette_focus.contains_focused(w, cx) {
                 self.popup = None;
                 cx.notify();
@@ -448,6 +467,18 @@ impl Viewer {
             }
             w.focus(&self.focus, cx);
             cx.notify();
+            return;
+        }
+        if number && matches!(k, "up" | "down") && !m.modified() {
+            let step = if k == "up" { 1 } else { -1 };
+            let page = self.entered_page(step, cx).to_string();
+            self.number.update(cx, |input, cx| {
+                if input.content.as_ref() != page {
+                    input.select(w, cx);
+                    input.replace_text_in_range(None, &page, w, cx);
+                }
+            });
+            cx.stop_propagation();
             return;
         }
         if k == "enter" && number && !self.number.read(cx).composing() {
@@ -492,13 +523,18 @@ impl Viewer {
                 "r" => "rotatePages",
                 "backspace" => "removeMarkup",
                 "b" | "g" | "y" | "p" if self.tab().info.is_some() => {
-                    self.show_highlighter(w, cx);
-                    match k {
-                        "b" => "blue",
-                        "g" => "green",
-                        "p" => "pink",
-                        _ => "yellow",
-                    }
+                    self.stop_drawing();
+                    let color = COLORS[match k {
+                        "b" => 2,
+                        "g" => 1,
+                        "p" => 4,
+                        _ => 3,
+                    }];
+                    self.color = Some(color);
+                    self.markup(Some(Style::Highlight(color)), w, cx);
+                    self.changed(cx);
+                    cx.stop_propagation();
+                    return;
                 }
                 _ => return,
             }

@@ -12,7 +12,7 @@ pub use document::{Info, Link, Outline, Target};
 pub use raster::{Raster, RenderKey};
 pub use text::{Glyph, Hit, PageText};
 
-use crate::annotations::{Markup, Style};
+use crate::annotations::{Markup, Removal, Style};
 use anyhow::{Result, ensure};
 use async_channel::{Receiver, Sender};
 use mupdf::{Font, FontHints, FontLoader, pdf::PdfDocument};
@@ -74,6 +74,12 @@ fn open_document(path: &Path) -> Result<PdfDocument> {
 }
 
 #[derive(Debug)]
+pub enum MarkupResult {
+    Add(Vec<Markup>),
+    Remove(Removal),
+}
+
+#[derive(Debug)]
 pub enum Event {
     Password { wrong: bool },
     Opened(Info),
@@ -82,7 +88,7 @@ pub enum Event {
     RenderFailed(RenderKey, String),
     Copied(u64, String),
     CopyFailed(u64, String),
-    Markup(u64, Vec<Markup>),
+    Markup(u64, MarkupResult),
     MarkupFailed(u64, String),
     Found(u64, Vec<Hit>),
     FindFailed(u64, String),
@@ -109,7 +115,7 @@ impl Requests {
     fn superseded(&self, job: &Selection) -> bool {
         match job.output {
             Output::Copy(_) => self.cancel_copy || self.copy.is_some(),
-            Output::Markup(..) => self.markup.is_some(),
+            Output::Markup(..) | Output::Remove(..) => self.markup.is_some(),
         }
     }
 }
@@ -193,6 +199,17 @@ impl Engine {
             end,
             Output::Markup(style, Vec::new()),
         ));
+        let _ = self.wake.try_send(());
+    }
+
+    /// Only the two ends of a removal can partially cover a page. Imported
+    /// marks there need their PDF.js offsets even when neither end is cached.
+    pub fn remove_markup(&self, id: u64, start: (usize, usize), end: (usize, usize)) {
+        let mut pending = self.pending.lock().unwrap();
+        let (first, last) = (start.0.min(end.0), start.0.max(end.0));
+        let legacy = [first, last].map(|p| pending.legacy_pages.contains(&p));
+        let output = Output::Remove(legacy, Removal::new(first, last));
+        pending.markup = Some(Selection::new(id, start, end, output));
         let _ = self.wake.try_send(());
     }
 

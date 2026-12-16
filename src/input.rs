@@ -20,6 +20,12 @@ actions!(
         Right,
         SelectLeft,
         SelectRight,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        DeleteWordLeft,
+        DeleteWordRight,
         SelectAll,
         Home,
         End,
@@ -180,22 +186,19 @@ impl TextInput {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        let mut range = self.selected_range.clone();
-        if range.is_empty() {
-            range.start = self.previous_boundary(range.start);
-        }
-        self.delete_range(range, window, cx);
+        self.delete_to(self.previous_boundary(self.cursor_offset()), window, cx);
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        let mut range = self.selected_range.clone();
-        if range.is_empty() {
-            range.end = self.next_boundary(range.end);
-        }
-        self.delete_range(range, window, cx);
+        self.delete_to(self.next_boundary(self.cursor_offset()), window, cx);
     }
 
-    fn delete_range(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    fn delete_to(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let mut range = self.selected_range.clone();
+        if range.is_empty() {
+            range.start = range.start.min(offset);
+            range.end = range.end.max(offset);
+        }
         if range.is_empty() {
             window.play_system_bell();
             return;
@@ -377,6 +380,30 @@ impl TextInput {
             .grapheme_indices(true)
             .find_map(|(idx, _)| (idx > offset).then_some(idx))
             .unwrap_or(self.content.len())
+    }
+
+    // Treat a masked password as one word, as for a double-click.
+    fn previous_word(&self) -> usize {
+        if self.secret {
+            return 0;
+        }
+        let cursor = self.cursor_offset();
+        self.content
+            .split_word_bound_indices()
+            .rev()
+            .find(|(i, word)| *i < cursor && !word.trim().is_empty())
+            .map_or(0, |(i, _)| i)
+    }
+
+    fn next_word(&self) -> usize {
+        if self.secret {
+            return self.content.len();
+        }
+        let cursor = self.cursor_offset();
+        self.content
+            .split_word_bound_indices()
+            .find(|(i, word)| i + word.len() > cursor && !word.trim().is_empty())
+            .map_or(self.content.len(), |(i, word)| i + word.len())
     }
 
     fn single_line(&self, value: String) -> String {
@@ -782,6 +809,26 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::right))
             .on_action(cx.listener(Self::select_left))
             .on_action(cx.listener(Self::select_right))
+            .on_action(
+                cx.listener(|input, _: &WordLeft, w, cx| {
+                    input.move_to(input.previous_word(), w, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|input, _: &WordRight, w, cx| input.move_to(input.next_word(), w, cx)),
+            )
+            .on_action(cx.listener(|input, _: &SelectWordLeft, w, cx| {
+                input.select_to(input.previous_word(), w, cx)
+            }))
+            .on_action(cx.listener(|input, _: &SelectWordRight, w, cx| {
+                input.select_to(input.next_word(), w, cx)
+            }))
+            .on_action(cx.listener(|input, _: &DeleteWordLeft, w, cx| {
+                input.delete_to(input.previous_word(), w, cx)
+            }))
+            .on_action(cx.listener(|input, _: &DeleteWordRight, w, cx| {
+                input.delete_to(input.next_word(), w, cx)
+            }))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
@@ -836,6 +883,16 @@ impl TextInput {
 }
 
 pub fn setup(cx: &mut App) {
+    macro_rules! word {
+        ($key:literal) => {
+            if cfg!(target_os = "macos") {
+                concat!("alt-", $key)
+            } else {
+                concat!("ctrl-", $key)
+            }
+        };
+    }
+
     let field = Some("TextInput");
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, field),
@@ -844,6 +901,12 @@ pub fn setup(cx: &mut App) {
         KeyBinding::new("right", Right, field),
         KeyBinding::new("shift-left", SelectLeft, field),
         KeyBinding::new("shift-right", SelectRight, field),
+        KeyBinding::new(word!("left"), WordLeft, field),
+        KeyBinding::new(word!("right"), WordRight, field),
+        KeyBinding::new(word!("shift-left"), SelectWordLeft, field),
+        KeyBinding::new(word!("shift-right"), SelectWordRight, field),
+        KeyBinding::new(word!("backspace"), DeleteWordLeft, field),
+        KeyBinding::new(word!("delete"), DeleteWordRight, field),
         KeyBinding::new("home", Home, field),
         KeyBinding::new("end", End, field),
         KeyBinding::new("shift-home", SelectHome, field),
@@ -926,6 +989,107 @@ mod tests {
         assert!(field.read_with(cx, |f, _| f.content.is_empty()));
         cx.dispatch_action(Paste);
         assert_eq!(field.read_with(cx, |f, _| f.content.clone()), "t");
+    }
+
+    fn word_key(cx: &mut VisualTestContext, key: &str) {
+        let modifier = if cfg!(target_os = "macos") {
+            "alt"
+        } else {
+            "ctrl"
+        };
+        cx.simulate_keystrokes(&format!("{modifier}-{key}"));
+    }
+
+    #[gpui::test]
+    fn word_commands_edit_the_focused_find_query(cx: &mut TestAppContext) {
+        let (_dir, view, cx) = crate::viewer::tests::mount(cx);
+        cx.dispatch_action(crate::menus::Find);
+        cx.simulate_keystrokes("t w o space w o r d s");
+        word_key(cx, "backspace");
+        assert_eq!(
+            view.read_with(cx, |v, _| v.tab().state.query.clone()),
+            "two "
+        );
+        cx.dispatch_action(Undo);
+        word_key(cx, "left");
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-shift-right"
+        } else {
+            "shift-end"
+        });
+        cx.dispatch_action(Copy);
+        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "words");
+        word_key(cx, "delete");
+        assert_eq!(
+            view.read_with(cx, |v, _| v.tab().state.query.clone()),
+            "two "
+        );
+    }
+
+    #[gpui::test]
+    fn word_selection_and_deletion_use_unicode_boundaries(cx: &mut TestAppContext) {
+        let (field, cx) = mount(cx, false);
+        let text = "Žofie  e\u{301}té";
+        cx.update(|w, cx| field.update(cx, |f, cx| f.set(text.into(), w, cx)));
+        word_key(cx, "shift-left");
+        assert_eq!(
+            field.read_with(cx, |f, _| f.selected_range.clone()),
+            "Žofie  ".len()..text.len()
+        );
+        cx.simulate_keystrokes("left");
+        word_key(cx, "delete");
+        assert_eq!(field.read_with(cx, |f, _| f.content.clone()), "Žofie  ");
+        cx.dispatch_action(Undo);
+        word_key(cx, "shift-right");
+        cx.dispatch_action(Copy);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            "e\u{301}té"
+        );
+        cx.simulate_keystrokes("left");
+        word_key(cx, "right");
+        assert_eq!(field.read_with(cx, |f, _| f.cursor_offset()), text.len());
+    }
+
+    #[gpui::test]
+    fn password_word_selection_does_not_reveal_spaces(cx: &mut TestAppContext) {
+        let (field, cx) = mount(cx, true);
+        let secret = "two words";
+        cx.update(|w, cx| field.update(cx, |f, cx| f.set(secret.into(), w, cx)));
+        word_key(cx, "shift-left");
+        assert_eq!(
+            field.read_with(cx, |f, _| f.selected_range.clone()),
+            0..secret.len()
+        );
+    }
+
+    #[gpui::test]
+    fn page_field_steps_until_commit_and_clamps_rounded_input(cx: &mut TestAppContext) {
+        let (_dir, view, cx) = crate::viewer::tests::mount(cx);
+        cx.simulate_keystrokes("g 1 2 up");
+        view.read_with(cx, |v, cx| {
+            assert_eq!(v.number.read(cx).content, "13");
+            assert!(v.number.read(cx).edited());
+            assert_eq!(v.tab().state.page, 1);
+        });
+        cx.simulate_keystrokes("enter");
+        assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 13);
+        cx.simulate_keystrokes("g down escape");
+        assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 13);
+        for (keys, page) in [
+            ("g down enter", 12),
+            ("g 1 . 6 enter", 2),
+            ("g 9 9 enter", 24),
+            ("g - 3 enter", 1),
+            ("g 1 . 5 tab", 2),
+        ] {
+            cx.simulate_keystrokes(keys);
+            assert_eq!(
+                view.read_with(cx, |v, _| v.tab().state.page),
+                page,
+                "{keys}"
+            );
+        }
     }
 
     #[gpui::test]

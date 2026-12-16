@@ -99,11 +99,18 @@ pub fn thumbnails(tab: &Tab, height: f32) -> Vec<(usize, f32)> {
 // Index both line-wrap thresholds when a search finishes, including the
 // narrower sidebar. Accumulate in integers so very long lists don't drift.
 #[derive(Default)]
-pub struct HitRows([Vec<Row>; 2]);
+pub struct HitRows {
+    rows: [Vec<Row>; 2],
+    narrow: bool,
+    height: f32,
+}
 
 impl HitRows {
     pub fn new(hits: &[Hit]) -> Self {
-        let mut rows = Self(std::array::from_fn(|_| Vec::with_capacity(hits.len())));
+        let mut rows = Self {
+            rows: std::array::from_fn(|_| Vec::with_capacity(hits.len())),
+            ..Default::default()
+        };
         let mut offsets = [4usize; 2];
         for hit in hits {
             for (i, two_lines) in [64, 50].into_iter().enumerate() {
@@ -112,7 +119,7 @@ impl HitRows {
                 } else {
                     81
                 };
-                rows.0[i].push(Row {
+                rows.rows[i].push(Row {
                     y: offsets[i] as f32,
                     h: h as f32,
                 });
@@ -124,7 +131,35 @@ impl HitRows {
 }
 
 fn hit_rows(tab: &Tab) -> &[Row] {
-    &tab.hit_rows.0[usize::from(tab.layout.viewport[0] <= 760.)]
+    &tab.hit_rows.rows[usize::from(tab.hit_rows.narrow)]
+}
+
+// Remap the first visible snippet when the sidebar changes width. A manual
+// scroll away from the selection must survive the change, too.
+pub(crate) fn resize_results(tab: &mut Tab, width: f32, height: f32) {
+    let narrow = width <= 200.;
+    let view = (height - RESULTS_TOP).max(0.);
+    let old_height = tab.hit_rows.height;
+    if tab.hit_rows.narrow == narrow && old_height == view {
+        return;
+    }
+    let old = hit_rows(tab);
+    let top = tab.state.results_top;
+    let shown = visible(old, top, old_height);
+    let anchor = old.get(shown.start).map(|row| top - row.y);
+    let selected = tab.state.selected.filter(|i| shown.contains(i));
+    tab.hit_rows.narrow = narrow;
+    tab.hit_rows.height = view;
+    let rows = hit_rows(tab);
+    let mut top = match anchor {
+        Some(offset) if old_height > 0. => rows[shown.start].y + offset,
+        _ => top,
+    };
+    if let Some(i) = selected {
+        let row = rows[i];
+        reveal_row(&mut top, row.y, row.h, view);
+    }
+    tab.state.results_top = top.clamp(0., (bottom(rows) + 16. - view).max(0.));
 }
 
 fn visible(rows: &[Row], top: f32, height: f32) -> std::ops::Range<usize> {
@@ -817,8 +852,11 @@ impl Viewer {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let active = panel(self.tab());
+        if active == "find" {
+            resize_results(self.tab_mut(), width, height);
+        }
         let tab = self.tab();
-        let active = panel(tab);
         let theme = Theme::new(self.dark);
         let text = rgb(theme.text);
         let tabs = div()
@@ -1011,12 +1049,45 @@ mod tests {
         let mut tab = tab();
         tab.hits = vec![hit(1); 10_000];
         tab.hit_rows = super::HitRows::new(&tab.hits);
-        for (width, h) in [(720., 99.), (900., 81.)] {
-            tab.layout.viewport[0] = width;
+        for (width, h) in [(200., 99.), (224., 81.)] {
+            super::resize_results(&mut tab, width, 760.);
             let rows = super::hit_rows(&tab);
             assert_eq!(rows[9_999].y, 4. + 9_999. * h);
             assert_eq!(super::visible(rows, rows[9_991].y, 3. * h), 9_991..9_994);
         }
+    }
+
+    #[gpui::test]
+    fn resizing_find_retains_visible_matches_and_independent_scroll(cx: &mut gpui::TestAppContext) {
+        use gpui::{px, size};
+        let (_dir, view, cx) = crate::viewer::tests::mount(cx);
+        view.update_in(cx, |v, w, cx| {
+            let t = v.tab_mut();
+            t.state.panel = "search".into();
+            t.hits = (0..72).map(|i| hit(i / 3 + 1)).collect();
+            t.hit_rows = super::HitRows::new(&t.hits);
+            super::resize_results(t, 200., 671.);
+            v.select_hit(50, w, cx);
+        });
+        cx.run_until_parked();
+        for (width, h) in [(960., 99.), (975., 81.), (1000., 81.)] {
+            cx.simulate_resize(size(px(width), px(760.)));
+            view.read_with(cx, |v, _| {
+                let top = v.tab().state.results_top;
+                let row = super::hit_rows(v.tab())[50];
+                assert_eq!(row.h, h);
+                assert!(row.y >= top && row.y + row.h <= top + v.view[1] - super::RESULTS_TOP);
+            });
+        }
+        view.update(cx, |v, cx| {
+            v.tab_mut().state.results_top = super::hit_rows(v.tab())[10].y + 23.;
+            cx.notify();
+        });
+        cx.simulate_resize(size(px(960.), px(760.)));
+        view.read_with(cx, |v, _| {
+            let row = super::hit_rows(v.tab())[10];
+            assert_eq!(v.tab().state.results_top, row.y + 23.);
+        });
     }
 
     fn activate(cx: &mut gpui::VisualTestContext, key: &'static str) {

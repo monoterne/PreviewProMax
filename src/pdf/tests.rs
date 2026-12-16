@@ -761,7 +761,9 @@ fn background_tabs_finish_edits_while_find_stays_paused() {
     engine.pause(true);
     engine.password("reader".into());
     opened(&events);
-    assert!(matches!(next(&events), Event::Markup(1, marks) if marks.len() == 24));
+    assert!(
+        matches!(next(&events), Event::Markup(1, MarkupResult::Add(marks)) if marks.len() == 24)
+    );
     assert!(events.is_empty());
     engine.pause(false);
     assert!(matches!(next(&events), Event::Found(2, hits) if hits.len() == 72));
@@ -773,7 +775,7 @@ fn markup_returns_all_selected_pages_together_without_rendering() {
     opened(&events);
     let style = Style::Highlight(0xff87b9);
     engine.markup(1, (24, usize::MAX), (1, 0), style);
-    let Event::Markup(1, marks) = next(&events) else {
+    let Event::Markup(1, MarkupResult::Add(marks)) = next(&events) else {
         panic!("Markup failed")
     };
     assert_eq!(marks.len(), 24);
@@ -784,7 +786,7 @@ fn markup_returns_all_selected_pages_together_without_rendering() {
         assert_eq!(mark.range.as_ref().unwrap().start, 0);
     }
     engine.markup(2, (1, 6), (2, 5), Style::Underline);
-    let Event::Markup(2, partial) = next(&events) else {
+    let Event::Markup(2, MarkupResult::Add(partial)) = next(&events) else {
         panic!("Partial markup failed")
     };
     assert_eq!(partial.len(), 2);

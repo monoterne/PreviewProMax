@@ -152,6 +152,37 @@ impl Markup {
     }
 }
 
+/// The interior includes all imported marks, even those without geometry.
+/// Only partial endpoints need glyph comparisons and possibly PDF.js offsets.
+#[derive(Debug)]
+pub struct Removal {
+    full: Range<usize>,
+    partial: Vec<(Markup, Option<PageText>)>,
+}
+
+impl Removal {
+    pub(crate) fn new(first: usize, last: usize) -> Self {
+        Self {
+            full: first.saturating_add(1)..last,
+            partial: Vec::new(),
+        }
+    }
+
+    pub(crate) fn endpoint(&mut self, page: usize, text: PageText, range: Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        if range == (0..text.glyphs.len()) {
+            self.full.start = self.full.start.min(page);
+            self.full.end = self.full.end.max(page + 1);
+        } else {
+            let span = Markup::from_text(page, Style::default(), &text, range);
+            let legacy = (!text.legacy_offsets.is_empty()).then_some(text);
+            self.partial.push((span, legacy));
+        }
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Layers {
     drawings: Vec<Drawing>,
@@ -325,16 +356,30 @@ impl Annotations {
     }
 
     pub fn remove(&mut self, selection: &[Markup]) -> Result<bool> {
+        self.sync()?;
         self.remove_matching(|mark| selection.iter().any(|s| mark.overlaps(s)))
+    }
+
+    pub fn remove_pages(&mut self, selection: Removal) -> Result<bool> {
+        self.sync()?;
+        for (span, text) in &selection.partial {
+            if let Some(text) = text {
+                self.resolve_legacy(span.page, text);
+            }
+        }
+        self.remove_matching(|mark| {
+            selection.full.contains(&mark.page)
+                || selection.partial.iter().any(|(s, _)| mark.overlaps(s))
+        })
     }
 
     /// Select All covers old text marks even when their page has never been displayed.
     pub fn remove_all(&mut self) -> Result<bool> {
+        self.sync()?;
         self.remove_matching(|_| true)
     }
 
     fn remove_matching(&mut self, matches: impl Fn(&Markup) -> bool) -> Result<bool> {
-        self.sync()?;
         let removed: Vec<_> = self
             .markup()
             .iter()
