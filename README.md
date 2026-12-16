@@ -43,18 +43,15 @@ To update, run `flatpak update --user com.previewpromax.viewer`.
 
 ## Build
 
-Install [Rust stable](https://rustup.rs/), [Bun](https://bun.sh/) and a C++ toolchain with libclang. Use Xcode Command Line Tools on macOS, Visual Studio C++ Build Tools, Windows SDK, LLVM and NSIS on Windows, or the [Linux build packages](.github/workflows/build.yml) on Ubuntu.
+Install [Rust stable](https://rustup.rs/) and a C++ toolchain with libclang. Use Xcode Command Line Tools on macOS, Visual Studio C++ Build Tools, Windows SDK, LLVM and NSIS on Windows, or the [Linux build packages](.github/workflows/build.yml) on Ubuntu.
 
 ```sh
-bun install --frozen-lockfile
-bun run dev
-bun run dist:mac            # .app and ZIP, adaptive icon on macOS 26+
-bun run dist:mac legacy     # macOS 15 icon
-bun run dist:linux          # .deb and .rpm
-bun run dist:win            # NSIS installer and portable .exe
+cargo run --locked           # launch the viewer
+cargo xtask dist             # package for this OS
+cargo xtask dist legacy      # macOS 15 icon even on macOS 26+
 ```
 
-Run the distribution command for your host. Downloads appear in `target/release/bundle/`. The [publishing guide](packaging/README.md) covers release sources and package channels.
+Downloads appear in `target/release/bundle/`. macOS 26+ builds use the adaptive icon by default. The [publishing guide](packaging/README.md) covers release sources and package channels.
 
 | GitHub Actions artifact | Contents |
 | --- | --- |
@@ -67,10 +64,10 @@ Run the distribution command for your host. Downloads appear in `target/release/
 ## Tests
 
 ```sh
-bun run typecheck
-bun run test
-bun run build
-bun run test:native         # requires a desktop with graphics support
+cargo check --locked --workspace --all-targets
+cargo test --locked --workspace
+cargo build --locked --release
+cargo xtask test-native      # requires a desktop with graphics support
 ```
 
 ## Keyboard shortcuts

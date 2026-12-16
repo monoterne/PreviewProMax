@@ -16,7 +16,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
   CARGO_PROFILE_TEST_DEBUG: '0'
 
 jobs:
@@ -28,30 +27,25 @@ jobs:
         include:
           - os: macos-15
             target: mac-legacy
-            build: dist:mac legacy
+            icon: legacy
           - os: macos-26
             target: mac-adaptive
-            build: dist:mac adaptive
+            icon: adaptive
           - os: ubuntu-24.04
             target: linux
-            build: dist:linux
           - os: ubuntu-24.04-arm
             target: linux-arm64
-            build: dist:linux
           - os: windows-2025
             target: win
-            build: dist:win
             pe_machine: '0x8664'
           - os: windows-11-arm
             target: win-arm64
-            build: dist:win
             pe_machine: '0xAA64'
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@v2.2.0
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux build and test dependencies
         if: runner.os == 'Linux'
@@ -78,9 +72,7 @@ jobs:
           $nsis = Join-Path $env:RUNNER_TEMP 'nsis-3.13'
           & "$nsis\makensis.exe" /VERSION
           $nsis >> $env:GITHUB_PATH
-      - run: bun install --frozen-lockfile
-      - run: bun run typecheck
-      - run: bun run ${{ matrix.build }}
+      - run: cargo xtask dist ${{ matrix.icon }}
 
       - name: Exercise packaged macOS viewer
         if: runner.os == 'macOS'
@@ -89,7 +81,7 @@ jobs:
           exe="target/release/bundle/${{ matrix.target }}/Preview Pro Max.app/Contents/MacOS/preview-pro-max"
           metal=$(swift -e 'import Metal; print(MTLCreateSystemDefaultDevice() != nil)')
           if [[ "$metal" == true ]]; then
-            bun run test:native "$exe"
+            cargo xtask test-native "$exe"
           else
             echo "::warning::This host has no Metal device. Exercise window rendering separately on hardware."
             "$exe" --smoke-test
@@ -124,7 +116,7 @@ jobs:
       - name: Test signed Flatpak export and installation
         if: runner.os == 'Linux'
         run: dbus-run-session -- bash tests/native/flatpak.sh target/release/bundle/deb/*.deb
-      - run: bun run test
+      - run: cargo test --locked --workspace
       - name: Bundle matching source
         if: matrix.target == 'linux'
         run: packaging/source.sh

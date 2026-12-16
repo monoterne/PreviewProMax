@@ -1,19 +1,5 @@
 version: 2
 updates:
-  - package-ecosystem: bun
-    directory: /
-    schedule:
-      interval: quarterly
-      time: "00:00"
-      timezone: Europe/Prague
-    open-pull-requests-limit: 3
-    commit-message:
-      prefix: "chore:"
-    groups:
-      bun-updates:
-        patterns: ["*"]
-        update-types: [minor, patch]
-
   - package-ecosystem: cargo
     directory: /
     schedule:

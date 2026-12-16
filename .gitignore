@@ -3,6 +3,5 @@ target/
 artifacts/
 .DS_Store
 .tmp/
-.bun-cache/
 *.pdf
 !tests/fixtures/native/*.pdf

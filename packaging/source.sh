@@ -8,7 +8,8 @@ mkdir -p "$out" "$work/PreviewProMax"
 git archive HEAD | tar -xf - -C "$work/PreviewProMax"
 (
   cd "$work/PreviewProMax"
-  bun scripts/notices.ts
+  # Keep the helper and its build products out of the source archive.
+  CARGO_TARGET_DIR="$work/target" cargo xtask vendor-notices
   # GPUI Apple finds its shader definitions in the sibling gpui directory.
   cargo vendor --locked vendor >> .cargo/config.toml
   test -s vendor/gpui/src/gpui.rs
