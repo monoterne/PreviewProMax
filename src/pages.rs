@@ -48,10 +48,23 @@ pub struct Stroke {
 pub struct DisplayedPage {
     pub page: usize,
     bounds: Rect,
+    viewport_width: f32,
     rotation: u16,
     image: Option<PageImages>,
     selection: Vec<[f32; 4]>,
     selected: Option<usize>,
+}
+
+impl DisplayedPage {
+    fn paint_bounds(&self, width: f32) -> Rect {
+        // Crop a held frame around its center if the window narrows. Keep the
+        // original positions when it grows again or the sidebar closes.
+        let dx = (width - self.viewport_width).min(0.) / 2.;
+        Rect {
+            x: self.bounds.x + dx,
+            ..self.bounds
+        }
+    }
 }
 
 impl Tab {
@@ -72,6 +85,7 @@ impl Tab {
             self.displayed.push(DisplayedPage {
                 page,
                 bounds: self.layout.page(page, &self.state),
+                viewport_width: self.layout.viewport[0],
                 rotation: self.state.rotation,
                 image: self.image(page, false).cloned(),
                 selection: rects.unwrap_or_default(),
@@ -174,12 +188,11 @@ impl Viewer {
     pub fn scroll(&mut self, dx: f32, dy: f32, cx: &mut Context<Self>) {
         let height = self.view[1];
         let tab = self.tab_mut();
-        if tab.info.is_none() {
+        let previous = tab.state.page;
+        if tab.info.is_none() || !tab.layout.scroll(&mut tab.state, dx, dy) {
             return;
         }
         tab.pending_hit = None;
-        let previous = tab.state.page;
-        tab.layout.scroll(&mut tab.state, dx, dy);
         if previous != tab.state.page {
             sidebar::reveal_thumbnail(tab, height);
         }
@@ -541,7 +554,7 @@ impl Viewer {
             }));
         for displayed in &t.displayed {
             let n = displayed.page;
-            let p = displayed.bounds;
+            let p = displayed.paint_bounds(view[0]);
             let mut page = div()
                 .id(("page", n))
                 .aria_label(tr("page").replace("{page}", &n.to_string()))
@@ -677,6 +690,46 @@ mod tests {
     use gpui::{
         Modifiers, PinchEvent, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, point, px,
     };
+
+    #[gpui::test]
+    fn narrowing_a_window_during_a_jump_keeps_the_held_paper_visible(cx: &mut TestAppContext) {
+        use crate::viewer::tests::wait;
+        use gpui::size;
+        let (_dir, view, cx) = mount(cx);
+        cx.simulate_resize(size(px(1320.), px(760.)));
+        view.update(cx, |v, cx| v.zoom(0.4, None, cx));
+        wait(&view, cx, "small pages", |v| {
+            let t = v.tab();
+            t.wanted.iter().all(|key| t.rasters.contains_key(key))
+        });
+        view.update(cx, |v, cx| {
+            v.tab().engine.as_ref().unwrap().pause(true);
+            v.jump(18, None, cx);
+        });
+        cx.run_until_parked();
+        for width in [480., 1320., 480.] {
+            cx.simulate_resize(size(px(width), px(760.)));
+            view.read_with(cx, |v, _| {
+                let t = v.tab();
+                assert!(t.holding);
+                let [w, h] = v.view;
+                assert!(
+                    t.displayed.iter().any(|page| {
+                        let p = page.paint_bounds(w);
+                        page.image.is_some()
+                            && p.x >= 0.
+                            && p.x + p.w <= w
+                            && p.y < h
+                            && p.y + p.h > 0.
+                    }),
+                    "no paper in {w} × {h}"
+                );
+            });
+        }
+        view.read_with(cx, |v, _| v.tab().engine.as_ref().unwrap().pause(false));
+        wait(&view, cx, "page 18", |v| !v.tab().holding);
+        assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 18);
+    }
 
     #[gpui::test]
     fn file_drops_after_keys_and_over_a_palette_open_once(cx: &mut TestAppContext) {

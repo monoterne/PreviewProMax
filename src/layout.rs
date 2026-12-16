@@ -116,13 +116,25 @@ impl Layout {
             .min(self.pages.len() - 1)
             + 1
     }
-    pub fn scroll(&mut self, t: &mut SavedTab, dx: f32, dy: f32) {
-        self.destination = None;
-        t.left = (t.left + dx).clamp(0., self.max[0]);
-        t.top = (t.top + dy).clamp(0., self.max[1]);
-        if !self.pages.is_empty() {
-            t.page = self.nearest(t.top + self.viewport[1] * ACTIVE_PAGE_OFFSET);
+    fn clamp_offsets(&self, t: &mut SavedTab) {
+        t.left = t.left.clamp(0., self.max[0]);
+        t.top = t.top.clamp(0., self.max[1]);
+    }
+    pub fn scroll(&mut self, t: &mut SavedTab, dx: f32, dy: f32) -> bool {
+        let before = (t.left, t.top);
+        t.left += dx;
+        t.top += dy;
+        self.clamp_offsets(t);
+        // A sideways gesture on a fitted page must not cancel navigation.
+        if (t.left, t.top) == before || self.pages.is_empty() {
+            return false;
         }
+        self.follow_scroll(t);
+        true
+    }
+    fn follow_scroll(&mut self, t: &mut SavedTab) {
+        self.destination = None;
+        t.page = self.nearest(t.top + self.viewport[1] * ACTIVE_PAGE_OFFSET);
     }
     pub fn go(&mut self, t: &mut SavedTab, n: usize, dest: Option<[f32; 2]>) {
         if self.pages.is_empty() {
@@ -142,7 +154,7 @@ impl Layout {
                 t.left = (x - 24.) / scale;
             }
         }
-        self.scroll(t, 0., 0.);
+        self.clamp_offsets(t);
         t.page = page;
         self.destination = Some(Destination::Page(dest));
     }
@@ -193,7 +205,7 @@ impl Layout {
         if scale > 0. && (left < offset || right > offset + width) {
             t.left = (left - (width - (right - left)).clamp(0., 24.)) / scale;
         }
-        self.scroll(t, 0., 0.);
+        self.clamp_offsets(t);
         t.page = page;
         self.destination = Some(Destination::Match { first, bounds });
     }
@@ -295,7 +307,8 @@ impl Layout {
             }
             t.top = y - anchor.screen[1];
         }
-        self.scroll(t, 0., 0.);
+        self.clamp_offsets(t);
+        self.follow_scroll(t);
         // Restore and fit-width changes should keep the selected page in view.
         // Only a deliberate zoom around another point may move away from it.
         if anchor.is_none() {
@@ -447,6 +460,10 @@ mod tests {
         let point = [0.5, 720. / 792.];
         layout.update(&pages, &mut tab, [560., 765.], 760., None);
         layout.go(&mut tab, 24, Some(point));
+        let before = (tab.page, tab.left, tab.top);
+        layout.scroll(&mut tab, 36., 0.);
+        layout.scroll(&mut tab, 0., 50.);
+        assert_eq!((tab.page, tab.left, tab.top), before);
         for width in [560., 760., 560., 760.] {
             layout.update(&pages, &mut tab, [width, 765.], 760., None);
             let y = layout.page(24, &tab).at(point)[1];
