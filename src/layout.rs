@@ -129,7 +129,11 @@ impl Layout {
         if (t.left, t.top) == before || self.pages.is_empty() {
             return false;
         }
-        self.follow_scroll(t);
+        // The shared scrollbar may move for a wider page elsewhere. Keep
+        // the destination when the currently selected page hasn't moved.
+        if t.top != before.1 || self.pages[t.page - 1].w > self.viewport[0] {
+            self.follow_scroll(t);
+        }
         true
     }
     fn follow_scroll(&mut self, t: &mut SavedTab) {
@@ -456,14 +460,25 @@ mod tests {
     fn fit_width_keeps_an_outline_destination_until_the_reader_scrolls() {
         let mut layout = Layout::default();
         let mut tab = SavedTab::default();
-        let pages = [[612., 792.]; 24];
-        let point = [0.5, 720. / 792.];
+        let mut pages = [[612., 792.]; 24];
+        let point = [32. / 500., 720. / 792.];
+        pages[23] = [500., 792.];
         layout.update(&pages, &mut tab, [560., 765.], 760., None);
         layout.go(&mut tab, 24, Some(point));
         let before = (tab.page, tab.left, tab.top);
         layout.scroll(&mut tab, 36., 0.);
         layout.scroll(&mut tab, 0., 50.);
         assert_eq!((tab.page, tab.left, tab.top), before);
+        // A landscape page elsewhere in the PDF adds horizontal travel
+        // even though the destination page fits and stays centered.
+        pages[2] = [792., 612.];
+        layout = Layout::default();
+        layout.update(&pages, &mut tab, [560., 765.], 760., None);
+        layout.go(&mut tab, 24, Some(point));
+        let paper = layout.page(24, &tab);
+        layout.scroll(&mut tab, 36., 0.);
+        assert_eq!(tab.left, 36.);
+        assert_eq!(layout.page(24, &tab), paper);
         for width in [560., 760., 560., 760.] {
             layout.update(&pages, &mut tab, [width, 765.], 760., None);
             let y = layout.page(24, &tab).at(point)[1];

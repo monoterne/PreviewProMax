@@ -53,6 +53,7 @@ pub struct Tab {
     pub id: u64,
     pub state: SavedTab,
     pub displayed: Vec<crate::pages::DisplayedPage>,
+    pub displayed_viewport: [f32; 2],
     pub holding: bool,
     pub info: Option<Info>,
     pub engine: Option<Engine>,
