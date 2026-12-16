@@ -266,6 +266,112 @@ fn viewer() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn sidebar_jump_keeps_the_last_frame_until_the_destination_is_ready() -> Result<()> {
+    for (width, dark) in [(760, false), (1320, true)] {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("1.pdf"), smoke::PDF)?;
+        let mut capture = Capture::open(dir.path(), width, 1, dark)?;
+        let ready = |v: &Viewer| {
+            let t = v.tab();
+            !t.wanted.is_empty() && t.wanted.iter().all(|k| t.rasters.contains_key(k))
+        };
+        capture.wait(ready)?;
+        let before = capture.app.capture_screenshot(capture.window.into())?;
+        let side = capture.window.update(&mut capture.app, |v, _, _| {
+            v.tab().engine.as_ref().unwrap().pause(true);
+            v.side as u32
+        })?;
+        // Force two uncached jumps before the worker can return either page.
+        for page in [18, 24] {
+            capture
+                .window
+                .update(&mut capture.app, |v, w, cx| v.go(page, None, w, cx))?;
+            capture
+                .app
+                .update_window(capture.window.into(), |_, w, cx| w.draw(cx).clear(cx))?;
+            let pending = capture.app.capture_screenshot(capture.window.into())?;
+            assert!(
+                (160..700).all(|y| (side + 12..width - 20)
+                    .all(|x| pending.get_pixel(x, y) == before.get_pixel(x, y))),
+                "changed the document while waiting for page {page}"
+            );
+        }
+        capture.window.update(&mut capture.app, |v, _, _| {
+            v.tab().engine.as_ref().unwrap().pause(false);
+        })?;
+        capture.wait(ready)?;
+        let after = capture.app.capture_screenshot(capture.window.into())?;
+        assert!((160..700).any(|y| {
+            (side + 12..width - 20).any(|x| after.get_pixel(x, y) != before.get_pixel(x, y))
+        }));
+        capture.window.update(&mut capture.app, |v, _, _| {
+            assert_eq!(v.tab().state.page, 24);
+            assert!(v.tab().image(24, false).is_some());
+            assert!(v.tab().image(18, false).is_none());
+            assert!(v.tab().image(1, false).is_none());
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn theme_switch() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("1.pdf"), smoke::PDF)?;
+    let mut capture = Capture::open(dir.path(), 1320, 2, false)?;
+    let ready = |v: &Viewer| {
+        let tab = v.tab();
+        tab.state.page == 2
+            && !tab.wanted.is_empty()
+            && tab.wanted.iter().all(|k| tab.rasters.contains_key(k))
+    };
+    capture.wait(|v| v.tab().info.is_some())?;
+    capture.window.update(&mut capture.app, |v, w, cx| {
+        v.go(2, Some([0.5, 0.5]), w, cx)
+    })?;
+    capture.wait(ready)?;
+    let center = capture.page_point(2, [0.5, 0.5])?;
+    let paper = capture.page_point(2, [0.7, 0.5])?;
+    // Locate the fixture's red square inside page two's thumbnail.
+    let initial = capture.app.capture_screenshot(capture.window.into())?;
+    let thumb_y = (180..760)
+        .find(|&y| capture.pixel(&initial, [112., y as f32]) == 0xff0000)
+        .expect("missing thumbnail image") as f32
+        + 5.;
+    let mut times = Vec::new();
+    for i in 0..20 {
+        let start = Instant::now();
+        capture.command("darkMode")?;
+        // Inspect exactly one draw, without letting the PDF worker catch up.
+        capture
+            .app
+            .update_window(capture.window.into(), |_, w, cx| w.draw(cx).clear(cx))?;
+        assert!(
+            capture
+                .window
+                .update(&mut capture.app, |v, _, _| ready(v))?
+        );
+        let image = capture.app.capture_screenshot(capture.window.into())?;
+        times.push(start.elapsed().as_secs_f64() * 1000.);
+        let background = if i % 2 == 0 { 0x232428 } else { 0xffffff };
+        assert_eq!(capture.pixel(&image, center), 0xff0000);
+        assert_eq!(capture.pixel(&image, paper), background);
+        assert_eq!(capture.pixel(&image, [112., thumb_y]), 0xff0000);
+        assert_eq!(capture.pixel(&image, [145., thumb_y]), background);
+        assert_eq!(
+            capture.pixel(&image, [4., 144.]),
+            Theme::new(i % 2 == 0).subtle
+        );
+    }
+    times.sort_by(f64::total_cmp);
+    eprintln!(
+        "20 switches including Metal readback, p50 {:.2} ms, p95 {:.2} ms",
+        times[9], times[18]
+    );
+    Ok(())
+}
+
 /// Synchronous, simulated scrolling on the real scene and Metal renderer.
 /// Set PPM_BENCH_PDF to a synthetic document, optionally PPM_BENCH_THEME=dark.
 /// cargo test --release --features visual --bin preview-pro-max visual::scroll -- --ignored --nocapture
@@ -330,11 +436,7 @@ fn scroll() -> Result<()> {
                     .iter()
                     .any(|key| !key.thumbnail && key.page == *page)
             }));
-            let bytes = tab
-                .rasters
-                .values()
-                .map(|img| img.as_bytes(0).unwrap().len())
-                .sum::<usize>();
+            let bytes = tab.rasters.values().map(|img| img.bytes()).sum::<usize>();
             peak_images = peak_images.max(tab.rasters.len());
             peak_bytes = peak_bytes.max(bytes);
             peak_text = peak_text.max(tab.text.len());

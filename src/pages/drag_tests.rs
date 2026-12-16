@@ -1,4 +1,7 @@
-use crate::viewer::{Viewer, tests::mount};
+use crate::viewer::{
+    Viewer,
+    tests::{mount, wait},
+};
 use gpui::{
     Modifiers, MouseButton::Left, Pixels, Point, TestAppContext, VisualTestContext, point, px,
 };
@@ -105,13 +108,21 @@ fn committing_a_page_number_cannot_draw_or_erase_on_the_old_page(cx: &mut TestAp
     let (_dir, view, cx) = mount(cx);
     let at = point(px(450.), px(300.));
     let end = point(px(550.), px(350.));
+    view.read_with(cx, |v, _| v.tab().engine.as_ref().unwrap().pause(true));
     cx.simulate_keystrokes("p 1 g 1 2");
     cx.simulate_mouse_down(at, Left, Modifiers::none());
     cx.simulate_mouse_move(end, Left, Modifiers::none());
     cx.simulate_mouse_up(end, Left, Modifiers::none());
+    // The old frame is still on screen and must not accept a new stroke.
+    cx.simulate_click(at, Modifiers::none());
     view.read_with(cx, |v, _| {
         assert_eq!(v.tab().state.page, 12);
+        assert!(v.tab().previous_view.is_some());
         assert!(v.edits().unwrap().drawings().is_empty());
+        v.tab().engine.as_ref().unwrap().pause(false);
+    });
+    wait(&view, cx, "page 12 drawn", |v| {
+        v.tab().previous_view.is_none()
     });
     cx.simulate_click(at, Modifiers::none());
     view.read_with(cx, |v, _| {
@@ -126,6 +137,9 @@ fn committing_a_page_number_cannot_draw_or_erase_on_the_old_page(cx: &mut TestAp
         assert_eq!(v.edits().unwrap().drawings().len(), 1);
     });
     // A keyboard jump while the button is down must also leave page 1 alone.
+    wait(&view, cx, "page 1 drawn", |v| {
+        v.tab().previous_view.is_none()
+    });
     cx.simulate_keystrokes("p");
     cx.simulate_mouse_down(at, Left, Modifiers::none());
     assert!(view.read_with(cx, |v, _| v.stroke.is_some()));

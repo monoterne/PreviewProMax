@@ -49,12 +49,14 @@ impl Viewer {
     }
     pub(crate) fn jump(&mut self, page: usize, pos: Option<[f32; 2]>, cx: &mut Context<Self>) {
         self.stroke = None;
+        self.selecting = None;
         let height = self.view[1];
         let tab = self.tab_mut();
         if tab.info.is_none() {
             return;
         }
         tab.pending_hit = None;
+        tab.hold_view();
         tab.layout.go(&mut tab.state, page, pos);
         sidebar::reveal_thumbnail(tab, height);
         self.changed(cx);
@@ -81,8 +83,14 @@ impl Viewer {
     }
     pub fn select_hit(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
         let height = self.view[1];
+        if i >= self.tab().hits.len() {
+            return;
+        }
+        self.stroke = None;
+        self.selecting = None;
         let tab = self.tab_mut();
-        let Some(hit) = tab.hits.get(i) else { return };
+        tab.hold_view();
+        let hit = &tab.hits[i];
         tab.state.selected = Some(i);
         if let Some(rect) = hit.rects.first() {
             tab.layout.reveal_match(&mut tab.state, hit.page, *rect);

@@ -44,12 +44,26 @@ pub struct Stroke {
 }
 
 impl Tab {
-    fn schedule(&mut self, view: [f32; 2], dark: bool, invert_images: bool, w: &mut Window) {
+    // Keep only the last painted viewport across a burst of jumps. The actual
+    // page number, sidebar and worker queue follow the latest request.
+    pub fn hold_view(&mut self) {
+        if self.previous_view.is_none()
+            && self
+                .layout
+                .visible(&self.state)
+                .any(|n| self.image(n, false).is_some())
+        {
+            self.previous_view = Some(self.state.clone());
+        }
+    }
+
+    fn schedule(&mut self, view: [f32; 2], invert_images: bool, w: &mut Window) {
         let Some(info) = &self.info else { return };
         let t = &mut self.state;
         let count = info.pages.len();
         let old_page = t.page;
         let rotated = self.layout.rotation_changed(t.rotation);
+        let resized = self.layout.viewport != view;
         let restore = self.layout.viewport == [0.; 2] && t.thumbnail_top == 0.;
         let window_width = f32::from(w.viewport_size().width);
         self.layout.update(&info.pages, t, view, window_width, None);
@@ -61,14 +75,26 @@ impl Tab {
             page,
             width: (width * scale).round().max(1.) as u32,
             rotation,
-            dark,
-            invert_images: dark && invert_images,
+            invert_images,
             thumbnail,
         };
         let mut wanted = visible
             .clone()
             .map(|n| key(n, self.layout.page(n, t).w, false))
             .collect::<Vec<_>>();
+        // Never wait on prefetch, thumbnails or a failed page. A different
+        // layout invalidates the old page positions.
+        let swap = self.previous_view.as_ref().is_some_and(|old| {
+            resized
+                || rotated
+                || old.zoom != t.zoom
+                || wanted
+                    .iter()
+                    .all(|k| self.rasters.contains_key(k) || self.failed.contains(k))
+        });
+        if swap {
+            self.previous_view = None;
+        }
         let neighbors = [visible.end, visible.start.saturating_sub(1)];
         if thumbnails && (old_page != t.page || rotated || restore) {
             sidebar::reveal(self, view[1]);
@@ -82,31 +108,45 @@ impl Tab {
         }
         for n in neighbors {
             if n > 0 && n <= count {
-                wanted.push(key(n, self.layout.page(n, &self.state).w, false));
+                // Prefetch at most one screen ahead or behind. A zoomed page
+                // can be several screens tall with two 8 MP paper surfaces.
+                let page = self.layout.page(n, &self.state);
+                if page.y < 2. * view[1] && page.y + page.h > -view[1] {
+                    wanted.push(key(n, page.w, false));
+                }
             }
         }
-        if wanted == self.wanted {
+        let changed = wanted != self.wanted;
+        if !changed && !swap {
             return;
         }
+        let held = self
+            .previous_view
+            .as_ref()
+            .map(|old| self.layout.visible(old))
+            .unwrap_or_default();
         self.failed.retain(|k| wanted.contains(k));
         self.rasters.retain(|k, image| {
-            // During pinch keep the previous resolution until its replacement arrives.
-            let keep = wanted.iter().any(|next| {
-                k.page == next.page
-                    && k.thumbnail == next.thumbnail
-                    && k.rotation == next.rotation
-                    && k.dark == next.dark
-                    && k.invert_images == next.invert_images
-            });
+            // Keep the last frame during a pinch or an image inversion change.
+            let keep = (!k.thumbnail && held.contains(&k.page))
+                || wanted.iter().any(|next| {
+                    k.page == next.page
+                        && k.thumbnail == next.thumbnail
+                        && k.rotation == next.rotation
+                });
             if !keep {
-                let _ = w.drop_image(image.clone());
+                image.release(w);
             }
             keep
         });
-        let retained = |n: &usize| wanted.iter().any(|k| !k.thumbnail && k.page == *n);
+        let retained =
+            |n: &usize| held.contains(n) || wanted.iter().any(|k| !k.thumbnail && k.page == *n);
         self.text.retain(|n, _| retained(n));
         self.links.retain(|n, _| retained(n));
         self.link_focus.retain(|n, _| retained(n));
+        if !changed {
+            return;
+        }
         let missing = wanted
             .iter()
             .copied()
@@ -387,7 +427,7 @@ impl Viewer {
         if !editing {
             self.commit_number(w, cx);
         }
-        self.tab_mut().schedule(view, dark, invert, w);
+        self.tab_mut().schedule(view, invert, w);
         self.cancel_moved_stroke(w);
         self.refresh_selection(cx);
         let t = self.tab();
@@ -490,9 +530,9 @@ impl Viewer {
                     v.zoom(t.state.zoom * (1. + e.delta), anchor, cx);
                 }
             }));
-        for n in t.layout.visible(&t.state) {
-            let frame = self.page_frame(n, w);
-            let p = frame.bounds;
+        let displayed = t.previous_view.as_ref().unwrap_or(&t.state);
+        for n in t.layout.visible(displayed) {
+            let p = t.layout.page(n, displayed);
             let selection = self
                 .selection
                 .and_then(|sel| {
@@ -511,16 +551,24 @@ impl Viewer {
                 .overflow_hidden()
                 .shadow(theme.page_shadow())
                 .bg(rgb(if dark { 0x232428 } else { 0xffffff }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |v, e, w, cx| v.press(frame, e, w, cx)),
-                );
+                .when(t.previous_view.is_none(), |page| {
+                    let frame = self.page_frame(n, w);
+                    page.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |v, e, w, cx| v.press(frame, e, w, cx)),
+                    )
+                });
             if let Some(image) = t.image(n, false) {
-                page = page.child(img(image).size_full().object_fit(ObjectFit::Fill));
+                page = page.child(
+                    img(image.paper(dark))
+                        .size_full()
+                        .object_fit(ObjectFit::Fill),
+                );
             } else if t.failed.iter().any(|k| k.page == n && !k.thumbnail) {
                 page = page.child(tr("unableToRenderPage"));
             }
-            if self.tool.is_none()
+            if t.previous_view.is_none()
+                && self.tool.is_none()
                 && let Some(links) = t.links.get(&n)
             {
                 for (i, link) in links.iter().enumerate() {
@@ -571,7 +619,7 @@ impl Viewer {
                 self.stroke.as_ref().map(|s| &s.drawing),
                 &selection,
                 &t.hits,
-                t.state.selected,
+                displayed.selected,
             )));
             container = container.child(
                 div()

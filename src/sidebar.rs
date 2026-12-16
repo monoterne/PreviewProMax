@@ -403,7 +403,7 @@ fn page_panel(
             .border_1()
             .border_color(rgb(theme.border));
         if let Some(image) = tab.image(page, true) {
-            paper = paper.child(img(image).size_full());
+            paper = paper.child(img(image.paper(dark_paper)).size_full());
         } else {
             paper = paper.flex().items_center().justify_center().child(
                 div().flex().flex_col().gap(px(12.)).children(
@@ -1135,6 +1135,49 @@ mod tests {
         cx.simulate_keystrokes("down");
         activate(cx, "enter");
         assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 24);
+    }
+
+    #[gpui::test]
+    fn thumbnail_clicks_keep_one_frame_and_skip_superseded_pages(cx: &mut gpui::TestAppContext) {
+        use crate::viewer::tests::{mount, wait};
+        use gpui::{Modifiers, point, px};
+        let (_dir, view, cx) = mount(cx);
+        view.update(cx, |v, cx| {
+            let tab = v.tab_mut();
+            tab.state.thumbnail_top = super::page_rows(tab)[16].y;
+            cx.notify();
+        });
+        wait(&view, cx, "distant thumbnails", |v| {
+            v.tab().image(18, true).is_some()
+        });
+        view.read_with(cx, |v, _| v.tab().engine.as_ref().unwrap().pause(true));
+        for page in [17, 18] {
+            let point = view.read_with(cx, |v, _| {
+                let tab = v.tab();
+                let y = super::page_rows(tab)[page - 1].y - tab.state.thumbnail_top;
+                point(px(v.side / 2.), px(v.top + super::PAGES_TOP + y + 40.))
+            });
+            cx.simulate_click(point, Modifiers::none());
+            cx.run_until_parked();
+            view.read_with(cx, |v, _| {
+                let tab = v.tab();
+                assert_eq!(tab.state.page, page);
+                assert_eq!(tab.previous_view.as_ref().unwrap().page, 1);
+                assert!(tab.image(1, false).is_some());
+                assert!(tab.image(page, false).is_none());
+            });
+        }
+        view.read_with(cx, |v, _| v.tab().engine.as_ref().unwrap().pause(false));
+        wait(&view, cx, "last thumbnail clicked", |v| {
+            v.tab().previous_view.is_none()
+        });
+        view.read_with(cx, |v, _| {
+            let tab = v.tab();
+            assert_eq!(tab.state.page, 18);
+            assert!(tab.image(18, false).is_some());
+            assert!(tab.image(1, false).is_none());
+            assert!(!tab.text.contains_key(&1));
+        });
     }
 
     #[gpui::test]

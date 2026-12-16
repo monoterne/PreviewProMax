@@ -85,12 +85,13 @@ fn keyboard_navigation_and_virtualized_pages(cx: &mut TestAppContext) {
         cx.simulate_keystrokes("d");
     }
     wait(&view, cx, "rotated dark paper and thumbnail", |v| {
-        [true, false].into_iter().all(|thumbnail| {
-            v.tab()
-                .rasters
-                .keys()
-                .any(|k| k.page == 24 && k.thumbnail == thumbnail && k.dark && k.rotation == 90)
-        })
+        v.dark_paper
+            && [true, false].into_iter().all(|thumbnail| {
+                v.tab()
+                    .rasters
+                    .keys()
+                    .any(|k| k.page == 24 && k.thumbnail == thumbnail && k.rotation == 90)
+            })
     });
     cx.simulate_keystrokes("l");
     wait(&view, cx, "light paper in dark appearance", |v| {
@@ -99,7 +100,7 @@ fn keyboard_navigation_and_virtualized_pages(cx: &mut TestAppContext) {
             && v.tab()
                 .rasters
                 .keys()
-                .any(|k| !k.dark && !k.thumbnail && k.rotation == 90)
+                .any(|k| !k.thumbnail && k.rotation == 90)
     });
 }
 
@@ -1125,6 +1126,23 @@ fn restored_find_scroll_survives_frames_before_results(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn theme_shortcuts_reuse_pages_and_thumbnails(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    let images = |v: &Viewer| {
+        [false, true].map(|thumbnail| v.tab().image(1, thumbnail).unwrap().paper(v.dark_paper).id)
+    };
+    let first = view.read_with(cx, |v, _| images(v));
+    cx.simulate_keystrokes("d");
+    let second = view.read_with(cx, |v, _| images(v));
+    assert_ne!(first[0], second[0]);
+    assert_ne!(first[1], second[1]);
+    for expected in [first, second, first] {
+        cx.simulate_keystrokes("d");
+        assert_eq!(view.read_with(cx, |v, _| images(v)), expected);
+    }
+}
+
+#[gpui::test]
 fn appearance_repaints_other_windows_in_the_same_profile(cx: &mut TestAppContext) {
     let (dir, first, source) = mount(cx);
     let store = first.read_with(source, |v, _| v.store.clone());
@@ -1159,10 +1177,7 @@ fn appearance_repaints_other_windows_in_the_same_profile(cx: &mut TestAppContext
             let keys = &v.tab().wanted;
             assert!(keys.iter().any(|k| k.thumbnail));
             assert!(keys.iter().any(|k| !k.thumbnail));
-            assert!(
-                keys.iter()
-                    .all(|k| k.dark == paper && k.invert_images == (paper && invert))
-            );
+            assert!(keys.iter().all(|k| k.invert_images == invert));
         });
     }
 }

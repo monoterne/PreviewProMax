@@ -17,7 +17,6 @@ pub fn engine() -> Result<()> {
                     page: 1,
                     width: 612,
                     rotation: 0,
-                    dark: true,
                     invert_images: false,
                     thumbnail: false,
                 }]);

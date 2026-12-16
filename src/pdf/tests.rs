@@ -10,7 +10,6 @@ fn key(page: usize) -> RenderKey {
         page,
         width: 500,
         rotation: 0,
-        dark: false,
         invert_images: false,
         thumbnail: false,
     }
@@ -42,9 +41,12 @@ fn render(engine: &Engine, events: &Receiver<Event>, key: RenderKey) -> Raster {
         Event::Rendered(raster) => {
             assert_eq!(raster.key, key);
             assert_eq!(
-                raster.bgra.len(),
+                raster.light.len(),
                 (raster.width * raster.height * 4) as usize
             );
+            if let Some(dark) = &raster.dark {
+                assert_eq!(dark.len(), raster.light.len());
+            }
             raster
         }
         other => panic!("Expected rendered page, got {other:?}"),
@@ -277,22 +279,38 @@ fn dark_pages_and_thumbnails_keep_image_colors_at_all_rotations() {
             assert_eq!(raster.text.is_none(), thumbnail);
             assert_eq!(raster.height, if rotation % 180 == 0 { 792 } else { 316 });
             let middle = ((raster.height / 2 * raster.width + raster.width / 2) * 4) as usize;
-            (
-                raster.bgra[..4].to_vec(),
-                raster.bgra[middle..middle + 4].to_vec(),
-            )
+            assert_eq!(raster.light[..4], [255; 4]);
+            assert_eq!(raster.light[middle..middle + 4], [0, 0, 255, 255]);
+            let dark = raster.dark.unwrap();
+            assert_eq!(dark[..4], [40, 36, 35, 255]);
+            dark[middle..middle + 4].to_vec()
         };
         let red = [0, 0, 255, 255];
-        let (paper, image) = draw(key);
-        assert_eq!(paper, [255; 4]);
-        assert_eq!(image, red);
-        key.dark = true;
-        let (paper, image) = draw(key);
-        assert_eq!(paper, [40, 36, 35, 255]);
-        assert_eq!(image, red);
+        assert_eq!(draw(key), red);
         key.invert_images = true;
-        let (_, image) = draw(key);
-        assert_ne!(image, red);
+        assert_ne!(draw(key), red);
+    }
+}
+
+#[test]
+fn preserved_full_page_scans_share_one_surface() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scan.pdf");
+    let stream = "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID ff0000> EI Q";
+    std::fs::write(&path, sample_text_pdf(stream)).unwrap();
+    let (engine, events) = Engine::open(path);
+    opened(&events);
+    for thumbnail in [false, true] {
+        let mut request = RenderKey {
+            thumbnail,
+            ..key(1)
+        };
+        let raster = render(&engine, &events, request);
+        assert!(raster.dark.is_none());
+        assert_eq!(raster.light[..4], [0, 0, 255, 255]);
+        request.invert_images = true;
+        let inverted = render(&engine, &events, request);
+        assert_ne!(inverted.dark.unwrap()[..4], raster.light[..4]);
     }
 }
 
@@ -315,7 +333,7 @@ fn raster_cap_and_cancellation() {
     assert!(raster.width * raster.height <= 8_000_000);
     assert!(raster.width > 2000);
     assert_eq!(
-        raster.bgra.len(),
+        raster.light.len(),
         (raster.width * raster.height * 4) as usize
     );
 }
@@ -886,14 +904,14 @@ fn legacy_offsets_are_utf16_not_bytes_or_glyph_counts() {
 
 /// Measure raster delivery without UI scheduling or a retained page cache.
 /// Set PPM_BENCH_PDF to another synthetic document and PPM_BENCH_THEME to
-/// "dark" or "invert" for the two dark paper modes.
+/// "invert" to measure image inversion instead of preserving images.
 #[test]
 #[ignore = "manual release throughput measurement"]
 fn raster_throughput() {
     let path = std::env::var_os("PPM_BENCH_PDF")
         .map(PathBuf::from)
         .unwrap_or_else(fixture);
-    let theme = std::env::var("PPM_BENCH_THEME").unwrap_or_else(|_| "light".into());
+    let theme = std::env::var("PPM_BENCH_THEME").unwrap_or_else(|_| "preserve".into());
     let start = Instant::now();
     let (engine, events) = Engine::open(path);
     let count = opened(&events).pages.len();
@@ -902,7 +920,6 @@ fn raster_throughput() {
         (1..=count)
             .map(|page| RenderKey {
                 width: 1200,
-                dark: theme != "light",
                 invert_images: theme == "invert",
                 ..key(page)
             })

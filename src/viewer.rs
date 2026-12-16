@@ -18,10 +18,40 @@ use std::{
     time::Duration,
 };
 
+pub struct PageImages {
+    light: Arc<RenderImage>,
+    dark: Option<Arc<RenderImage>>,
+}
+
+impl PageImages {
+    pub fn paper(&self, dark: bool) -> Arc<RenderImage> {
+        if dark && let Some(image) = &self.dark {
+            return image.clone();
+        }
+        self.light.clone()
+    }
+
+    pub fn release(&self, w: &mut Window) {
+        let _ = w.drop_image(self.light.clone());
+        if let Some(image) = &self.dark {
+            let _ = w.drop_image(image.clone());
+        }
+    }
+
+    #[cfg(all(test, feature = "visual", target_os = "macos"))]
+    pub fn bytes(&self) -> usize {
+        std::iter::once(&self.light)
+            .chain(&self.dark)
+            .map(|img| img.as_bytes(0).unwrap().len())
+            .sum()
+    }
+}
+
 #[derive(Default)]
 pub struct Tab {
     pub id: u64,
     pub state: SavedTab,
+    pub previous_view: Option<SavedTab>,
     pub info: Option<Info>,
     pub engine: Option<Engine>,
     pub layout: Layout,
@@ -36,7 +66,7 @@ pub struct Tab {
     pub events: Option<async_channel::Receiver<Event>>,
     pub close_after_save: bool,
     pub pending_hit: Option<isize>,
-    pub rasters: HashMap<RenderKey, Arc<RenderImage>>,
+    pub rasters: HashMap<RenderKey, PageImages>,
     pub wanted: Vec<RenderKey>,
     pub failed: HashSet<RenderKey>,
     pub text: HashMap<usize, PageText>,
@@ -51,11 +81,11 @@ impl Tab {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| tr("newTab").into())
     }
-    pub fn image(&self, page: usize, thumbnail: bool) -> Option<Arc<RenderImage>> {
+    pub fn image(&self, page: usize, thumbnail: bool) -> Option<&PageImages> {
         self.rasters
             .iter()
             .find(|(k, _)| k.page == page && k.thumbnail == thumbnail)
-            .map(|(_, i)| i.clone())
+            .map(|(_, i)| i)
     }
     pub fn release(&mut self, w: &mut Window) {
         if let Some(engine) = &self.engine {
@@ -63,10 +93,11 @@ impl Tab {
             engine.request(vec![]);
         }
         for (_, image) in self.rasters.drain() {
-            let _ = w.drop_image(image);
+            image.release(w);
         }
         self.copy_id += 1;
         self.pending_hit = None;
+        self.previous_view = None;
         self.wanted.clear();
         self.text.clear();
         self.links.clear();
@@ -372,13 +403,22 @@ impl Viewer {
         self.tab_mut().cancel_copy();
         self.save(false);
     }
-    pub fn appearance(&mut self, w: &Window) {
+    pub fn appearance(&mut self, w: &mut Window) {
         let p = self.store.preferences();
         self.dark = p.dark.unwrap_or(matches!(
             w.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         ));
-        self.dark_paper = self.dark && !p.light_pages;
+        let dark_paper = self.dark && !p.light_pages;
+        if self.dark_paper != dark_paper {
+            // Only the active paper needs a place in the GPU atlas.
+            for image in self.tab().rasters.values() {
+                if image.dark.is_some() {
+                    let _ = w.drop_image(image.paper(self.dark_paper));
+                }
+            }
+            self.dark_paper = dark_paper;
+        }
         self.invert = p.invert_images;
     }
     pub(super) fn update_other_windows(
@@ -795,18 +835,25 @@ impl Viewer {
                         .resize_with(r.links.len(), || cx.focus_handle().tab_stop(true));
                     tab.links.insert(page, r.links);
                 }
-                let Some(buffer) = image::RgbaImage::from_raw(r.width, r.height, r.bgra) else {
-                    return;
+                let texture = |pixels| {
+                    let buffer = image::RgbaImage::from_raw(r.width, r.height, pixels)
+                        .expect("worker returned invalid raster dimensions");
+                    Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))
                 };
-                let texture = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
                 tab.rasters.retain(|k, old| {
                     if k.page != page || k.thumbnail != r.key.thumbnail {
                         return true;
                     }
-                    let _ = w.drop_image(old.clone());
+                    old.release(w);
                     false
                 });
-                tab.rasters.insert(r.key, texture);
+                tab.rasters.insert(
+                    r.key,
+                    PageImages {
+                        light: texture(r.light),
+                        dark: r.dark.map(texture),
+                    },
+                );
                 if missing_text {
                     self.message(tr("unableToReadText"), w, cx);
                 }

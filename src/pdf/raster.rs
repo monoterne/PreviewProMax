@@ -12,7 +12,6 @@ pub struct RenderKey {
     /// Desired width after rotation, in physical pixels.
     pub width: u32,
     pub rotation: u16,
-    pub dark: bool,
     pub invert_images: bool,
     pub thumbnail: bool,
 }
@@ -22,7 +21,10 @@ pub struct Raster {
     pub key: RenderKey,
     pub width: u32,
     pub height: u32,
-    pub bgra: Vec<u8>,
+    /// Two presentations of the same MuPDF draw, with identical glyph geometry.
+    pub light: Vec<u8>,
+    /// Full-page scans with preserved image colors reuse the original.
+    pub dark: Option<Vec<u8>>,
     pub text: Option<PageText>,
     pub links: Vec<Link>,
 }
@@ -106,8 +108,8 @@ fn darken(pixels: &mut [u8], mask: Option<&[u8]>) {
         if mask.is_some_and(|mask| mask[index] != 0) {
             continue;
         }
-        if pixel[..3] == [255; 3] {
-            pixel[..3].copy_from_slice(&[40, 36, 35]);
+        if *pixel == [255; 4] {
+            *pixel = [40, 36, 35, 255];
             continue;
         }
         let [b, g, r] = [pixel[0], pixel[1], pixel[2]].map(|v| f32::from(255 - v));
@@ -131,16 +133,21 @@ pub(super) fn render(
     let (ctm, width, height) = transform(bounds, key)?;
     let list = page.to_display_list(true)?;
     ensure!(wanted(), "Render canceled");
-    let mask = if key.dark && !key.invert_images {
-        image_mask(&list, &ctm, width, height)?
-    } else {
+    let mask = if key.invert_images {
         None
+    } else {
+        image_mask(&list, &ctm, width, height)?
     };
 
     // The worker exclusively owns MuPDF. Replay in bands for bounded scratch
     // memory and cancellation points without sharing a raw fz_cookie pointer.
     let colorspace = Colorspace::device_bgr();
-    let mut bgra = Vec::with_capacity((width * height * 4) as usize);
+    let bytes = (width * height * 4) as usize;
+    let mut light = Vec::with_capacity(bytes);
+    let preserved_scan = mask
+        .as_ref()
+        .is_some_and(|mask| !mask.samples().contains(&0));
+    let mut dark = (!preserved_scan).then(|| Vec::with_capacity(bytes));
     let rows = (1_048_576 / width).min(height);
     for y in (0..height).step_by(rows as usize) {
         ensure!(wanted(), "Render canceled");
@@ -150,14 +157,15 @@ pub(super) fn render(
         let draw = Device::from_pixmap(&band)?;
         list.run(&draw, &ctm, band.rect().into())?;
         drop(draw);
-        if key.dark {
+        light.extend_from_slice(band.samples());
+        if let Some(dark) = &mut dark {
             let start = (y * width) as usize;
             darken(
                 band.samples_mut(),
                 mask.as_ref().map(|mask| &mask.samples()[start..]),
             );
+            dark.extend_from_slice(band.samples());
         }
-        bgra.extend_from_slice(band.samples());
     }
     ensure!(wanted(), "Render canceled");
     let (text, links) = if key.thumbnail {
@@ -171,7 +179,8 @@ pub(super) fn render(
         key,
         width,
         height,
-        bgra,
+        light,
+        dark,
         text,
         links,
     })

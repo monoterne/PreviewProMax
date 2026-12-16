@@ -5,6 +5,7 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex, MutexGuard,
@@ -176,7 +177,12 @@ impl Sessions {
     fn write(&self, dir: &Path) -> Result<()> {
         // Keep the last complete snapshot available to readers throughout a save.
         let mut pending = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(&mut pending, self)?;
+        // A theme switch writes the full session. Batch the serializer's
+        // small writes before the atomic rename.
+        let mut output = BufWriter::new(pending.as_file_mut());
+        serde_json::to_writer(&mut output, self)?;
+        output.flush()?;
+        drop(output);
         pending.persist(dir.join("sessions.json"))?;
         Ok(())
     }
