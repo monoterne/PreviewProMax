@@ -556,7 +556,7 @@ fn compact_toolbar_drawing_button_accepts_clicks(cx: &mut TestAppContext) {
             "toolbar width {width}"
         );
         // Six compact controls separate the palette's right edge from the window margin.
-        let left = width - 16. - 6. * 36. - 248.;
+        let left = width - 12. - 6. * 36. - 248.;
         cx.simulate_click(point(px(left + 25.), px(167.)), Modifiers::none());
         assert_eq!(view.read_with(cx, |v, _| v.color), Some(COLORS[0]));
         cx.simulate_click(point(px(left + 53.), px(167.)), Modifiers::none());
@@ -1009,4 +1009,74 @@ fn hidden_window_waits_for_client_size(cx: &mut TestAppContext) {
         assert_eq!(v.view[1] + v.top, 680.);
         assert_eq!(v.tab_offset, 0.);
     });
+}
+
+#[gpui::test]
+fn restored_find_scroll_survives_frames_before_results(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    for top in [6627., 700.] {
+        view.update(cx, |v, cx| {
+            let tab = v.tab_mut();
+            tab.state.panel = "search".into();
+            tab.state.query = "target".into();
+            tab.state.selected = Some(71);
+            tab.state.results_top = top;
+            tab.state.page = 24;
+            tab.searching = true;
+            tab.hits.clear();
+            tab.hit_rows = Default::default();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.tab().state.results_top), top);
+        view.update(cx, |v, _| v.tab_mut().search());
+        wait(&view, cx, "restored Find", |v| v.tab().hits.len() == 72);
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.tab().state.selected, Some(71));
+            assert_eq!(v.tab().state.results_top, top);
+        });
+    }
+}
+
+#[gpui::test]
+fn appearance_repaints_other_windows_in_the_same_profile(cx: &mut TestAppContext) {
+    let (dir, first, source) = mount(cx);
+    let store = first.read_with(source, |v, _| v.store.clone());
+    let mut app = source.cx.clone();
+    let (second, target) = app.add_window_view(|w, cx| {
+        Viewer::new(
+            store,
+            Default::default(),
+            vec![dir.path().join("viewer.pdf")],
+            None,
+            w,
+            cx,
+        )
+    });
+    wait(&second, target, "second window", |v| {
+        v.tab().image(1, true).is_some()
+    });
+    if first.read_with(source, |v, _| v.dark) {
+        source.simulate_keystrokes("d");
+    }
+    for (command, dark, paper, invert) in [
+        ("darkMode", true, true, true),
+        ("lightPages", true, false, true),
+        ("lightPages", true, true, true),
+        ("invertImages", true, true, false),
+        ("darkMode", false, false, false),
+    ] {
+        first.update_in(source, |v, w, cx| v.command(command, w, cx));
+        target.run_until_parked();
+        second.read_with(target, |v, _| {
+            assert_eq!((v.dark, v.dark_paper, v.invert), (dark, paper, invert));
+            let keys = &v.tab().wanted;
+            assert!(keys.iter().any(|k| k.thumbnail));
+            assert!(keys.iter().any(|k| !k.thumbnail));
+            assert!(
+                keys.iter()
+                    .all(|k| k.dark == paper && k.invert_images == (paper && invert))
+            );
+        });
+    }
 }

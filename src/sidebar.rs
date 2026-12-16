@@ -398,6 +398,7 @@ fn page_panel(
             .h(px(h + 2.))
             .flex_none()
             .bg(rgb(if dark_paper { 0x232428 } else { 0xffffff }))
+            .shadow(theme.control_shadow())
             .overflow_hidden()
             .border_1()
             .border_color(rgb(theme.border));
@@ -853,7 +854,8 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = panel(self.tab());
-        if active == "find" {
+        // A restored search has a scroll position before it has any rows.
+        if active == "find" && !self.tab().searching {
             resize_results(self.tab_mut(), width, height);
         }
         let tab = self.tab();
@@ -894,7 +896,7 @@ impl Viewer {
                         el.bg(rgb(theme.panel))
                             .border_color(rgb(theme.border))
                             .text_color(text)
-                            .shadow_sm()
+                            .shadow(theme.control_shadow())
                     })
                     .child(tr(name))
                     .on_key_down(cx.listener(move |view, event: &KeyDownEvent, w, cx| {

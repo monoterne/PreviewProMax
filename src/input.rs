@@ -694,7 +694,11 @@ impl Element for TextElement {
 
         let cursor_pos = line.x_for_index(cursor);
         let mut bounds = bounds;
-        bounds.origin.x -= (cursor_pos - bounds.size.width + px(3.)).max(px(0.));
+        if style.text_align == gpui::TextAlign::Center && line.width + px(3.) <= bounds.size.width {
+            bounds.origin.x += (bounds.size.width - line.width) / 2.;
+        } else {
+            bounds.origin.x -= (cursor_pos - bounds.size.width + px(3.)).max(px(0.));
+        }
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
@@ -1093,7 +1097,8 @@ mod tests {
         assert_eq!(field.read_with(cx, |f, _| f.selected_range.clone()), 1..1);
         cx.simulate_keystrokes("backspace enter");
         assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 4);
-        let padding = field.read_with(cx, |f, _| caret(f, 0) - point(px(4.), px(0.)));
+        // The centered text can move horizontally. Click the wrapper above it.
+        let padding = field.read_with(cx, |f, _| caret(f, 0) - point(px(0.), px(11.)));
         cx.simulate_click(padding, gpui::Modifiers::none());
         field.update_in(cx, |f, w, _| {
             assert!(f.focus_handle.is_focused(w));

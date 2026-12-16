@@ -241,18 +241,21 @@ fn imports_webkit_wal_utf16_legacy_palette_and_rotated_strokes_once() -> Result<
         glyphs: vec![
             Glyph {
                 space_before: false,
+                suppressed: false,
                 ch: 'A',
                 rect: [0., 0., 0.1, 0.1],
                 line: 0,
             },
             Glyph {
                 space_before: false,
+                suppressed: false,
                 ch: 'B',
                 rect: [0.1, 0., 0.2, 0.1],
                 line: 0,
             },
             Glyph {
                 space_before: false,
+                suppressed: false,
                 ch: '😀',
                 rect: [0., 0.1, 0.1, 0.2],
                 line: 1,

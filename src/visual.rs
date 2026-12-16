@@ -90,7 +90,7 @@ impl Capture {
         self.wait(|v| {
             let tab = v.tab();
             v.modal.is_some()
-                || name == "welcome"
+                || matches!(name, "welcome" | "drop")
                 || (tab.info.is_some()
                     && !tab.searching
                     && !tab.wanted.is_empty()
@@ -127,7 +127,7 @@ impl Capture {
 
     fn pages_and_find(&mut self) -> Result<()> {
         let image = self.capture("pages")?;
-        let top = if self.width <= 800 { 129. } else { 89. };
+        let top = if self.width <= 800 { 135. } else { 89. };
         assert_eq!(
             self.pixel(&image, [4., top + 55.]),
             Theme::new(self.dark).subtle
@@ -135,9 +135,11 @@ impl Capture {
         // The middle of the active sidebar button must contain an SVG
         // stroke. A tinted circular background alone used to pass this test.
         let fill = Theme::new(self.dark).soft;
+        let x0 = if self.width <= 960 { 92 } else { 96 };
+        assert_eq!(self.pixel(&image, [(x0 + 5) as f32, 24.]), fill);
         let mut strokes = 0;
         for y in 16..32 {
-            for x in 88..104 {
+            for x in x0 + 8..x0 + 24 {
                 if self.pixel(&image, [x as f32, y as f32]) != fill {
                     strokes += 1;
                 }
@@ -200,11 +202,33 @@ impl Capture {
         let preserved = self.capture("preserved")?;
         let center = self.page_point(2, [0.5, 0.5])?;
         assert_eq!(self.pixel(&preserved, center), 0xff0000);
-        self.command("invertImages")?;
-        let inverted = self.capture("inverted")?;
-        assert_ne!(self.pixel(&inverted, center), 0xff0000);
+        if self.dark {
+            self.command("invertImages")?;
+            let inverted = self.capture("inverted")?;
+            assert_ne!(self.pixel(&inverted, center), 0xff0000);
+        }
         self.command("newTab")?;
         self.capture("welcome")?;
+        self.app.update_window(self.window.into(), |_, w, cx| {
+            w.dispatch_event(
+                gpui::PlatformInput::FileDrop(gpui::FileDropEvent::Entered {
+                    position: gpui::point(px(300.), px(300.)),
+                    paths: gpui::ExternalPaths(vec![root.join("1.pdf")].into()),
+                }),
+                cx,
+            );
+        })?;
+        let overlay = self.capture("drop")?;
+        assert_eq!(
+            self.pixel(&overlay, [560., 380.]),
+            Theme::new(self.dark).panel
+        );
+        self.app.update_window(self.window.into(), |_, w, cx| {
+            w.dispatch_event(
+                gpui::PlatformInput::FileDrop(gpui::FileDropEvent::Exited),
+                cx,
+            );
+        })?;
 
         use mupdf::pdf::{Encryption, PdfDocument, PdfWriteOptions};
         let mut options = PdfWriteOptions::default();
@@ -233,7 +257,7 @@ fn viewer() -> Result<()> {
                 fs::write(root.path().join("1.pdf"), smoke::PDF)?;
                 let mut capture = Capture::open(root.path(), width, scale, dark)?;
                 capture.pages_and_find()?;
-                if width == 1320 && dark && scale == 1 {
+                if width == 1320 && scale == 1 {
                     capture.panels(root.path())?;
                 }
             }

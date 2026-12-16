@@ -1,7 +1,7 @@
 use super::{Event, MarkupResult, document::normalized};
 use crate::annotations::{Markup, Removal, Style};
 use anyhow::Result;
-use mupdf::{Page, Rect, TextPageFlags, pdf::PdfDocument};
+use mupdf::{Page, Rect, TextCharFlags, TextPageFlags, pdf::PdfDocument};
 use regex::Regex;
 use std::{ops::Range, sync::LazyLock};
 use unicode_normalization::{
@@ -15,6 +15,9 @@ pub struct Glyph {
     // Preserve glyph indices for selection and stored markup. A positioning
     // gap can separate words without contributing a character of its own.
     pub(crate) space_before: bool,
+    // Keep an explicit or MuPDF-generated blank in the index even when
+    // PDF.js treats it as tracking rather than a separator.
+    pub(crate) suppressed: bool,
     pub rect: [f32; 4],
     pub line: usize,
 }
@@ -31,24 +34,27 @@ pub struct PageText {
 
 impl PageText {
     pub(super) fn read(page: &Page, legacy: bool) -> Result<Self> {
-        let mut text = Self::extract(page)?;
+        let mut spacing = super::legacy::Spacing::new(page, legacy);
+        let mut text = Self::extract(page, &mut spacing)?;
         if legacy && !text.glyphs.is_empty() {
-            text.legacy_offsets = super::legacy::offsets(page, &text.glyphs).unwrap_or_default();
+            text.legacy_offsets =
+                super::legacy::offsets(page, &text.glyphs, &mut spacing).unwrap_or_default();
         }
         Ok(text)
     }
 
     // Extract the same page contents for selection and Find. Annotation
     // appearances belong to the raster and must not shift saved text offsets.
-    fn extract(page: &Page) -> Result<Self> {
+    fn extract(page: &Page, spacing: &mut super::legacy::Spacing<'_>) -> Result<Self> {
         let bounds = page.bounds()?;
         let text = page.to_text_page(TextPageFlags::CLIP)?;
-        let mut glyphs = Vec::new();
+        let mut glyphs: Vec<Glyph> = Vec::new();
         let mut directions = Vec::new();
         for block in text.blocks() {
             for row in block.lines() {
                 let line = directions.len();
                 let mut previous = None;
+                let mut spaces = 0;
                 for glyph in row.chars() {
                     if let Some(ch) = glyph.char() {
                         let quad = glyph.quad();
@@ -63,17 +69,28 @@ impl PageText {
                                 0
                             });
                         }
-                        let space_before = !ch.is_whitespace()
-                            && previous.is_some_and(|(origin, advance, em)| {
-                                let (gap, rise) =
-                                    super::legacy::spacing(origin, advance, em, glyph.origin());
-                                gap > 0.102 && rise <= 0.25
-                            });
-                        previous = (!ch.is_whitespace())
-                            .then(|| (glyph.origin(), quad.ur - quad.ul, glyph.size()));
+                        let mut space_before = false;
+                        if ch.is_whitespace() {
+                            if !glyph.flags().contains(TextCharFlags::SYNTHETIC) {
+                                spaces += 1;
+                            }
+                        } else {
+                            if let Some((prev, start)) = previous
+                                && let Some(split) =
+                                    spacing.word_gap(&prev, &glyph, row.wmode(), spaces == 1)
+                            {
+                                space_before = split && start == glyphs.len();
+                                for (i, blank) in glyphs[start..].iter_mut().enumerate() {
+                                    blank.suppressed = !split || i > 0;
+                                }
+                            }
+                            previous = Some((glyph, glyphs.len() + 1));
+                            spaces = 0;
+                        }
                         glyphs.push(Glyph {
                             ch,
                             space_before,
+                            suppressed: false,
                             rect: normalized(Rect::from(quad), bounds),
                             line,
                         });
@@ -92,6 +109,9 @@ impl PageText {
         let mut text = String::new();
         let mut previous = None;
         for glyph in self.glyphs.get(range).unwrap_or_default() {
+            if glyph.suppressed {
+                continue;
+            }
             if previous.is_some_and(|line| glyph.line != line) {
                 text.push('\n');
             } else if previous.is_some() && glyph.space_before {
@@ -101,6 +121,35 @@ impl PageText {
             previous = Some(glyph.line);
         }
         text
+    }
+
+    pub fn word_at(&self, index: usize) -> Range<usize> {
+        let Some(hit) = self.glyphs.get(index) else {
+            return 0..0;
+        };
+        let word = |glyph: &Glyph| {
+            glyph.line == hit.line && (glyph.suppressed || !glyph.ch.is_whitespace())
+        };
+        let mut range = index..index + 1;
+        if word(hit) {
+            while range.start > 0
+                && !self.glyphs[range.start].space_before
+                && word(&self.glyphs[range.start - 1])
+            {
+                range.start -= 1;
+            }
+            while range.start < index && self.glyphs[range.start].suppressed {
+                range.start += 1;
+            }
+            while self
+                .glyphs
+                .get(range.end)
+                .is_some_and(|g| !g.space_before && word(g))
+            {
+                range.end += 1;
+            }
+        }
+        range
     }
 
     pub fn nearest(&self, [x, y]: [f32; 2]) -> Option<usize> {
@@ -181,6 +230,9 @@ impl Hit {
         let mut matched = 0..0;
         let mut previous = text.glyphs[start].line;
         for (index, glyph) in text.glyphs.iter().enumerate().take(end).skip(start) {
+            if glyph.suppressed {
+                continue;
+            }
             if (previous != glyph.line
                 || (index > start && glyph.space_before)
                 || glyph.ch.is_whitespace())
@@ -274,6 +326,9 @@ impl Folded {
     fn from_page(text: &PageText) -> Self {
         let mut folded = Self::default();
         for (index, glyph) in text.glyphs.iter().enumerate() {
+            if glyph.suppressed {
+                continue;
+            }
             if index > 0 {
                 let previous = &text.glyphs[index - 1];
                 if previous.line != glyph.line {
@@ -397,7 +452,7 @@ impl Search {
 
     pub fn step(&mut self, document: &PdfDocument) -> Result<()> {
         let page = document.load_page((self.next_page - 1) as i32)?;
-        let text = PageText::extract(&page)?;
+        let text = PageText::read(&page, false)?;
         let folded = Folded::from_page(&text);
         let mut occurrence = 0;
         self.query.matches(&folded.value, |matched| {

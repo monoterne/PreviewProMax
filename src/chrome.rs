@@ -11,6 +11,7 @@ use std::sync::LazyLock;
 
 #[derive(Clone, Copy)]
 pub struct Theme {
+    dark: bool,
     pub panel: u32,
     pub subtle: u32,
     pub hover: u32,
@@ -27,6 +28,7 @@ impl Theme {
     pub fn new(dark: bool) -> Self {
         if dark {
             Self {
+                dark,
                 panel: 0x292c30,
                 subtle: 0x222529,
                 hover: 0x353940,
@@ -41,6 +43,7 @@ impl Theme {
             }
         } else {
             Self {
+                dark,
                 panel: 0xffffff,
                 subtle: 0xf6f7f8,
                 hover: 0xeceef1,
@@ -55,6 +58,22 @@ impl Theme {
             }
         }
     }
+
+    pub fn control_shadow(self) -> Vec<BoxShadow> {
+        shadow(1., 2., if self.dark { 0.12 } else { 0.05 })
+    }
+
+    pub fn page_shadow(self) -> Vec<BoxShadow> {
+        shadow(1., 4., if self.dark { 0.25 } else { 0.12 })
+    }
+
+    fn panel_shadow(self) -> Vec<BoxShadow> {
+        shadow(4., 12., if self.dark { 0.20 } else { 0.08 })
+    }
+}
+
+fn shadow(y: f32, blur: f32, alpha: f32) -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.), px(y), hsla(0., 0., 0., alpha)).blur_radius(px(blur))]
 }
 
 const TAB_ACTIONS_WIDTH: f32 = 108.;
@@ -101,7 +120,7 @@ impl Render for Tip {
             .rounded(px(8.))
             .border_1()
             .border_color(rgb(t.border))
-            .shadow_md()
+            .shadow(t.panel_shadow())
             .bg(rgb(t.panel))
             .px(px(8.))
             .py(px(4.))
@@ -288,14 +307,13 @@ impl Viewer {
         row()
             .id("navigation")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .gap(px(0.))
             .rounded_full()
             .h(px(38.))
             .px(px(4.))
             .bg(rgb(t.panel))
             .border_1()
             .border_color(rgb(t.border))
-            .shadow_sm()
+            .shadow(t.control_shadow())
             .child(nav("previousPage", "chevronLeft", cx))
             .child(
                 row()
@@ -303,9 +321,10 @@ impl Viewer {
                     .role(Role::TextInput)
                     .aria_label(tr("pageNumber"))
                     .tooltip(tooltip("pageNumber", tr("pageNumber"), t))
-                    .w(px(42.))
-                    .px(px(9.))
-                    .h(px(30.))
+                    .w(px(36.))
+                    .px(px(4.))
+                    .h(px(28.))
+                    .text_center()
                     .rounded_full()
                     .when(number.is_focused(w), |el| {
                         el.border_1().border_color(rgb(t.accent))
@@ -313,13 +332,14 @@ impl Viewer {
                     .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&number, cx))
                     .child(self.number.clone()),
             )
-            .child(div().text_color(rgb(t.muted)).child(format!("/  {total}")))
+            .child(div().text_color(rgb(t.muted)).child(format!("/ {total}")))
             .child(nav("nextPage", "chevronRight", cx))
-            .child(div().w(px(1.)).h(px(16.)).mx(px(8.)).bg(rgb(t.border)))
+            .child(div().w(px(1.)).h(px(16.)).mx(px(4.)).bg(rgb(t.border)))
             .child(nav("zoomOut", "minus", cx))
             .child(
                 div()
-                    .w(px(48.))
+                    .w(px(40.))
+                    .text_size(px(12.))
                     .text_center()
                     .child(format!("{:.0}%", 100. * tab.state.zoom)),
             )
@@ -379,10 +399,11 @@ impl Viewer {
         let tab = self.tab();
         let doc = tab.info.is_some();
         let narrow = width <= 800.;
-        let traffic = if cfg!(target_os = "macos") && !w.is_fullscreen() {
-            80.
+        let padding = if width <= 960. { 12. } else { 16. };
+        let left = if cfg!(target_os = "macos") && !w.is_fullscreen() {
+            padding + 80.
         } else {
-            16.
+            padding
         };
         let tool = self.tool_name().unwrap_or("pencil");
         let control = |name, symbol, selected: bool, enabled: bool, cx: &mut Context<Self>| {
@@ -408,7 +429,7 @@ impl Viewer {
                 "darkMode" | "lightPages" | "invertImages" => el.aria_toggled(selected.into()),
                 _ => el,
             })
-            .shadow_sm()
+            .shadow(t.control_shadow())
             .border_color(rgb(t.border))
             .bg(rgb(t.panel))
             .text_color(rgb(t.muted))
@@ -443,20 +464,17 @@ impl Viewer {
             .justify_center()
             .bg(rgb(self.color.unwrap_or(t.panel)))
             .when(self.color.is_none(), |el| {
-                el.shadow_sm()
+                el.shadow(t.control_shadow())
                     .border_color(rgb(t.border))
                     .child(icon("noColor").text_color(rgb(t.muted)).size(px(24.)))
             });
-        let title = if doc { tab.name() } else { crate::TITLE.into() };
-        let title_width = if !doc {
-            width - traffic - 245.
-        } else if narrow {
-            width - traffic - 370.
+        let title_width = if narrow {
+            width - left - 350.
         } else {
-            width / 2. - traffic - 228.
+            width / 2. - left - 215.
         };
         // Leave room for the localized Open button on mid-sized windows.
-        let right = if width <= 960. { 312. } else { 392. };
+        let right = if width <= 960. { 304. } else { 386. };
         let shift = if narrow {
             0.
         } else {
@@ -470,29 +488,29 @@ impl Viewer {
             .child(
                 row()
                     .absolute()
-                    .left(px(traffic))
+                    .left(px(left))
                     .top(px(8.))
                     .gap(px(8.))
+                    .child(control(
+                        "toggleSidebar",
+                        "panel",
+                        doc && tab.state.sidebar,
+                        doc,
+                        cx,
+                    ))
                     .when(doc, |el| {
-                        el.child(control(
-                            "toggleSidebar",
-                            "panel",
-                            tab.state.sidebar,
-                            true,
-                            cx,
-                        ))
-                    })
-                    .child(
-                        div()
-                            .max_w(px((title_width - shift).max(0.)))
-                            .truncate()
-                            .child(title),
-                    ),
+                        el.child(
+                            div()
+                                .max_w(px((title_width - shift).max(0.)))
+                                .truncate()
+                                .child(tab.name()),
+                        )
+                    }),
             )
             .child(
                 row()
                     .absolute()
-                    .right(px(16.))
+                    .right(px(padding))
                     .top(px(8.))
                     .when(doc, |el| {
                         el.child(swatch)
@@ -538,7 +556,7 @@ impl Viewer {
                     row()
                         .absolute()
                         .left(px(-shift))
-                        .top(px(if narrow { 47. } else { 5. }))
+                        .top(px(if narrow { 48. } else { 5. }))
                         .w_full()
                         .justify_center()
                         .child(self.navigation(t, w, cx)),
@@ -636,7 +654,7 @@ impl Viewer {
                     el.bg(rgb(t.panel))
                         .border_color(rgb(t.strong))
                         .text_color(rgb(t.text))
-                        .shadow_sm()
+                        .shadow(t.control_shadow())
                 })
                 .focus_visible(move |s| s.border_color(rgb(t.accent)))
                 .on_click(cx.listener(move |v, _, w, cx| {
@@ -648,6 +666,7 @@ impl Viewer {
                         .flex_1()
                         .min_w_0()
                         .truncate()
+                        .text_size(px(12.))
                         .pl(px(if *ADAPTIVE { 24. } else { 8. }))
                         .when(*ADAPTIVE, |el| el.text_center())
                         .child(title),
@@ -680,8 +699,9 @@ impl Viewer {
             .h(px(41.))
             .w_full()
             .flex_shrink_0()
-            .px(px(16.))
-            .gap(px(6.))
+            .pl(px(16.))
+            .pr(px(12.))
+            .gap(px(8.))
             .border_b_1()
             .border_color(rgb(t.border))
             .child(tabs)
@@ -698,6 +718,13 @@ impl Viewer {
             .min_h_full()
             .p(px(32.))
             .child(
+                row()
+                    .size(px(44.))
+                    .justify_center()
+                    .mb(px(12.))
+                    .child(icon("file").size(px(24.)).text_color(rgb(t.muted))),
+            )
+            .child(
                 div()
                     .text_size(px(17.))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -706,14 +733,15 @@ impl Viewer {
             )
             .child(
                 action("choose", "open", t, cx)
-                    .h(px(34.))
-                    .px(px(16.))
+                    .aria_label(tr("chooseFile"))
+                    .h(px(32.))
+                    .px(px(12.))
                     .rounded_full()
                     .bg(rgb(t.panel))
                     .border_color(rgb(t.strong))
-                    .shadow_sm()
+                    .shadow(t.control_shadow())
                     .gap(px(8.))
-                    .child(icon("folder").text_color(rgb(t.text)).size(px(18.)))
+                    .child(icon("folder").text_color(rgb(t.text)).size(px(16.)))
                     .child(tr("chooseFile")),
             )
             .child(
@@ -725,12 +753,19 @@ impl Viewer {
             );
         let recent = self.store.recent();
         if !recent.is_empty() {
-            let mut list = stack().w(px(380.)).mt(px(28.)).gap(px(4.)).child(
-                div()
-                    .px(px(12.))
-                    .text_color(rgb(t.muted))
-                    .child(tr("previouslyOpenWindows")),
-            );
+            let mut list = stack()
+                .id("recent-windows")
+                .w_full()
+                .max_w(px(520.))
+                .max_h(px((self.view[1] * 0.4).min(300.)))
+                .overflow_y_scroll()
+                .mt(px(32.))
+                .gap(px(8.))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(tr("previouslyOpenWindows")),
+                );
             for (i, saved) in recent.into_iter().enumerate() {
                 let mut title = saved
                     .tabs
@@ -755,12 +790,12 @@ impl Viewer {
                         .rounded(px(12.))
                         .px(px(12.))
                         .gap(px(8.))
-                        .h(px(36.))
+                        .h(px(40.))
+                        .flex_shrink_0()
                         .border_1()
-                        .border_color(transparent_black())
+                        .border_color(rgb(t.border))
                         .hover(move |s| s.bg(rgb(t.hover)))
                         .focus_visible(move |s| s.border_color(rgb(t.accent)))
-                        .child(icon("file").size(px(18.)).text_color(rgb(t.muted)))
                         .child(div().truncate().child(title))
                         .on_click(cx.listener(move |v, _, w, cx| v.restore(saved.clone(), w, cx))),
                 );
@@ -791,7 +826,7 @@ impl Viewer {
             .p(px(8.))
             .border_1()
             .border_color(rgb(t.border))
-            .shadow_lg()
+            .shadow(t.panel_shadow())
             .w(px(248.))
             .gap(px(8.));
         let mut tools = row().gap(px(4.)).mb(px(4.));
@@ -983,7 +1018,7 @@ impl Viewer {
         }
         panel.into_any_element()
     }
-    fn dialog(&self, t: Theme, wrong: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn dialog(&self, t: Theme, wrong: bool, w: &Window, cx: &mut Context<Self>) -> AnyElement {
         row()
             .id("prompt")
             .occlude()
@@ -991,35 +1026,35 @@ impl Viewer {
             .on_pinch(|_, _, cx| cx.stop_propagation())
             .absolute()
             .inset_0()
-            .bg(rgba(0x00000060))
+            .bg(hsla(0., 0., 0., 0.45))
             .justify_center()
             .child(
                 stack()
                     .w(px(360.))
-                    .gap(px(14.))
-                    .p(px(20.))
+                    .p(px(24.))
                     .rounded(px(20.))
                     .bg(rgb(t.panel))
                     .border_1()
                     .border_color(rgb(t.border))
-                    .shadow_lg()
+                    .shadow(shadow(8., 28., 0.18))
                     .child(
                         div()
                             .text_size(px(16.))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .mb(px(8.))
                             .child(tr("passwordRequired")),
                     )
-                    .child(tr(if wrong {
-                        "incorrectPassword"
-                    } else {
-                        "enterPassword"
-                    }))
                     .child(
                         div()
-                            .text_size(px(12.))
                             .text_color(rgb(t.muted))
-                            .child(tr("password")),
+                            .mb(px(16.))
+                            .child(tr(if wrong {
+                                "incorrectPassword"
+                            } else {
+                                "enterPassword"
+                            })),
                     )
+                    .child(div().mb(px(6.)).child(tr("password")))
                     .child(
                         row()
                             .id("password-field")
@@ -1027,17 +1062,29 @@ impl Viewer {
                             .aria_label(tr("password"))
                             .h(px(34.))
                             .px(px(12.))
-                            .rounded(px(8.))
+                            .rounded_full()
                             .border_1()
-                            .border_color(rgb(t.accent))
+                            .border_color(rgb(
+                                if self.password.read(cx).focus_handle.is_focused(w) {
+                                    t.accent
+                                } else {
+                                    t.border
+                                },
+                            ))
                             .child(self.password.clone()),
                     )
                     .child(
                         row()
                             .justify_end()
+                            .gap(px(8.))
+                            .mt(px(20.))
                             .child(
                                 action("cancel", "cancel", t, cx)
                                     .track_focus(&self.cancel_focus)
+                                    .bg(rgb(t.panel))
+                                    .rounded_full()
+                                    .shadow(t.control_shadow())
+                                    .border_color(rgb(t.strong))
                                     .h(px(32.))
                                     .px(px(12.))
                                     .child(tr("cancel")),
@@ -1045,10 +1092,12 @@ impl Viewer {
                             .child(
                                 action("submit", "submit", t, cx)
                                     .track_focus(&self.submit_focus)
+                                    .bg(rgb(t.panel))
                                     .h(px(32.))
                                     .px(px(12.))
-                                    .bg(rgb(t.soft))
-                                    .text_color(rgb(t.accent))
+                                    .rounded_full()
+                                    .shadow(t.control_shadow())
+                                    .border_color(rgb(t.strong))
                                     .child(tr("open")),
                             ),
                     ),
@@ -1075,7 +1124,7 @@ impl Render for Viewer {
             self.reveal_tab = true;
         }
         self.top = if width <= 800. && self.tab().info.is_some() {
-            129.
+            135.
         } else {
             89.
         };
@@ -1163,37 +1212,49 @@ impl Render for Viewer {
             root = root.child(content);
         }
         if let Some(wrong) = self.modal {
-            root = root.child(self.dialog(t, wrong, cx));
+            root = root.child(self.dialog(t, wrong, w, cx));
         }
         if cx.has_active_drag() {
             root = root.child(
                 row()
                     .absolute()
-                    .inset(px(18.))
-                    .rounded(px(20.))
-                    .border_2()
-                    .border_color(rgb(t.accent))
-                    .bg(rgb(t.soft))
+                    .inset_0()
+                    .bg(hsla(0., 0., 0., 0.65))
                     .justify_center()
-                    .child(tr("dropToOpen")),
+                    .child(
+                        stack()
+                            .items_center()
+                            .min_w(px(250.))
+                            .gap(px(10.))
+                            .p(px(24.))
+                            .bg(rgb(t.panel))
+                            .rounded(px(20.))
+                            .border_1()
+                            .border_color(rgb(t.border))
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(icon("file").size(px(28.)).text_color(rgb(t.text)))
+                            .child(tr("dropToOpen")),
+                    ),
             );
         }
         if let Some(message) = &self.toast {
             root = root.child(
                 row()
                     .absolute()
-                    .bottom(px(24.))
+                    .bottom(px(20.))
                     .w_full()
                     .justify_center()
                     .child(
                         div()
-                            .rounded_full()
-                            .px(px(16.))
-                            .py(px(8.))
+                            .max_w(px((width * 0.9).min(500.)))
+                            .rounded(px(20.))
+                            .px(px(14.))
+                            .py(px(10.))
                             .border_1()
-                            .border_color(rgb(t.strong))
+                            .border_color(rgb(t.border))
                             .bg(rgb(t.panel))
-                            .shadow_md()
+                            .shadow(shadow(2., 8., 0.12))
                             .child(message.clone()),
                     ),
             );

@@ -218,7 +218,7 @@ impl Viewer {
         w.focus(&focus, cx);
         let search = TextInput::new(tr("searchText"), false, cx);
         let number = TextInput::new("", false, cx);
-        let password = TextInput::new(tr("password"), true, cx);
+        let password = TextInput::new("", true, cx);
         for field in [&search, &number] {
             cx.subscribe(field, |v, _, _: &crate::input::ClipboardWrite, _| {
                 v.tab_mut().cancel_copy()
@@ -376,6 +376,30 @@ impl Viewer {
         ));
         self.dark_paper = self.dark && !p.light_pages;
         self.invert = p.invert_images;
+    }
+    pub(super) fn update_other_windows(
+        &self,
+        w: &Window,
+        cx: &mut Context<Self>,
+        update: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let source = w.window_handle();
+        let store = self.store.clone();
+        // Window callbacks can close their source tab. Finish that update
+        // before asking other windows to reread the shared profile.
+        cx.defer(move |cx| {
+            for handle in cx.windows() {
+                if handle != source
+                    && let Some(window) = handle.downcast::<Viewer>()
+                {
+                    let _ = window.update(cx, |v, w, cx| {
+                        if v.store.directory() == store.directory() {
+                            update(v, w, cx);
+                        }
+                    });
+                }
+            }
+        });
     }
     fn sync(&mut self, w: &Window, cx: &mut Context<Self>) {
         let tab = &self.tabs[self.active];

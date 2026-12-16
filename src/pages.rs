@@ -51,7 +51,8 @@ impl Tab {
         let old_page = t.page;
         let rotated = self.layout.rotation_changed(t.rotation);
         let restore = self.layout.viewport == [0.; 2] && t.thumbnail_top == 0.;
-        self.layout.update(&info.pages, t, view, None);
+        let window_width = f32::from(w.viewport_size().width);
+        self.layout.update(&info.pages, t, view, window_width, None);
         let visible = self.layout.visible(t);
         let scale = w.scale_factor();
         let rotation = t.rotation;
@@ -249,16 +250,16 @@ impl Viewer {
                     }
                     let mut a = i;
                     let mut b = i;
-                    if e.click_count >= 2 {
+                    if e.click_count == 2 {
+                        let word = text.word_at(i);
+                        a = word.start;
+                        b = word.end - 1;
+                    } else if e.click_count >= 3 {
                         let glyphs = &text.glyphs;
-                        let word = |j: usize| {
-                            glyphs[j].line == glyphs[i].line
-                                && (e.click_count >= 3 || !glyphs[j].ch.is_whitespace())
-                        };
-                        while a > 0 && word(a - 1) {
+                        while a > 0 && glyphs[a - 1].line == glyphs[i].line {
                             a -= 1;
                         }
-                        while b + 1 < glyphs.len() && word(b + 1) {
+                        while b + 1 < glyphs.len() && glyphs[b + 1].line == glyphs[i].line {
                             b += 1;
                         }
                     }
@@ -508,7 +509,7 @@ impl Viewer {
                 .w(px(p.w))
                 .h(px(p.h))
                 .overflow_hidden()
-                .shadow_sm()
+                .shadow(theme.page_shadow())
                 .bg(rgb(if dark { 0x232428 } else { 0xffffff }))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -658,6 +659,29 @@ mod tests {
             view.read_with(cx, |v, _| {
                 assert_eq!(v.tabs.len(), i + 2);
                 assert_eq!(v.tab().state.path, path);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn fit_width_uses_the_window_breakpoint_and_preserves_scroll(cx: &mut TestAppContext) {
+        let (_dir, view, cx) = mount(cx);
+        cx.simulate_keystrokes("g 1 2 enter down down");
+        let position = |v: &crate::viewer::Viewer| {
+            let t = v.tab();
+            assert_eq!(t.state.page, 12);
+            t.layout.page(12, &t.state).relative([0., 24.])[1]
+        };
+        let before = view.read_with(cx, |v, _| {
+            assert_eq!((v.side, v.tab().state.zoom), (200., 1.15));
+            position(v)
+        });
+        assert!(before > 0.);
+        for (width, side, zoom) in [(961., 224., 1.1), (960., 200., 1.15)] {
+            cx.simulate_resize(gpui::size(px(width), px(760.)));
+            view.read_with(cx, |v, _| {
+                assert_eq!((v.side, v.tab().state.zoom), (side, zoom));
+                assert!((position(v) - before).abs() < 0.001);
             });
         }
     }

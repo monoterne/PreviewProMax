@@ -1,7 +1,7 @@
 //! Recover the web viewer's PDF.js text item and UTF-16 boundaries without
 //! inserting synthetic characters into MuPDF's Find/copy glyph sequence.
 use super::Glyph;
-use mupdf::{Page, Point, TextChar, TextPageFlags, WriteMode, pdf::PdfPage};
+use mupdf::{Font, Page, Point, TextChar, TextPageFlags, WriteMode, pdf::PdfPage};
 use regex::bytes::Regex;
 use std::{cell::OnceCell, sync::LazyLock};
 
@@ -21,10 +21,10 @@ struct FontMetrics {
 // MuPDF's size is the geometric mean of the text matrix scales. Changing
 // horizontal scaling (Tz) therefore changes size without changing the PDF.js
 // font size. Recover the vertical em from the span's ascender/descender quad.
-fn em_height(first: &TextChar<'_>, mode: WriteMode, font: Option<FontMetrics>) -> f32 {
+fn em_height(first: &TextChar<'_>, mode: WriteMode, font: Option<&Font>) -> f32 {
     if let (WriteMode::Horizontal, Some(font)) = (mode, font) {
         let quad = first.quad();
-        let em = (quad.ul - quad.ll).length() / (font.ascender - font.descender);
+        let em = (quad.ul - quad.ll).length() / (font.ascender() - font.descender());
         if em.is_finite() && em > 0. {
             return em;
         }
@@ -34,21 +34,72 @@ fn em_height(first: &TextChar<'_>, mode: WriteMode, font: Option<FontMetrics>) -
 
 // A 120 Tz and a horizontal 1.2 Tm produce identical MuPDF quads, but
 // PDF.js divides gaps only by matrix scaling. For anisotropic spans, look
-// for corroborating scale factors in MuPDF's decoded page contents. Ignore
-// strings and comments, and decline hints from ambiguous or binary content.
+// for corroborating scale factors in MuPDF's decoded page contents. Never
+// interpret operators inside strings, names or comments.
 struct Scales {
     text: Vec<f32>,
     matrix: Vec<f32>,
+    items: Option<ItemHints>,
+}
+
+// MuPDF has already combined Tf and Tm by the time we see the quads.
+// Only trust operator positions when the entire sequence of plain literal
+// characters agrees with MuPDF. Blanks are positioned separately below.
+#[derive(Default)]
+struct ItemHints {
+    text: Vec<u8>,
+    flushes: Vec<usize>,
+    size: Option<f32>,
+    last_size: Option<f32>,
+}
+
+impl ItemHints {
+    fn record(&mut self, hit: &regex::bytes::Captures<'_>) -> Option<()> {
+        if let Some(tf) = hit.name("size") {
+            self.size = Some(str::from_utf8(tf.as_bytes()).ok()?.parse().ok()?);
+        } else if hit.name("marked").is_some() {
+            self.flushes.push(self.text.len());
+        } else if &hit[0] == b"Q" {
+            self.size = None; // Restored graphics state, require a fresh Tf.
+        } else if hit[0].starts_with(b"(") {
+            let literal = &hit[0][1..hit[0].len() - 1];
+            if literal.contains(&b'\\') || !literal.is_ascii() {
+                return None;
+            }
+            let size = self.size?;
+            if self
+                .last_size
+                .replace(size)
+                .is_some_and(|prev| prev != size)
+            {
+                self.flushes.push(self.text.len());
+            }
+            self.text
+                .extend(literal.iter().copied().filter(|b| !b.is_ascii_whitespace()));
+        }
+        Some(())
+    }
+
+    fn aligned(mut self, glyphs: &[Glyph]) -> Option<Vec<usize>> {
+        let visible = glyphs.iter().map(|g| g.ch).filter(|ch| !ch.is_whitespace());
+        if !self.text.into_iter().map(char::from).eq(visible) {
+            return None;
+        }
+        self.flushes.dedup();
+        Some(self.flushes)
+    }
 }
 
 impl Scales {
-    fn read(page: &Page) -> Option<Self> {
+    fn read(page: &Page, legacy: bool) -> Option<Self> {
         static HINTS: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(
                 r"(?xs-u)
                 %[^\r\n]* | \( (?: \\. | [^()\\] )* \)
-                | ([+\-.\d]+)\s+Tz\b | ((?:[+\-.\d]+\s+){6})[Tc]m\b
-                | ([()]|\bBI\b)",
+                | /[^\s<>()\[\]/%]*
+                | (?<percent>[+\-.\d]+)\s+Tz\b | (?<matrix>(?:[+\-.\d]+\s+){6})[Tc]m\b
+                | (?<unsupported>[()]|\bBI\b) | (?<size>[+\-.\d]+)\s+Tf\b
+                | \b(?<marked>BMC|BDC|EMC)\b | \bQ\b",
             )
             .unwrap()
         });
@@ -56,16 +107,17 @@ impl Scales {
         let mut scales = Self {
             text: vec![1.],
             matrix: vec![1.],
+            items: legacy.then(ItemHints::default),
         };
         let mut scan = |data: &[u8]| {
             for hit in HINTS.captures_iter(data) {
-                if hit.get(3).is_some() {
+                if hit.name("unsupported").is_some() {
                     return None;
                 }
-                let (list, ratio) = if let Some(tz) = hit.get(1) {
+                let (list, ratio) = if let Some(tz) = hit.name("percent") {
                     let percent = str::from_utf8(tz.as_bytes()).ok()?.parse::<f32>().ok()?;
                     (&mut scales.text, percent.abs() / 100.)
-                } else if let Some(m) = hit.get(2) {
+                } else if let Some(m) = hit.name("matrix") {
                     let mut n = str::from_utf8(m.as_bytes())
                         .ok()?
                         .split_ascii_whitespace()
@@ -74,6 +126,11 @@ impl Scales {
                     let y = n.next()??.hypot(n.next()??);
                     (&mut scales.matrix, x / y)
                 } else {
+                    if let Some(items) = &mut scales.items
+                        && items.record(&hit).is_none()
+                    {
+                        scales.items = None;
+                    }
                     continue;
                 };
                 if ratio.is_finite() && ratio > 0. && !list.contains(&ratio) {
@@ -108,7 +165,7 @@ impl Scales {
 
 // Project the distance from the previous glyph's end to the next origin
 // onto the baseline and its normal, in ems. Page rotation cancels out.
-pub(super) fn spacing(origin: Point, advance: Point, size: f32, next: Point) -> (f32, f32) {
+fn spacing(origin: Point, advance: Point, size: f32, next: Point) -> (f32, f32) {
     let direction = advance.unit();
     let delta = next - origin - advance;
     let em = size.max(f32::EPSILON);
@@ -139,6 +196,98 @@ fn classify(gap: f32, explicit: bool) -> Gap {
     }
 }
 
+// Shared by Copy, Find and the optional PDF.js offset pass. Do not decode
+// page contents for ordinary text or fetch font metrics between touching
+// glyphs. Reuse the scale candidates across gaps in the same span.
+pub(super) struct Spacing<'a> {
+    page: &'a Page,
+    scales: OnceCell<Option<Scales>>,
+    observed: f32,
+    ratios: Vec<f32>,
+}
+
+impl<'a> Spacing<'a> {
+    pub fn new(page: &'a Page, legacy: bool) -> Self {
+        let scales = if legacy {
+            OnceCell::from(Scales::read(page, true))
+        } else {
+            OnceCell::new()
+        };
+        Self {
+            page,
+            scales,
+            observed: f32::NAN,
+            ratios: Vec::new(),
+        }
+    }
+
+    fn flushes(&mut self, glyphs: &[Glyph]) -> Option<Vec<usize>> {
+        self.scales
+            .get_mut()?
+            .as_mut()?
+            .items
+            .take()?
+            .aligned(glyphs)
+    }
+
+    fn gap(&mut self, gap: f32, observed: f32, explicit: bool) -> Option<Gap> {
+        if (observed - 1.).abs() < 0.0001 || gap.abs() < 0.0001 {
+            return Some(classify(gap, explicit));
+        }
+        if (self.observed - observed).abs() >= 0.0001 || self.ratios.is_empty() {
+            self.observed = observed;
+            self.ratios.clear();
+            if let Some(hints) = self.scales.get_or_init(|| Scales::read(self.page, false)) {
+                self.ratios.extend(hints.matching(observed));
+            }
+            if self.ratios.is_empty() {
+                self.ratios.extend([1., observed]);
+            }
+        }
+        let mut gaps = self
+            .ratios
+            .iter()
+            .map(|scale| classify(gap / scale, explicit));
+        let gap = gaps.next()?;
+        gaps.all(|other| other == gap).then_some(gap)
+    }
+
+    pub fn word_gap(
+        &mut self,
+        previous: &TextChar<'_>,
+        next: &TextChar<'_>,
+        mode: WriteMode,
+        explicit: bool,
+    ) -> Option<bool> {
+        let quad = previous.quad();
+        let (gap, rise) = spacing(
+            previous.origin(),
+            quad.ur - quad.ul,
+            previous.size(),
+            next.origin(),
+        );
+        if gap.abs() < 0.0001 && rise < 0.0001 {
+            return Some(false);
+        }
+        let height = em_height(previous, mode, previous.font().as_ref());
+        let scale = previous.size() / height;
+        if rise * scale > 0.25 {
+            return None;
+        }
+        // A Tm between the two glyphs updates the horizontal advance scale
+        // before PDF.js measures the gap against the preceding text item.
+        let current = if next.size() == previous.size() {
+            scale
+        } else {
+            next.size() / em_height(next, mode, next.font().as_ref())
+        };
+        // Squaring the geometric mean divided by the vertical em gives the
+        // observed width/height ratio for orthogonal axes.
+        let gap = self.gap(gap * scale, current * current, explicit)?;
+        Some(matches!(gap, Gap::Inline | Gap::Separate))
+    }
+}
+
 // PDF.js disabled normalization for the text layer. MuPDF expands these
 // presentation ligatures in the text used for selection and Find.
 fn source_length(ch: char, glyphs: &[Glyph]) -> Option<usize> {
@@ -162,7 +311,11 @@ fn source_length(ch: char, glyphs: &[Glyph]) -> Option<usize> {
         .then_some(expanded.len())
 }
 
-pub(super) fn offsets(page: &Page, glyphs: &[Glyph]) -> Option<Vec<Vec<Option<usize>>>> {
+pub(super) fn offsets(
+    page: &Page,
+    glyphs: &[Glyph],
+    spacing_info: &mut Spacing<'_>,
+) -> Option<Vec<Vec<Option<usize>>>> {
     let spans = page
         .to_text_page(
             TextPageFlags::CLIP
@@ -175,14 +328,17 @@ pub(super) fn offsets(page: &Page, glyphs: &[Glyph]) -> Option<Vec<Vec<Option<us
     let mut previous = None;
     let mut next = 0;
     let mut spaces = 0;
-    let scales = OnceCell::new();
-    let mut ratios = Vec::new();
+    let flushes = spacing_info.flushes(glyphs);
+    let mut printable = 0;
+    let mut changed_in_space = false;
     for block in spans.blocks() {
         for run in block.lines() {
             let Some(first) = run.chars().next() else {
                 continue;
             };
-            let font = first.font().map(|f| FontMetrics {
+            let font = first.font();
+            let size = em_height(&first, run.wmode(), font.as_ref());
+            let font = font.map(|f| FontMetrics {
                 ascender: f.ascender(),
                 descender: f.descender(),
                 bold: f.is_bold(),
@@ -190,24 +346,15 @@ pub(super) fn offsets(page: &Page, glyphs: &[Glyph]) -> Option<Vec<Vec<Option<us
                 serif: f.is_serif(),
                 monospaced: f.is_monospaced(),
             });
-            let size = em_height(&first, run.wmode(), font);
-            // For orthogonal axes the squared geometric mean divided by
-            // the squared vertical em is the observed width/height ratio.
             let observed = (first.size() / size).powi(2);
-            ratios.clear();
-            if (observed - 1.).abs() < 0.0001 {
-                ratios.push(1.);
-            } else if let Some(hints) = scales.get_or_init(|| Scales::read(page)) {
-                ratios.extend(hints.matching(observed));
-            }
-            if ratios.is_empty() {
-                ratios.extend([1., observed]);
-            }
             for glyph in run.chars() {
                 let Some(ch) = glyph.char() else {
                     continue;
                 };
                 if ch.is_whitespace() {
+                    if let Some((_, _, _, last_font)) = previous {
+                        changed_in_space |= last_font != font;
+                    }
                     spaces += 1;
                     continue;
                 }
@@ -223,15 +370,18 @@ pub(super) fn offsets(page: &Page, glyphs: &[Glyph]) -> Option<Vec<Vec<Option<us
                 let mut split = true;
                 if let Some((origin, advance, last_size, last_font)) = previous {
                     let (gap, rise) = spacing(origin, advance, last_size, glyph.origin());
-                    let mut gaps = ratios.iter().map(|scale| classify(gap / scale, explicit));
-                    let gap = gaps.next()?;
                     // An uncertain split shifts every later item. Leave the
                     // original ranges untouched if plausible scales disagree.
-                    if rise <= 1. && gaps.any(|other| other != gap) {
-                        return None;
-                    }
-                    // Allow for rounding when subtracting page coordinates.
-                    let style = font != last_font || (size - last_size).abs() > size * 0.0001;
+                    let gap = if rise > 1. {
+                        Gap::Joined
+                    } else {
+                        spacing_info.gap(gap, observed, explicit)?
+                    };
+                    let flush = flushes.as_ref().map_or_else(
+                        || (size - last_size).abs() > size * 0.0001,
+                        |positions| positions.binary_search(&printable).is_ok(),
+                    );
+                    let style = changed_in_space || font != last_font || flush;
                     // PDF.js 6.5 getTextContent thresholds. A font switch
                     // flushes the old item before processing the line break.
                     let newline = rise > 1. || (gap == Gap::Backward && rise > 0.5);
@@ -256,6 +406,8 @@ pub(super) fn offsets(page: &Page, glyphs: &[Glyph]) -> Option<Vec<Vec<Option<us
                     item.push(None);
                 }
                 next += count;
+                printable += count;
+                changed_in_space = false;
                 item.push(Some(next));
                 let quad = glyph.quad();
                 previous = Some((glyph.origin(), quad.ur - quad.ul, size, font));

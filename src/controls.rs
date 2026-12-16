@@ -100,6 +100,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         let view = self.view;
+        let window_width = view[0] + self.side;
         let t = self.tab_mut();
         let Some(info) = &t.info else { return };
         t.pending_hit = None;
@@ -107,7 +108,8 @@ impl Viewer {
         let anchor = anchor.or_else(|| t.layout.anchor(&t.state, view.map(|d| d / 2.)));
         t.state.zoom = zoom.clamp(0.4, 3.);
         t.state.fit = false;
-        t.layout.update(&info.pages, &mut t.state, view, anchor);
+        t.layout
+            .update(&info.pages, &mut t.state, view, window_width, anchor);
         if previous != t.state.page {
             sidebar::reveal_thumbnail(t, view[1]);
         }
@@ -233,6 +235,11 @@ impl Viewer {
                 }
                 if let Err(e) = self.store.save_preferences(prefs) {
                     eprintln!("{e}");
+                } else {
+                    self.update_other_windows(w, cx, |v, w, cx| {
+                        v.appearance(w);
+                        cx.notify();
+                    });
                 }
                 self.appearance(w);
             }

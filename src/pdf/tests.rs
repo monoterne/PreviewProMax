@@ -505,6 +505,10 @@ fn legacy_items_match_pdfjs_for_spaces_empty_items_and_position_changes() {
         ("(First) Tj 100 0 Td (Second) Tj", 2, 0),
         ("(First) Tj 0 -35 Td /F2 20 Tf (Second) Tj", 2, 0),
         ("(First) Tj 0 -35 Td /F1 17 Tf (Second) Tj", 2, 0),
+        ("(First) Tj /F1 10 Tf 2 0 0 2 79 700 Tm (Second) Tj", 1, 0),
+        ("(First) Tj 1 0 0 1.2 79 700 Tm (Second) Tj", 0, 5),
+        ("/P BMC (First) Tj EMC (Second) Tj", 1, 0),
+        ("(First) Tj /P BMC ( ) Tj EMC (Second) Tj", 2, 0),
         ("(First ) Tj /F2 20 Tf (Second) Tj", 2, 0),
         ("(First) Tj /F2 20 Tf ( Second) Tj", 2, 0),
         ("[(First) -700 (Second)] TJ", 2, 0),
@@ -553,6 +557,31 @@ fn legacy_item_two_tracks_transforms_and_explicit_spaces() {
     // stream has two more lines after TJ, so a misplaced split still yields
     // valid item indices that would silently highlight the wrong word.
     for (operators, first, saved) in [
+        (
+            "(First) Tj 0.8 0 0 0.8 40 665 Tm (Second) Tj",
+            "First",
+            "Othe",
+        ),
+        (
+            "(First) Tj /F1 10 Tf 2 0 0 2 40 665 Tm (Second) Tj",
+            "First",
+            "Seco",
+        ),
+        (
+            "(First) Tj /F2 20 Tf ( ) Tj /F1 20 Tf (Second) Tj",
+            "First",
+            "Seco",
+        ),
+        (
+            "(First) Tj /F1 10 Tf ( ) Tj /F1 20 Tf (Second) Tj",
+            "First",
+            "Seco",
+        ),
+        (
+            "(First) Tj /F1 20 Tf ( ) Tj /F1 20 Tf (Second) Tj",
+            "First Second",
+            "Last",
+        ),
         (
             "1.2 0 0 1 40 700 Tm [(First) -550 (Second)] TJ",
             "First Second",
@@ -639,6 +668,26 @@ fn legacy_ambiguous_scaling_does_not_guess_item_indices() {
 }
 
 #[test]
+fn legacy_marked_content_flushes_items_and_keeps_empty_line_breaks() {
+    for marked in ["/P BMC", "/P << /MCID 0 >> BDC"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("marked.pdf");
+        let stream = format!(
+            "BT /F1 20 Tf 40 700 Td (First) Tj {marked} (Second) Tj EMC 0 -35 Td (Other line) Tj ET"
+        );
+        std::fs::write(&path, sample_text_pdf(&stream)).unwrap();
+        let (engine, events) = Engine::open(path);
+        opened(&events);
+        engine.legacy_pages([1]);
+        let text = render(&engine, &events, key(1)).text.unwrap();
+        assert_eq!(text.legacy_offsets.len(), 4);
+        assert_eq!(text.copy(text.legacy_range(1, 0, 1, 6).unwrap()), "Second");
+        assert_eq!(text.legacy_offsets[2], [None]);
+        assert_eq!(text.copy(text.legacy_range(3, 0, 3, 5).unwrap()), "Other");
+    }
+}
+
+#[test]
 fn legacy_scaled_text_keeps_the_highlight_on_the_third_line() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("scaled.pdf");
@@ -695,6 +744,7 @@ fn legacy_offsets_are_utf16_not_bytes_or_glyph_counts() {
             .map(|ch| Glyph {
                 ch,
                 space_before: false,
+                suppressed: false,
                 rect: [0.; 4],
                 line: 0,
             })
@@ -946,6 +996,7 @@ fn find_and_copy_respect_positioned_word_gaps_without_shifting_ranges() {
     let (engine, events) = Engine::open(path);
     opened(&events);
     let text = render(&engine, &events, key(1)).text.unwrap();
+    assert_eq!(text.word_at(6), 5..11);
     for (id, query, expected) in [
         (1, "First Second", 1),
         (2, "FirstSecond", 0),
@@ -960,6 +1011,90 @@ fn find_and_copy_respect_positioned_word_gaps_without_shifting_ranges() {
             assert_eq!(text.copy(hit.range.clone()), query);
             assert_eq!(hit.rects, text.rects(hit.range));
             assert_eq!(&hit.snippet[hit.matched], query);
+        }
+    }
+}
+
+#[test]
+fn transformed_word_gaps_match_pdfjs_for_copy_find_and_selection() {
+    // The first two cases have identical MuPDF geometry. PDF.js applies the
+    // Tz stretch to the gap but factors out Tm and cm scaling.
+    for (operators, separated) in [
+        ("120 Tz [(First) -88 (Second)] TJ", true),
+        ("1.2 0 0 1 40 700 Tm [(First) -88 (Second)] TJ", false),
+        ("80 Tz [(First) -110 (Second)] TJ", false),
+        ("0.8 0 0 1 40 700 Tm [(First) -110 (Second)] TJ", true),
+        ("80 Tz [(First) -118 (Second)] TJ", false),
+        ("0.8 0 0 1 40 700 Tm [(First) -118 (Second)] TJ", true),
+        ("(First) Tj 0.8 0 0 1 80.764 700 Tm (Second) Tj", true),
+        ("(First) Tj 1.2 0 0 1 81.132 700 Tm (Second) Tj", false),
+        ("1.2 0 0 1 0 0 cm [(First) -98 (Second)] TJ", false),
+        ("0 1.2 -1 0 100 300 Tm [(First) -98 (Second)] TJ", false),
+        (
+            "1.2 0 0 1 40 700 Tm 90 Tz [(First) -110 (Second)] TJ",
+            false,
+        ),
+        ("1.2 0 0 1 40 700 Tm 120 Tz [(First) -88 (Second)] TJ", true),
+        ("[(First ) 200 (Second)] TJ", true),
+        ("[(First ) 249 (Second)] TJ", false),
+        ("[(First) 249 ( Second)] TJ", false),
+        ("[(First  ) 480 (Second)] TJ", false),
+        ("120 Tz [(First ) 249 (Second)] TJ", true),
+        ("(First Second) Tj", true),
+        ("(First   Second) Tj", true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("word-gap.pdf");
+        let stream = format!("BT /F1 20 Tf 40 700 Td {operators} ET");
+        std::fs::write(&path, sample_text_pdf(&stream)).unwrap();
+        let (engine, events) = Engine::open(path);
+        opened(&events);
+        let text = render(&engine, &events, key(1)).text.unwrap();
+        let full = 0..text.glyphs.len();
+        let second = full.end - 6..full.end;
+        let expected = if separated {
+            "First Second"
+        } else {
+            "FirstSecond"
+        };
+        assert_eq!(text.copy(full.clone()), expected, "{operators}");
+        assert_eq!(text.copy(second.clone()), "Second", "{operators}");
+        assert_eq!(
+            text.word_at(2),
+            if separated { 0..5 } else { full.clone() },
+            "{operators}"
+        );
+        assert_eq!(
+            text.word_at(second.start),
+            if separated {
+                second.clone()
+            } else {
+                full.clone()
+            },
+            "{operators}"
+        );
+        for (id, query) in ["First Second", "FirstSecond", "Second"]
+            .into_iter()
+            .enumerate()
+        {
+            engine.find(id as u64, query.into());
+            let Event::Found(_, hits) = next(&events) else {
+                panic!("expected search results");
+            };
+            assert_eq!(
+                hits.len(),
+                usize::from(query == expected || query == "Second"),
+                "{operators}"
+            );
+            for hit in hits {
+                assert_eq!(&hit.snippet[hit.matched], query, "{operators}");
+                assert_eq!(
+                    hit.range,
+                    if query == "Second" { &second } else { &full }.clone(),
+                    "{operators}"
+                );
+                assert_eq!(hit.rects, text.rects(hit.range));
+            }
         }
     }
 }

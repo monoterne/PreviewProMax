@@ -49,6 +49,7 @@ pub struct Layout {
     pages: Vec<Rect>,
     pub viewport: [f32; 2],
     max: [f32; 2],
+    margin: f32,
     zoom: f32,
     rotation: u16,
 }
@@ -162,25 +163,27 @@ impl Layout {
         sizes: &[[f32; 2]],
         t: &mut SavedTab,
         view: [f32; 2],
+        window_width: f32,
         anchor: Option<ZoomAnchor>,
     ) {
-        // Below 960 px the sidebar contracts from 224 to 200 px.
-        let margin = if view[0] + if t.sidebar { 200. } else { 0. } <= 960. {
-            48.
-        } else {
-            64.
-        };
+        // A 960 px and a 984 px window can both have a 760 px document viewport.
+        let margin = if window_width <= 960. { 48. } else { 64. };
         let saved_zoom = t.zoom;
         if t.fit {
             let width = oriented(sizes[0], t.rotation)[0];
             t.zoom = (((view[0] - margin) / width).clamp(0.4, 2.5) * 20.).round() / 20.;
         }
-        if self.viewport == view && self.zoom == t.zoom && self.rotation == t.rotation {
+        if self.viewport == view
+            && self.margin == margin
+            && self.zoom == t.zoom
+            && self.rotation == t.rotation
+        {
             return;
         }
         let rotated = self.rotation_changed(t.rotation);
         let old = anchor.or_else(|| self.anchor(t, [self.viewport[0] / 2., 24.]));
         self.viewport = view;
+        self.margin = margin;
         self.rotation = t.rotation;
         self.zoom = t.zoom;
         self.pages.clear();
@@ -252,7 +255,7 @@ mod tests {
         let mut tab = SavedTab::default();
         let pages = vec![[612., 792.]; 10_000];
         let viewport = [856., 671.];
-        layout.update(&pages, &mut tab, viewport, None);
+        layout.update(&pages, &mut tab, viewport, 1080., None);
         assert_eq!(tab.zoom, 1.3);
         layout.go(&mut tab, 9500, None);
         assert_eq!(layout.visible(&tab), 9500..9501);
@@ -261,7 +264,7 @@ mod tests {
         tab.fit = false;
         tab.zoom = 2.;
         let anchor = layout.anchor(&tab, cursor);
-        layout.update(&pages, &mut tab, viewport, anchor);
+        layout.update(&pages, &mut tab, viewport, 1080., anchor);
         let new = layout.page(9500, &tab).relative(cursor);
         for i in 0..2 {
             assert!((new[i] - pos[i]).abs() < 0.001);
@@ -275,7 +278,7 @@ mod tests {
         let pages = [[612., 792.], [2304., 1296.], [1000., 1000.]];
         let mut layout = Layout::default();
         let mut tab = SavedTab::default();
-        layout.update(&pages, &mut tab, [760., 671.], None);
+        layout.update(&pages, &mut tab, [760., 671.], 960., None);
         let cover = layout.page(1, &tab);
         assert!(cover.x >= 0.);
         assert_eq!(cover.x + cover.w / 2., 380.);
@@ -298,18 +301,45 @@ mod tests {
     }
 
     #[test]
+    fn equal_viewports_still_update_horizontal_page_margins() {
+        let mut layout = Layout::default();
+        let pages = [[612., 792.]];
+        let viewport = [760., 671.];
+        let mut tab = SavedTab {
+            fit: false,
+            zoom: 2.,
+            ..Default::default()
+        };
+        for (window_width, sidebar, inset) in
+            [(960., true, 24.), (984., true, 32.), (760., false, 24.)]
+        {
+            tab.sidebar = sidebar;
+            layout.update(&pages, &mut tab, viewport, window_width, None);
+            assert_eq!(layout.max_scroll()[0], 1224. + 2. * inset - viewport[0]);
+            layout.scroll(&mut tab, f32::MAX, 0.);
+            let page = layout.page(1, &tab);
+            assert_eq!(page.x + page.w, viewport[0] - inset);
+        }
+    }
+
+    #[test]
     fn restoring_fit_width_after_a_display_change_keeps_the_reading_position() {
         let pages = [[612., 792.]; 24];
         let mut tab = SavedTab::default();
         let mut layout = Layout::default();
-        layout.update(&pages, &mut tab, [1096., 800.], None);
+        layout.update(&pages, &mut tab, [1096., 800.], 1320., None);
         assert_eq!(tab.zoom, 1.7);
         layout.go(&mut tab, 12, None);
         layout.scroll(&mut tab, 0., 220.);
         let position = layout.page(12, &tab).relative([0., 24.])[1];
-        for (width, zoom) in [(560., 0.85), (1096., 1.7)] {
+        for (width, window_width, zoom) in [
+            (560., 760., 0.85),
+            (760., 960., 1.15),
+            (737., 961., 1.1),
+            (1096., 1320., 1.7),
+        ] {
             let mut restored = Layout::default();
-            restored.update(&pages, &mut tab, [width, 580.], None);
+            restored.update(&pages, &mut tab, [width, 580.], window_width, None);
             assert_eq!(tab.zoom, zoom);
             assert_eq!(tab.page, 12);
             assert!(restored.visible(&tab).contains(&12));
@@ -318,7 +348,7 @@ mod tests {
         // A stale position from a replaced file cannot override its saved page.
         tab.top = 10.;
         let mut restored = Layout::default();
-        restored.update(&pages, &mut tab, [1096., 580.], None);
+        restored.update(&pages, &mut tab, [1096., 580.], 1320., None);
         assert_eq!(tab.page, 12);
         assert!(restored.visible(&tab).contains(&12));
     }
@@ -331,7 +361,7 @@ mod tests {
             zoom: 1.,
             ..Default::default()
         };
-        layout.update(&[[900., 1000.]; 4], &mut tab, [600., 500.], None);
+        layout.update(&[[900., 1000.]; 4], &mut tab, [600., 500.], 800., None);
         layout.scroll(&mut tab, 0., 900.);
         assert_eq!(tab.page, 2);
         layout.go(&mut tab, 2, Some([0.33, 0.8]));
@@ -355,14 +385,14 @@ mod tests {
             zoom: 0.4,
             ..Default::default()
         };
-        layout.update(&pages, &mut tab, viewport, None);
+        layout.update(&pages, &mut tab, viewport, 960., None);
         layout.go(&mut tab, 24, None);
         let offset = tab.top;
         let mut restored = Layout::default();
-        restored.update(&pages, &mut tab, viewport, None);
+        restored.update(&pages, &mut tab, viewport, 960., None);
         assert_eq!((tab.page, tab.top), (24, offset));
         restored.reveal_match(&mut tab, 12, [0.1, 0.04, 0.3, 0.06]);
-        Layout::default().update(&pages, &mut tab, viewport, None);
+        Layout::default().update(&pages, &mut tab, viewport, 960., None);
         assert_eq!(tab.page, 12);
     }
     #[test]

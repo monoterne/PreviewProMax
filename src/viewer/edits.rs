@@ -198,7 +198,17 @@ impl Viewer {
                 history.pending.clear();
             }
             if std::mem::take(&mut history.wrote) {
-                self.notify_other_windows(&info.fingerprint, w, cx);
+                let key = info.fingerprint.clone();
+                self.update_other_windows(w, cx, move |v, w, cx| {
+                    if v.tab()
+                        .info
+                        .as_ref()
+                        .is_some_and(|info| info.fingerprint == key)
+                    {
+                        v.sync(w, cx);
+                        cx.notify();
+                    }
+                });
             }
         }
         match result {
@@ -210,33 +220,6 @@ impl Viewer {
             _ => {}
         }
         cx.notify();
-    }
-
-    fn notify_other_windows(&self, fingerprint: &str, w: &Window, cx: &mut Context<Self>) {
-        for handle in cx.windows() {
-            if handle == w.window_handle() {
-                continue;
-            }
-            let Some(window) = handle.downcast::<Viewer>() else {
-                continue;
-            };
-            let key = fingerprint.to_owned();
-            let store = self.store.clone();
-            // The source tab may already be closing after a deferred edit.
-            cx.defer(move |cx| {
-                let _ = window.update(cx, |v, w, cx| {
-                    if v.store.directory() == store.directory()
-                        && v.tab()
-                            .info
-                            .as_ref()
-                            .is_some_and(|info| info.fingerprint == key)
-                    {
-                        v.sync(w, cx);
-                        cx.notify();
-                    }
-                });
-            });
-        }
     }
 
     // GPUI destroys windows before polling asynchronous quit handlers. Drain only

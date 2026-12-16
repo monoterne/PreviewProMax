@@ -224,3 +224,23 @@ fn release_before_the_next_frame_checks_for_scroll(cx: &mut TestAppContext) {
         assert!(v.edits().unwrap().drawings().is_empty());
     });
 }
+
+#[gpui::test]
+fn double_click_selects_the_word_and_triple_click_selects_the_line(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    let position = view.read_with(cx, |v, _| first_glyph(v));
+    for (click_count, expected) in [(2, "Page"), (3, "Page 1")] {
+        cx.simulate_event(gpui::MouseDownEvent {
+            position,
+            button: Left,
+            click_count,
+            ..Default::default()
+        });
+        cx.simulate_mouse_up(position, Left, Modifiers::none());
+        view.read_with(cx, |v, _| {
+            let text = &v.tab().text[&1];
+            let range = v.selection.unwrap().range(1, text.glyphs.len()).unwrap();
+            assert_eq!(text.copy(range), expected);
+        });
+    }
+}
