@@ -210,7 +210,7 @@ fn action(
     action_if(id, name, t, true, cx)
 }
 
-fn action_if(
+pub(crate) fn action_if(
     id: impl Into<ElementId>,
     name: &'static str,
     t: Theme,
@@ -281,7 +281,6 @@ impl Viewer {
     fn navigation(&self, t: Theme, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let tab = self.tab();
         let total = tab.info.as_ref().unwrap().pages.len();
-        let current = tab.state.page;
         let number = self.number.read(cx).focus_handle.clone();
         let nav = |name, symbol, cx: &mut Context<Self>| {
             button(
@@ -293,13 +292,7 @@ impl Viewer {
                 } else {
                     t.muted
                 },
-                match name {
-                    "previousPage" => current > 1,
-                    "nextPage" => current < total,
-                    "zoomIn" => tab.state.zoom < 3.,
-                    "zoomOut" => tab.state.zoom > 0.4,
-                    _ => true,
-                },
+                self.navigation_available(name),
                 cx,
             )
             .text_color(rgb(t.muted))

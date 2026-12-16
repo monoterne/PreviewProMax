@@ -105,6 +105,38 @@ fn keyboard_navigation_and_virtualized_pages(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn navigation_shortcuts_leave_the_view_alone_at_its_limits(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    for (page, key, scroll) in [(1, "left pageup", 100.), (24, "right pagedown", 100.)] {
+        view.update(cx, |v, cx| {
+            v.jump(page, None, cx);
+            v.scroll(0., scroll, cx);
+        });
+        let before = view.read_with(cx, |v, _| {
+            assert_eq!(v.tab().state.page, page);
+            v.tab().state.top
+        });
+        cx.simulate_keystrokes(key);
+        view.read_with(cx, |v, _| {
+            assert_eq!((v.tab().state.page, v.tab().state.top), (page, before));
+        });
+    }
+
+    cx.simulate_resize(size(px(480.), px(760.)));
+    view.read_with(cx, |v, _| {
+        assert!(v.tab().state.fit);
+        assert_eq!(v.tab().state.zoom, 0.4);
+    });
+    primary(cx, "-");
+    view.read_with(cx, |v, _| assert!(v.tab().state.fit));
+    primary(cx, "=");
+    view.read_with(cx, |v, _| {
+        assert!(!v.tab().state.fit);
+        assert!(v.tab().state.zoom > 0.4);
+    });
+}
+
+#[gpui::test]
 fn closing_find_keeps_a_visible_match_but_respects_later_scrolling(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
     cx.simulate_resize(size(px(760.), px(900.)));

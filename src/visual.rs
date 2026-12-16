@@ -267,6 +267,40 @@ fn viewer() -> Result<()> {
 }
 
 #[test]
+fn page_arrows_dim_at_both_ends() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("1.pdf"), smoke::PDF)?;
+    for dark in [false, true] {
+        let mut capture = Capture::open(dir.path(), 1320, 1, dark)?;
+        capture.wait(|v| v.tab().image(1, false).is_some())?;
+        let first = capture.app.capture_screenshot(capture.window.into())?;
+        capture
+            .window
+            .update(&mut capture.app, |v, w, cx| v.go(24, None, w, cx))?;
+        capture.wait(|v| !v.tab().holding && v.tab().image(24, false).is_some())?;
+        let last = capture.app.capture_screenshot(capture.window.into())?;
+
+        let panel_blue = Theme::new(dark).panel as u8;
+        let contrast = |image: &RgbaImage, xs: std::ops::Range<u32>| {
+            (17..32)
+                .flat_map(|y| xs.clone().map(move |x| (x, y)))
+                .map(|(x, y)| image.get_pixel(x, y).0[2].abs_diff(panel_blue))
+                .max()
+                .unwrap()
+        };
+        for (disabled, enabled, xs) in [(&first, &last, 515..535), (&last, &first, 618..639)] {
+            let dim = contrast(disabled, xs.clone());
+            let full = contrast(enabled, xs);
+            assert!(
+                dim > 10 && f32::from(dim) < f32::from(full) * 0.75,
+                "{dim} vs {full}, dark={dark}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn sidebar_jump_keeps_the_last_frame_until_the_destination_is_ready() -> Result<()> {
     for (width, dark) in [(760, false), (1320, true)] {
         let dir = tempfile::tempdir()?;

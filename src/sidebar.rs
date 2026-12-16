@@ -740,7 +740,6 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Div {
         let tab = self.tab();
-        let hover = rgb(theme.hover);
         let input = self.search.read(cx);
         let focused = input.focus_handle.is_focused(w);
         let handle = input.focus_handle.clone();
@@ -800,22 +799,13 @@ impl Viewer {
             )
             .children(
                 [("previousMatch", "↑"), ("nextMatch", "↓")].map(|(name, arrow)| {
-                    action(name, tr(name), theme)
-                        .tooltip(crate::chrome::tooltip(name, tr(name), *theme))
+                    crate::chrome::action_if(name, name, *theme, !tab.hits.is_empty(), cx)
                         .size(px(32.))
                         .rounded_full()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
+                        .flex_shrink_0()
+                        .text_color(rgb(theme.muted))
                         .text_size(px(13.))
                         .child(arrow)
-                        .when(tab.hits.is_empty(), |el| el.tab_stop(false).opacity(0.4))
-                        .when(!tab.hits.is_empty(), |el| {
-                            el.hover(move |s| s.bg(hover)).on_click(
-                                cx.listener(move |view, _, w, cx| view.command(name, w, cx)),
-                            )
-                        })
                 }),
             );
         div()

@@ -11,6 +11,20 @@ pub const SWATCHES: [&str; 7] = ["red", "green", "blue", "yellow", "pink", "blac
 pub const WIDTHS: [&str; 3] = ["thin", "medium", "thick"];
 
 impl Viewer {
+    pub(crate) fn navigation_available(&self, command: &str) -> bool {
+        let tab = self.tab();
+        match command {
+            "previousPage" => tab.state.page > 1,
+            "nextPage" => tab
+                .info
+                .as_ref()
+                .is_some_and(|info| tab.state.page < info.pages.len()),
+            "zoomIn" => tab.state.zoom < 3.,
+            "zoomOut" => tab.state.zoom > 0.4,
+            _ => true,
+        }
+    }
+
     pub(super) fn reset_number(&self, w: &Window, cx: &mut Context<Self>) {
         let page = self.tab().state.page.to_string();
         self.number.update(cx, |field, cx| field.set(page, w, cx));
@@ -213,6 +227,9 @@ impl Viewer {
             self.popup = None;
         }
         let doc = self.tab().info.is_some();
+        if !self.navigation_available(name) {
+            return;
+        }
         let page = self.tab().state.page;
         let zoom = self.tab().state.zoom;
         let h = self.view[1];
@@ -286,7 +303,7 @@ impl Viewer {
             }),
             "previousMatch" => self.move_hit(-1, w, cx),
             "nextMatch" => self.move_hit(1, w, cx),
-            "previousPage" => self.go(page.saturating_sub(1), None, w, cx),
+            "previousPage" => self.go(page - 1, None, w, cx),
             "nextPage" => self.go(page + 1, None, w, cx),
             "pageNumber" => self.number.update(cx, |i, cx| i.select(w, cx)),
             "zoomIn" => self.zoom(zoom + 0.15, None, cx),
