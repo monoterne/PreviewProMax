@@ -34,6 +34,26 @@ impl PageImages {
         self.light.clone()
     }
 
+    // MuPDF already decoded the frame. Paint it through GPUI's image atlas
+    // so the linker can drop the generic image decoders.
+    pub fn render(&self, dark: bool, fit: ObjectFit) -> Canvas<()> {
+        let image = self.paper(dark);
+        let size = image.size(0);
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let dest = fit.get_bounds(bounds, size);
+                if let Err(error) =
+                    window.paint_image(bounds, dest, Default::default(), image, 0, false)
+                {
+                    eprintln!("Unable to paint PDF image: {error}");
+                }
+            },
+        )
+        .size_full()
+        .aspect_ratio(size.width.0 as f32 / size.height.0 as f32)
+    }
+
     pub fn release(&self, w: &mut Window) {
         let _ = w.drop_image(self.light.clone());
         if let Some(image) = &self.dark {

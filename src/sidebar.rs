@@ -403,7 +403,7 @@ fn page_panel(
             .border_1()
             .border_color(rgb(theme.border));
         if let Some(image) = tab.image(page, true) {
-            paper = paper.child(img(image.paper(dark_paper)).size_full());
+            paper = paper.child(image.render(dark_paper, ObjectFit::Contain));
         } else {
             paper = paper.flex().items_center().justify_center().child(
                 div().flex().flex_col().gap(px(12.)).children(

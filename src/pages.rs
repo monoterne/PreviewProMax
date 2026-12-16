@@ -585,11 +585,7 @@ impl Viewer {
                     )
                 });
             if let Some(image) = &displayed.image {
-                page = page.child(
-                    img(image.paper(dark))
-                        .size_full()
-                        .object_fit(ObjectFit::Fill),
-                );
+                page = page.child(image.render(dark, ObjectFit::Fill));
             } else if t.failed.iter().any(|k| k.page == n && !k.thumbnail) {
                 page = page.child(tr("unableToRenderPage"));
             }
