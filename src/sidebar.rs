@@ -1,5 +1,5 @@
 use crate::{
-    chrome::Theme,
+    chrome::{Theme, selection_spring},
     i18n::{plural, tr},
     layout::thumbnail,
     pages::scrollbar,
@@ -736,7 +736,7 @@ impl Viewer {
         height: f32,
         theme: &Theme,
         navigation: &Entity<Navigation>,
-        w: &Window,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let tab = self.tab();
@@ -799,7 +799,7 @@ impl Viewer {
             )
             .children(
                 [("previousMatch", "↑"), ("nextMatch", "↓")].map(|(name, arrow)| {
-                    crate::chrome::action_if(name, name, *theme, !tab.hits.is_empty(), cx)
+                    crate::chrome::action(name, name, *theme, !tab.hits.is_empty(), w, cx)
                         .size(px(32.))
                         .rounded_full()
                         .flex_shrink_0()
@@ -840,6 +840,7 @@ impl Viewer {
         &mut self,
         width: f32,
         height: f32,
+        theme: Theme,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -849,7 +850,6 @@ impl Viewer {
             resize_results(self.tab_mut(), width, height);
         }
         let tab = self.tab();
-        let theme = Theme::new(self.dark);
         let text = rgb(theme.text);
         let tabs = div()
             .id("sidebar-tabs")
@@ -865,6 +865,28 @@ impl Viewer {
             .p(px(4.))
             .rounded_full()
             .bg(rgb(theme.hover))
+            .when(theme.motion, |tabs| {
+                // Only the backing pill moves. The labels, focus ring and
+                // pointer targets stay at the three fixed segment positions.
+                let index = TABS.iter().position(|&name| name == active).unwrap();
+                let inner = width - 1. - 2. * (12. + 4.);
+                let step = (inner + 4.) / TABS.len() as f32;
+                let pill = div()
+                    .absolute()
+                    .top(px(4.))
+                    .h(px(28.))
+                    .w(px(step - 4.))
+                    .rounded_full()
+                    .bg(rgb(theme.panel))
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .shadow(theme.control_shadow());
+                tabs.child(pill.with_spring(
+                    "sidebar-selection",
+                    selection_spring(index as f32),
+                    move |pill, position| pill.left(px(4. + position * step)),
+                ))
+            })
             .children(TABS.into_iter().enumerate().map(|(i, name)| {
                 let current = name == active;
                 // The selected tab keeps the same focus handle across arrow-key changes.
@@ -882,10 +904,10 @@ impl Viewer {
                     .rounded_full()
                     .text_color(rgb(theme.muted))
                     .hover(move |s| s.text_color(text))
-                    .when(current, |el| {
+                    .when(current, |el| el.text_color(text))
+                    .when(current && !theme.motion, |el| {
                         el.bg(rgb(theme.panel))
                             .border_color(rgb(theme.border))
-                            .text_color(text)
                             .shadow(theme.control_shadow())
                     })
                     .child(tr(name))

@@ -105,6 +105,33 @@ fn keyboard_navigation_and_virtualized_pages(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn inactive_cache_gives_recent_tabs_priority_without_growing_past_its_budget(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, view, cx) = mount(cx);
+    view.update(cx, |v, _| {
+        let (&key, raster) = v.tabs[0]
+            .rasters
+            .iter()
+            .find(|(k, _)| !k.thumbnail)
+            .unwrap();
+        let raster = raster.clone();
+        for last_active in [1, 3, 2] {
+            v.tabs.push(super::Tab {
+                last_active,
+                rasters: [(key, raster.clone())].into(),
+                ..Default::default()
+            });
+        }
+        v.trim_inactive_rasters(raster.bytes());
+        assert!(v.tabs[0].rasters.contains_key(&key));
+        assert!(v.tabs[1].rasters.is_empty());
+        assert!(v.tabs[2].rasters.contains_key(&key));
+        assert!(v.tabs[3].rasters.is_empty());
+    });
+}
+
+#[gpui::test]
 fn navigation_shortcuts_leave_the_view_alone_at_its_limits(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
     for (page, key, scroll) in [(1, "left pageup", 100.), (24, "right pagedown", 100.)] {
@@ -219,7 +246,9 @@ fn find_focus_wrapping_and_tab_restoration(cx: &mut TestAppContext) {
     primary(cx, "t");
     view.read_with(cx, |v, _| {
         assert!(v.tab().info.is_none());
-        assert!(v.tabs[0].rasters.is_empty());
+        assert!(v.tabs[0].wanted.is_empty());
+        assert!(v.tabs[0].displayed.is_empty());
+        assert!(v.tabs[0].image(24, false).is_some());
     });
     cx.simulate_keystrokes("ctrl-tab");
     view.read_with(cx, |v, cx| {

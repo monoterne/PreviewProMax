@@ -18,6 +18,8 @@ use std::{
     time::Duration,
 };
 
+const INACTIVE_RASTER_BUDGET: usize = 64 * 1024 * 1024;
+
 #[derive(Clone)]
 pub struct PageImages {
     light: Arc<RenderImage>,
@@ -39,7 +41,6 @@ impl PageImages {
         }
     }
 
-    #[cfg(all(test, feature = "visual", target_os = "macos"))]
     pub fn bytes(&self) -> usize {
         std::iter::once(&self.light)
             .chain(&self.dark)
@@ -51,6 +52,7 @@ impl PageImages {
 #[derive(Default)]
 pub struct Tab {
     pub id: u64,
+    pub(crate) last_active: usize,
     pub state: SavedTab,
     pub displayed: Vec<crate::pages::DisplayedPage>,
     pub displayed_viewport: [f32; 2],
@@ -90,23 +92,35 @@ impl Tab {
             .find(|(k, _)| k.page == page && k.thumbnail == thumbnail)
             .map(|(_, i)| i)
     }
-    pub fn release(&mut self, w: &mut Window) {
+    fn suspend(&mut self, w: &mut Window) {
         if let Some(engine) = &self.engine {
             engine.pause(true);
-            engine.request(vec![]);
         }
-        for (_, image) in self.rasters.drain() {
+        for image in self.rasters.values() {
             image.release(w);
         }
+        let visible = self.layout.visible(&self.state);
+        self.rasters.retain(|key, _| {
+            key.rotation == self.state.rotation
+                && if key.thumbnail {
+                    self.wanted.contains(key)
+                } else {
+                    visible.contains(&key.page)
+                }
+        });
         self.copy_id += 1;
         self.pending_hit = None;
         self.displayed.clear();
         self.holding = false;
         self.wanted.clear();
-        self.text.clear();
-        self.links.clear();
-        self.link_focus.clear();
         self.failed.clear();
+        self.retain_cached_page_data();
+    }
+    fn retain_cached_page_data(&mut self) {
+        let cached = |page: &usize| self.rasters.keys().any(|k| !k.thumbnail && k.page == *page);
+        self.text.retain(|page, _| cached(page));
+        self.links.retain(|page, _| cached(page));
+        self.link_focus.retain(|page, _| cached(page));
     }
     fn cancel_copy(&mut self) {
         self.copy_id += 1;
@@ -194,6 +208,7 @@ pub struct Viewer {
     histories: HashMap<String, History>,
     close_after_save: Option<bool>,
     pub active: usize,
+    tab_switches: usize,
     pub focus: FocusHandle,
     pub tab_focus: FocusHandle,
     pub recent_scroll: ScrollHandle,
@@ -363,6 +378,7 @@ impl Viewer {
             histories: HashMap::new(),
             close_after_save: None,
             active: 0,
+            tab_switches: 0,
             dark: false,
             dark_paper: false,
             invert: true,
@@ -499,7 +515,7 @@ impl Viewer {
         }
         self.save_timer = None;
         self.save(archive);
-        self.tab_mut().release(w);
+        self.tab_mut().suspend(w);
         true
     }
     pub fn message(&mut self, text: &str, w: &Window, cx: &mut Context<Self>) {
@@ -515,6 +531,11 @@ impl Viewer {
         }));
         cx.notify();
     }
+    pub(crate) fn next_tab_id(&mut self) -> u64 {
+        self.serial += 1;
+        self.serial
+    }
+
     pub fn activate(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
         if index >= self.tabs.len() {
             return;
@@ -526,12 +547,15 @@ impl Viewer {
             return;
         }
         self.commit_number(w, cx);
-        self.tab_mut().release(w);
+        self.tab_mut().suspend(w);
         self.active = index;
         self.show_active(w, cx);
     }
 
     fn show_active(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.tab_switches += 1;
+        self.tab_mut().last_active = self.tab_switches;
+        self.trim_inactive_rasters(INACTIVE_RASTER_BUDGET);
         let index = self.active;
         if let Some(engine) = &self.tab().engine {
             engine.pause(false);
@@ -544,6 +568,24 @@ impl Viewer {
         self.stroke = None;
         self.popup = None;
         self.sync(w, cx);
+        let tab = &mut self.tabs[index];
+        if let Some(history) = tab
+            .info
+            .as_ref()
+            .and_then(|info| self.histories.get(&info.fingerprint))
+        {
+            // A shared annotation history can gain imported highlights while
+            // the tab is inactive. Let MuPDF regenerate missing offsets.
+            let legacy = history.annotations.legacy_pages();
+            tab.rasters.retain(|key, _| {
+                key.thumbnail
+                    || !legacy.contains(&key.page)
+                    || tab
+                        .text
+                        .get(&key.page)
+                        .is_some_and(|text| !text.legacy_offsets.is_empty())
+            });
+        }
         let tab = self.tab();
         let title = if tab.info.is_some() {
             format!("{} — {}", tab.name(), crate::TITLE)
@@ -556,6 +598,30 @@ impl Viewer {
         self.reset_number(w, cx);
         w.focus(&self.focus, cx);
         self.changed(cx);
+    }
+
+    fn trim_inactive_rasters(&mut self, mut remaining: usize) {
+        let mut inactive: Vec<_> = self
+            .tabs
+            .iter_mut()
+            .enumerate()
+            .filter(|(index, tab)| *index != self.active && !tab.rasters.is_empty())
+            .map(|(_, tab)| tab)
+            .collect();
+        inactive.sort_unstable_by_key(|tab| std::cmp::Reverse(tab.last_active));
+        for tab in inactive {
+            let mut keys: Vec<_> = tab.rasters.keys().copied().collect();
+            keys.sort_unstable_by_key(|key| (key.thumbnail, key.page.abs_diff(tab.state.page)));
+            for key in keys {
+                let bytes = tab.rasters[&key].bytes();
+                if bytes <= remaining {
+                    remaining -= bytes;
+                } else {
+                    tab.rasters.remove(&key);
+                }
+            }
+            tab.retain_cached_page_data();
+        }
     }
     pub fn close_tab(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.len() == 1 {
@@ -586,7 +652,7 @@ impl Viewer {
             }
         }
         let switching = index == self.active;
-        self.tabs.remove(index).release(w);
+        self.tabs.remove(index).suspend(w);
         self.active = (self.active - usize::from(index < self.active)).min(self.tabs.len() - 1);
         if switching {
             self.show_active(w, cx);
@@ -625,8 +691,7 @@ impl Viewer {
                 None => return,
             }
         };
-        self.serial += 1;
-        let id = self.serial;
+        let id = self.next_tab_id();
         let (engine, rx) = Engine::open(state.path.clone());
         self.pending = Some(Tab {
             id,

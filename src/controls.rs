@@ -235,7 +235,11 @@ impl Viewer {
         let h = self.view[1];
         match name {
             "newTab" => {
-                self.tabs.push(Tab::default());
+                let id = self.next_tab_id();
+                self.tabs.push(Tab {
+                    id,
+                    ..Tab::default()
+                });
                 self.activate(self.tabs.len() - 1, w, cx);
             }
             "newWindow" => crate::open_window(SavedWindow::default(), vec![], None, cx),

@@ -86,6 +86,38 @@ impl Capture {
         }
     }
 
+    fn frame(&mut self, advance_ms: u64) -> Result<RgbaImage> {
+        self.app.advance_clock(Duration::from_millis(advance_ms));
+        self.app
+            .update_window(self.window.into(), |_, w, cx| w.draw(cx).clear(cx))?;
+        self.app.capture_screenshot(self.window.into())
+    }
+
+    fn input(&mut self, event: gpui::PlatformInput) -> Result<()> {
+        self.app.update_window(self.window.into(), |_, w, cx| {
+            w.dispatch_event(event, cx);
+        })?;
+        self.app.run_until_parked();
+        Ok(())
+    }
+
+    fn click(&mut self, x: f32, y: f32) -> Result<()> {
+        use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point};
+        let position = point(px(x), px(y));
+        self.input(PlatformInput::MouseDown(MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        }))?;
+        self.input(PlatformInput::MouseUp(MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        }))
+    }
+
     fn capture(&mut self, name: &str) -> Result<RgbaImage> {
         self.wait(|v| {
             let tab = v.tab();
@@ -96,13 +128,12 @@ impl Capture {
                     && !tab.wanted.is_empty()
                     && tab.wanted.iter().all(|key| tab.rasters.contains_key(key)))
         })?;
-        if matches!(name, "tools" | "swatches" | "markup" | "tab-title") {
-            // Settle these overlays without advancing the clock for other captures.
-            self.app.advance_clock(Duration::from_millis(150));
-            self.app
-                .update_window(self.window.into(), |_, w, cx| w.draw(cx).clear(cx))?;
-        }
-        let image = self.app.capture_screenshot(self.window.into())?;
+        // A drop or password prompt is captured on entry over the settled welcome screen.
+        let image = if matches!(name, "drop" | "password") {
+            self.app.capture_screenshot(self.window.into())?
+        } else {
+            self.frame(220)?
+        };
         assert_eq!(
             image.dimensions(),
             (self.width * self.scale, 760 * self.scale)
@@ -273,6 +304,145 @@ fn viewer() -> Result<()> {
 }
 
 #[test]
+fn tabs_resize_from_their_current_edges_on_open_and_close() -> Result<()> {
+    for (width, dark) in [(760, false), (1320, true)] {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("1.pdf"), smoke::PDF)?;
+        let mut capture = Capture::open(dir.path(), width, 1, dark)?;
+        capture.wait(|v| v.tab().image(1, true).is_some())?;
+        let animate = capture.app.update(|cx| crate::chrome::motion_enabled(cx));
+        capture.command("newTab")?;
+        capture.frame(0)?;
+        let two = capture.frame(220)?;
+        // Scan the top of the first tab, above the title and close button.
+        let edge = |image: &RgbaImage| {
+            let fill = image[(60, 57)];
+            (61..width).find(|&x| image[(x, 57)] != fill).unwrap()
+        };
+        let wide = edge(&two);
+        capture.command("newTab")?;
+        let start = edge(&capture.frame(0)?);
+        let shrinking = edge(&capture.frame(40)?);
+        capture.command("closeTab")?;
+        let reversed = edge(&capture.frame(0)?);
+        let growing = edge(&capture.frame(40)?);
+        assert_eq!(edge(&capture.frame(180)?), wide);
+
+        capture.app.update(|cx| cx.set_reduce_motion(true));
+        capture.command("newTab")?;
+        let narrow = edge(&capture.frame(0)?);
+        assert_eq!(edge(&capture.frame(220)?), narrow);
+        assert!(narrow < wide);
+        if animate {
+            assert_eq!(start, wide);
+            assert!(narrow < shrinking && shrinking < wide);
+            assert!(reversed.abs_diff(shrinking) <= 1);
+            assert!(reversed < growing && growing < wide);
+        } else {
+            assert_eq!(
+                (start, shrinking, reversed, growing),
+                (narrow, narrow, wide, wide)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn closing_the_middle_tab_moves_the_hit_target_with_its_neighbor() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("1.pdf"), smoke::PDF)?;
+    let mut capture = Capture::open(dir.path(), 1320, 1, true)?;
+    capture.wait(|v| v.tab().image(1, true).is_some())?;
+    capture.command("newTab")?;
+    capture.command("newTab")?;
+    let last = capture.window.update(&mut capture.app, |v, w, cx| {
+        let last = v.tab().id;
+        assert_ne!(last, v.tabs[1].id);
+        v.activate(0, w, cx);
+        last
+    })?;
+    capture.frame(0)?;
+    capture.frame(220)?;
+    capture.click(805., 68.)?; // Close the middle tab.
+    capture.frame(0)?;
+    capture.window.update(&mut capture.app, |v, _, _| {
+        assert_eq!(v.tabs.len(), 2);
+        assert_eq!(v.tabs[1].id, last);
+    })?;
+    // The disappearing background can't react to a click. Once the last
+    // tab reaches the same spot, it should already accept clicks.
+    if capture.app.update(|cx| crate::chrome::motion_enabled(cx)) {
+        capture.click(710., 68.)?;
+        assert_eq!(
+            capture
+                .window
+                .update(&mut capture.app, |v, _, _| v.active)?,
+            0
+        );
+    }
+    capture.frame(60)?;
+    capture.click(710., 68.)?;
+    assert_eq!(
+        capture
+            .window
+            .update(&mut capture.app, |v, _, _| v.tab().id)?,
+        last
+    );
+    Ok(())
+}
+
+#[test]
+fn switching_tabs_paints_cached_pages_and_animates_the_selection() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let other = dir.path().join("2.pdf");
+    fs::write(dir.path().join("1.pdf"), smoke::PDF)?;
+    fs::write(&other, smoke::PDF)?;
+    let mut capture = Capture::open(dir.path(), 1320, 2, true)?;
+    let ready = |v: &Viewer| {
+        let t = v.tab();
+        !t.wanted.is_empty() && t.wanted.iter().all(|key| t.rasters.contains_key(key))
+    };
+    capture.wait(ready)?;
+    let first = capture.app.capture_screenshot(capture.window.into())?;
+    capture.window.update(&mut capture.app, |v, w, cx| {
+        v.open_paths(vec![other], w, cx)
+    })?;
+    capture.wait(|v| v.active == 1 && ready(v))?;
+    capture.window.update(&mut capture.app, |v, w, cx| {
+        v.go(2, Some([0.5, 0.5]), w, cx)
+    })?;
+    capture.wait(|v| !v.tab().holding && ready(v))?;
+    let second = capture.frame(220)?;
+    let show_tab = |capture: &mut Capture, index| -> Result<RgbaImage> {
+        capture.window.update(&mut capture.app, |v, w, cx| {
+            v.activate(index, w, cx);
+            v.tab().engine.as_ref().unwrap().pause(true);
+        })?;
+        capture.frame(0)
+    };
+    let pixels_match = |a: &RgbaImage, b: &RgbaImage| {
+        (180..1440).all(|y| (20..2600).all(|x| a.get_pixel(x, y) == b.get_pixel(x, y)))
+    };
+    assert!(!pixels_match(&first, &second));
+    let restored = show_tab(&mut capture, 0)?;
+    assert!(pixels_match(&restored, &first));
+    let middle = capture.frame(35)?;
+    let settled = capture.frame(185)?;
+    assert!(pixels_match(&restored, &middle));
+    assert!(pixels_match(&restored, &settled));
+    let animate = capture.app.update(|cx| crate::chrome::motion_enabled(cx));
+    // Both the outgoing and incoming tab fills change behind their stationary labels.
+    for x in [220, 1560] {
+        let fill = |image: &RgbaImage| image[(x, 134)];
+        assert_eq!(fill(&restored) != fill(&middle), animate);
+        assert_eq!(fill(&middle) != fill(&settled), animate);
+    }
+    assert!(pixels_match(&show_tab(&mut capture, 1)?, &second));
+    Ok(())
+}
+
+#[test]
 fn palette_opens_with_short_motion_and_respects_reduce_motion() -> Result<()> {
     let dir = tempfile::tempdir()?;
     fs::write(dir.path().join("1.pdf"), smoke::PDF)?;
@@ -281,14 +451,7 @@ fn palette_opens_with_short_motion_and_respects_reduce_motion() -> Result<()> {
         let t = v.tab();
         !t.wanted.is_empty() && t.wanted.iter().all(|key| t.rasters.contains_key(key))
     })?;
-    let animate = capture.app.update(|cx| crate::chrome::overlay_motion(cx));
-    let frame = |capture: &mut Capture, advance| {
-        capture.app.advance_clock(Duration::from_millis(advance));
-        capture
-            .app
-            .update_window(capture.window.into(), |_, w, cx| w.draw(cx).clear(cx))?;
-        capture.app.capture_screenshot(capture.window.into())
-    };
+    let animate = capture.app.update(|cx| crate::chrome::motion_enabled(cx));
     let different_pixels = |a: &RgbaImage, b: &RgbaImage| {
         (44..370)
             .flat_map(|y| (780..1060).map(move |x| (x, y)))
@@ -296,18 +459,95 @@ fn palette_opens_with_short_motion_and_respects_reduce_motion() -> Result<()> {
             .count()
     };
     capture.command("drawingTools")?;
-    let first = frame(&mut capture, 0)?;
-    let settled = frame(&mut capture, 150)?;
+    let first = capture.frame(0)?;
+    let settled = capture.frame(150)?;
     assert_eq!(different_pixels(&first, &settled) > 10, animate);
-    assert_eq!(different_pixels(&frame(&mut capture, 150)?, &settled), 0);
+    assert_eq!(different_pixels(&capture.frame(150)?, &settled), 0);
 
     capture.command("drawingTools")?;
-    assert!(different_pixels(&frame(&mut capture, 0)?, &settled) > 10);
+    assert!(different_pixels(&capture.frame(0)?, &settled) > 10);
     capture.app.update(|cx| cx.set_reduce_motion(true));
     capture.command("drawingTools")?;
-    let reduced = frame(&mut capture, 0)?;
-    assert_eq!(different_pixels(&reduced, &frame(&mut capture, 150)?), 0);
+    let reduced = capture.frame(0)?;
+    assert_eq!(different_pixels(&reduced, &capture.frame(150)?), 0);
     assert_eq!(different_pixels(&reduced, &settled), 0);
+    Ok(())
+}
+
+#[test]
+fn sidebar_selection_slides_and_can_reverse_in_place() -> Result<()> {
+    for (width, dark) in [(760, false), (1320, true)] {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("1.pdf"), smoke::PDF)?;
+        let mut capture = Capture::open(dir.path(), width, 1, dark)?;
+        capture.wait(|v| v.tab().image(1, true).is_some())?;
+        let animate = capture.app.update(|cx| crate::chrome::motion_enabled(cx));
+        let y = if width <= 800 { 156 } else { 110 };
+        // Sample the top of the pill above all three labels.
+        let [_, r, g, b] = Theme::new(dark).panel.to_be_bytes();
+        let pill = |image: &RgbaImage| {
+            (14..200)
+                .find(|&x| image[(x, y)].0 == [r, g, b, 255])
+                .expect("visible sidebar selection")
+        };
+        let start = pill(&capture.frame(220)?);
+        capture.command("contents")?;
+        let first = pill(&capture.frame(0)?);
+        let middle = pill(&capture.frame(35)?);
+        capture.command("pages")?;
+        let reversed = pill(&capture.frame(0)?);
+        assert_eq!(pill(&capture.frame(220)?), start);
+        capture.app.update(|cx| cx.set_reduce_motion(true));
+        capture.command("contents")?;
+        let end = pill(&capture.frame(0)?);
+        assert!(end > start + 90);
+        assert_eq!(end, pill(&capture.frame(220)?));
+        if animate {
+            assert_eq!(first, start);
+            assert!(start < middle && middle < end);
+            assert!(reversed.abs_diff(middle) < 3);
+        } else {
+            assert_eq!((first, middle, reversed), (end, end, start));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn toolbar_button_responds_to_hover_and_click_without_delaying_the_action() -> Result<()> {
+    use gpui::{MouseMoveEvent, PlatformInput, point};
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("1.pdf"), smoke::PDF)?;
+    let mut capture = Capture::open(dir.path(), 1320, 1, true)?;
+    capture.wait(|v| v.tab().image(1, true).is_some())?;
+    let animate = capture.app.update(|cx| crate::chrome::motion_enabled(cx));
+    let position = point(px(112.), px(24.));
+    let changed = |a: &RgbaImage, b: &RgbaImage| {
+        (10..38).any(|y| (98..126).any(|x| a.get_pixel(x, y) != b.get_pixel(x, y)))
+    };
+    let idle = capture.frame(220)?;
+    capture.input(PlatformInput::MouseMove(MouseMoveEvent {
+        position,
+        ..Default::default()
+    }))?;
+    let first = capture.frame(0)?;
+    let hover = capture.frame(160)?;
+    assert!(changed(&idle, &hover));
+    assert_eq!(changed(&first, &hover), animate);
+    capture.click(112., 24.)?;
+    let released = capture.frame(0)?;
+    assert!(
+        capture
+            .window
+            .update(&mut capture.app, |v, _, _| !v.tab().state.sidebar)?
+    );
+    let settled = capture.frame(160)?;
+    assert_eq!(changed(&released, &settled), animate);
+    capture.app.update(|cx| cx.set_reduce_motion(true));
+    capture.click(112., 24.)?;
+    let reduced = capture.frame(0)?;
+    // The tooltip appears after 500 ms of total pointer dwell.
+    assert!(!changed(&reduced, &capture.frame(150)?));
     Ok(())
 }
 
