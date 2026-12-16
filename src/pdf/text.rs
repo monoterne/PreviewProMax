@@ -379,16 +379,24 @@ impl Folded {
 
     fn from_page(text: &PageText) -> Self {
         let mut folded = Self::default();
+        let mut previous: Option<&Glyph> = None;
+        let mut before = None;
+        let mut blank = None;
         for (index, glyph) in text.glyphs.iter().enumerate() {
             if glyph.suppressed {
                 continue;
             }
-            if index > 0 {
-                let previous = &text.glyphs[index - 1];
-                if previous.line != glyph.line {
-                    match previous.ch {
+            // Defer a blank until the next letter establishes whether the
+            // gap belongs to a word boundary or just pads a line break.
+            if glyph.ch.is_whitespace() {
+                blank.get_or_insert(index);
+                continue;
+            }
+            if let Some(prev) = previous {
+                if prev.line != glyph.line {
+                    match prev.ch {
                         '-' => {
-                            if index >= 2 && broken_word(text.glyphs[index - 2].ch, glyph.ch) {
+                            if before.is_some_and(|c| broken_word(c, glyph.ch)) {
                                 folded.value.pop();
                                 folded.source.truncate(folded.value.len());
                             }
@@ -397,10 +405,16 @@ impl Folded {
                         '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' => {}
                         _ => folded.push(' ', index),
                     }
-                } else if glyph.space_before {
-                    folded.push(' ', index);
+                    before = None;
+                } else if blank.is_some() || glyph.space_before {
+                    folded.push(' ', blank.unwrap_or(index));
+                    before = None;
+                } else {
+                    before = Some(prev.ch);
                 }
             }
+            blank = None;
+            previous = Some(glyph);
             folded.push(glyph.ch, index);
         }
         folded

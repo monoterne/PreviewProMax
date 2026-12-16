@@ -608,7 +608,6 @@ impl Viewer {
                 w.focus(&v.tab_focus, cx);
             }))
             .aria_label(tr("openDocuments"))
-            .tooltip(tooltip("openDocuments", tr("openDocuments"), t))
             .w(px(avail))
             .h(px(40.))
             .overflow_hidden()
@@ -637,6 +636,7 @@ impl Viewer {
                 .role(Role::Tab)
                 .aria_selected(is_active)
                 .aria_label(title.clone())
+                .tooltip(tooltip("openDocuments", title.clone(), t))
                 .absolute()
                 .left(px(x))
                 .top(px(4.))

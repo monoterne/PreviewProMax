@@ -55,20 +55,27 @@ struct ItemHints {
     flushes: Vec<usize>,
     size: Option<f32>,
     last_size: Option<f32>,
+    saved_sizes: Vec<Option<f32>>,
 }
 
 impl ItemHints {
-    fn record(&mut self, hit: &regex::bytes::Captures<'_>, contents: &PdfObject) -> Option<()> {
+    fn record(
+        &mut self,
+        hit: &regex::bytes::Captures<'_>,
+        token: &[u8],
+        contents: &PdfObject,
+    ) -> Option<()> {
         if let Some(tf) = hit.name("size") {
             self.size = Some(str::from_utf8(tf.as_bytes()).ok()?.parse().ok()?);
-        } else if hit.name("marked").is_some() {
+        } else if hit.name("boundary").is_some() {
             self.flushes.push(self.text.len());
-        } else if &hit[0] == b"Q" {
-            self.size = None; // Restored graphics state, require a fresh Tf.
-        } else if let Some(string) = hit.name("string") {
+        } else if token == b"q" {
+            self.saved_sizes.push(self.size);
+        } else if token == b"Q" {
+            self.size = self.saved_sizes.pop()?;
+        } else if hit.name("string").is_some() {
             // Let MuPDF handle hex digits, octal escapes and continuations.
             // Borrow ordinary literals without a per-string allocation.
-            let token = string.as_bytes();
             let decoded;
             let literal = if token[0] == b'(' && !token.contains(&b'\\') {
                 &token[1..token.len() - 1]
@@ -104,16 +111,39 @@ impl ItemHints {
     }
 }
 
+// Skip a single PDF literal, including nested and escaped parentheses.
+// Bound nesting without recursion and let MuPDF decode the string itself.
+fn literal_len(data: &[u8]) -> Option<usize> {
+    let mut depth = 0u16;
+    let mut bytes = data.iter().enumerate();
+    while let Some((index, byte)) = bytes.next() {
+        match byte {
+            b'\\' => {
+                bytes.next()?;
+            }
+            b'(' => depth = depth.checked_add(1)?,
+            b')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(index + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 impl Scales {
     fn read(page: &Page, legacy: bool) -> Option<Self> {
         static HINTS: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(
                 r"(?xs-u)
-                %[^\r\n]* | << | (?<string> \( (?: \\. | [^()\\] )* \) | <[\da-fA-F\s]*> )
+                %[^\r\n]* | << | (?<string> \( | <[\da-fA-F\s]*> )
                 | /[^\s<>()\[\]/%]*
                 | (?<percent>[+\-.\d]+)\s+Tz\b | (?<matrix>(?:[+\-.\d]+\s+){6})[Tc]m\b
-                | (?<unsupported>[()]|\bBI\b) | (?<size>[+\-.\d]+)\s+Tf\b
-                | \b(?<marked>BMC|BDC|EMC)\b | \bQ\b",
+                | (?<unsupported>\)|\bBI\b) | (?<size>[+\-.\d]+)\s+Tf\b
+                | \b(?<boundary>BMC|BDC|EMC|Do)\b | \b[qQ]\b",
             )
             .unwrap()
         });
@@ -125,10 +155,18 @@ impl Scales {
             requires_alignment: false,
         };
         let mut scan = |data: &[u8]| {
-            for hit in HINTS.captures_iter(data) {
+            let mut end = 0;
+            while let Some(hit) = HINTS.captures_at(data, end) {
                 if hit.name("unsupported").is_some() {
                     return None;
                 }
+                let matched = hit.get(0)?;
+                let start = matched.start();
+                end = if matched.as_bytes() == b"(" {
+                    start + literal_len(&data[start..])?
+                } else {
+                    matched.end()
+                };
                 let (list, ratio) = if let Some(tz) = hit.name("percent") {
                     let percent = str::from_utf8(tz.as_bytes()).ok()?.parse::<f32>().ok()?;
                     scales.requires_alignment |= percent != 100.;
@@ -143,9 +181,9 @@ impl Scales {
                     scales.requires_alignment |= x != 1. || y != 1.;
                     (&mut scales.matrix, x / y)
                 } else {
-                    scales.requires_alignment |= hit.name("marked").is_some();
+                    scales.requires_alignment |= hit.name("boundary").is_some();
                     if let Some(items) = &mut scales.items
-                        && items.record(&hit, &contents).is_none()
+                        && items.record(&hit, &data[start..end], &contents).is_none()
                     {
                         scales.items = None;
                     }
@@ -197,12 +235,17 @@ enum Gap {
     Backward,
     Joined,
     Inline,
+    AtLimit,
     Separate,
 }
 
 fn classify(gap: f32, explicit: bool) -> Gap {
     if gap < -0.2 {
         Gap::Backward
+    } else if (gap - 0.6).abs() < 0.0001 {
+        // Rounded MuPDF coordinates cannot determine which side of the
+        // PDF.js item limit the original double-precision position fell on.
+        Gap::AtLimit
     } else if gap > 0.6 {
         Gap::Separate
     } else if gap > 0.102 {
@@ -293,7 +336,7 @@ impl<'a> Spacing<'a> {
         // Squaring the geometric mean divided by the vertical em gives the
         // observed width/height ratio for orthogonal axes.
         let gap = self.gap(gap * scale, current * current, explicit)?;
-        Some(matches!(gap, Gap::Inline | Gap::Separate))
+        Some(matches!(gap, Gap::Inline | Gap::AtLimit | Gap::Separate))
     }
 }
 
@@ -405,7 +448,13 @@ pub(super) fn offsets(
                         if style {
                             items.push(vec![None]); // Empty hasEOL item.
                         }
-                    } else if gap == Gap::Separate || (style && gap == Gap::Inline) {
+                    } else if gap == Gap::AtLimit && !style {
+                        // Keep the verified prefix. Either interpretation
+                        // separates the words but later item numbers differ.
+                        return Some(items);
+                    } else if gap == Gap::Separate
+                        || (style && matches!(gap, Gap::Inline | Gap::AtLimit))
+                    {
                         items.push(vec![Some(start), Some(next)]);
                     } else {
                         if gap == Gap::Inline {

@@ -409,11 +409,16 @@ fn sample_text_pdf(stream: &str) -> String {
     sample_rotated_pdf(stream, 0)
 }
 fn sample_rotated_pdf(stream: &str, rotation: u16) -> String {
-    let objects = [
+    sample_pdf(stream, rotation, None)
+}
+
+fn sample_pdf(stream: &str, rotation: u16, object: Option<&str>) -> String {
+    let resource = object.map_or("", |_| "/XObject << /Im 8 0 R >> ");
+    let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_string(),
         format!(
-            "<< /Type /Page /Parent 2 0 R /Rotate {rotation} /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 5 0 R /F3 7 0 R >> >> /Contents 6 0 R >>"
+            "<< /Type /Page /Parent 2 0 R /Rotate {rotation} /MediaBox [0 0 612 792] /Resources << {resource}/Font << /F1 4 0 R /F2 5 0 R /F3 7 0 R >> >> /Contents 6 0 R >>"
         ),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".to_string(),
@@ -424,6 +429,9 @@ fn sample_rotated_pdf(stream: &str, rotation: u16) -> String {
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
             .to_string(),
     ];
+    if let Some(object) = object {
+        objects.push(object.to_string());
+    }
     let size = objects.len() + 1;
     let mut data = "%PDF-1.6\n".to_string();
     let mut xref = String::new();
@@ -667,6 +675,77 @@ fn legacy_item_two_tracks_transforms_and_explicit_spaces() {
         let range = text.legacy_range(2, 0, 2, 4).unwrap();
         assert_eq!(text.copy(range), saved, "{operators}");
         assert_eq!(text.legacy_offsets[0].len(), first.len() + 1, "{operators}");
+    }
+}
+
+fn legacy_text(pdf: String) -> PageText {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy.pdf");
+    std::fs::write(&path, pdf).unwrap();
+    let (engine, events) = Engine::open(path);
+    opened(&events);
+    engine.legacy_pages([1]);
+    render(&engine, &events, key(1)).text.unwrap()
+}
+
+#[test]
+fn legacy_object_boundaries_require_aligned_text() {
+    let image = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+        /BitsPerComponent 8 /Length 1 >>\nstream\nx\nendstream";
+    for draw in ["/Im Do BT /F1 10 Tf", "q 1 0 0 1 40 680 cm /Im Do Q BT"] {
+        let stream = format!(
+            "BT /F1 10 Tf 40 700 Td (First) Tj ET {draw} 40 655 Td (Second) Tj 0 -45 Td (Third) Tj ET"
+        );
+        let text = legacy_text(sample_pdf(&stream, 0, Some(image)));
+        assert_eq!(text.legacy_offsets.len(), 4, "{draw}");
+        assert_eq!(text.legacy_offsets[1], [None]);
+        assert_eq!(text.copy(text.legacy_range(2, 0, 2, 4).unwrap()), "Seco");
+    }
+
+    // A form can draw extra text that is absent from the outer stream.
+    let body = "BT /F1 10 Tf 40 680 Td (From form) Tj ET";
+    let form = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> \
+        /Length {} >>\nstream\n{body}\nendstream",
+        body.len()
+    );
+    let stream =
+        "BT /F1 10 Tf 40 700 Td (First) Tj ET /Im Do BT /F1 10 Tf 40 655 Td (Second) Tj ET";
+    let text = legacy_text(sample_pdf(stream, 0, Some(&form)));
+    assert!(text.copy(0..text.glyphs.len()).contains("From form"));
+    assert!(text.legacy_offsets.is_empty());
+}
+
+#[test]
+fn legacy_gap_at_the_item_limit_keeps_only_certain_positions() {
+    // At -600 PDF.js 6.5.438 yields one item at 10 pt but three at 12 pt.
+    // Both sides of the limit still have unambiguous saved offsets.
+    for size in [10, 12] {
+        for (gap, expected) in [(599, Some("Thir")), (600, None), (601, Some("Seco"))] {
+            let stream = format!(
+                "BT /F1 {size} Tf 40 700 Td [(First) -{gap} (Second)] TJ \
+                0 -45 Td (Other line) Tj 0 -45 Td (Third line) Tj ET"
+            );
+            let text = legacy_text(sample_text_pdf(&stream));
+            let saved = text.legacy_range(2, 0, 2, 4).map(|range| text.copy(range));
+            assert_eq!(saved.as_deref(), expected, "{stream}");
+            assert_eq!(text.copy(text.legacy_range(0, 0, 0, 5).unwrap()), "First");
+            assert!(text.copy(0..text.glyphs.len()).starts_with("First Second"));
+        }
+    }
+}
+
+#[test]
+fn legacy_balanced_literals_do_not_hide_marks_or_create_boundaries() {
+    for label in [
+        "(the (data) field)",
+        r"(the \(data\) field)",
+        r"(one (two (three \(ok\)) four) Do /P BMC)",
+    ] {
+        let stream = format!("BT /F1 10 Tf 40 700 Td {label} Tj 0 -35 Td (national) Tj ET");
+        let text = legacy_text(sample_text_pdf(&stream));
+        assert_eq!(text.legacy_offsets.len(), 2, "{label}");
+        assert_eq!(text.copy(text.legacy_range(1, 0, 1, 4).unwrap()), "nati");
     }
 }
 
@@ -1202,5 +1281,37 @@ fn words_stop_at_punctuation_and_keep_internal_apostrophes() {
         (18, "stop"),
     ] {
         assert_eq!(text.copy(text.word_at(index)), word);
+    }
+}
+
+#[test]
+fn find_ignores_padding_at_hyphenated_line_breaks() {
+    for (first, second) in [
+        ("inter- ", "national"),
+        ("inter-", " national"),
+        ("inter-  ", "  national"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("padding.pdf");
+        let stream = format!("BT /F1 14 Tf 40 700 Td ({first}) Tj 0 -35 Td ({second}) Tj ET");
+        std::fs::write(&path, sample_text_pdf(&stream)).unwrap();
+        let (engine, events) = Engine::open(path);
+        opened(&events);
+        let text = render(&engine, &events, key(1)).text.unwrap();
+        engine.find(1, "international".into());
+        let Event::Found(1, hits) = next(&events) else {
+            panic!("expected results")
+        };
+        assert_eq!(hits.len(), 1, "{first:?} {second:?}");
+        let hit = &hits[0];
+        assert_eq!(hit.range, 0..text.glyphs.len());
+        assert_eq!(hit.rects.len(), 2);
+        assert_eq!(hit.rects, text.rects(hit.range.clone()));
+        assert_eq!(&hit.snippet[hit.matched.clone()], "inter- national");
+        engine.find(2, "national".into());
+        let Event::Found(2, hits) = next(&events) else {
+            panic!("expected result on line 2")
+        };
+        assert_eq!(text.copy(hits[0].range.clone()), "national");
     }
 }

@@ -361,3 +361,46 @@ fn scroll() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn truncated_tab_tooltip() -> Result<()> {
+    fs::create_dir_all(".tmp/visual")?;
+    let root = tempfile::tempdir()?;
+    fs::write(root.path().join("1.pdf"), smoke::PDF)?;
+    let mut capture = Capture::open(root.path(), 760, 1, true)?;
+    capture.wait(|v| v.tab().info.is_some())?;
+    let mut files = Vec::new();
+    for year in 2025..=2028 {
+        let path = root
+            .path()
+            .join(format!("Annual financial report {year}.pdf"));
+        fs::write(&path, smoke::PDF)?;
+        files.push(path);
+    }
+    capture
+        .window
+        .update(&mut capture.app, |v, w, cx| v.open_paths(files, w, cx))?;
+    capture.wait(|v| v.tabs.len() == 5)?;
+    let before = capture.capture("tabs")?;
+    capture
+        .app
+        .update_window(capture.window.into(), |_, w, cx| {
+            w.dispatch_event(
+                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                    position: gpui::point(px(192.), px(114.)),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })?;
+    capture.app.run_until_parked();
+    capture.app.advance_clock(Duration::from_secs(1));
+    let after = capture.capture("tab-title")?;
+    // Beyond the tab itself, require enough width for both the filename and shortcuts.
+    let changed = (118..151)
+        .flat_map(|y| (360..620).map(move |x| (x, y)))
+        .filter(|&(x, y)| before.get_pixel(x, y) != after.get_pixel(x, y))
+        .count();
+    ensure!(changed > 2500, "No full tab title appeared after hovering");
+    Ok(())
+}
