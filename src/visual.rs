@@ -96,6 +96,12 @@ impl Capture {
                     && !tab.wanted.is_empty()
                     && tab.wanted.iter().all(|key| tab.rasters.contains_key(key)))
         })?;
+        if matches!(name, "tools" | "swatches" | "markup" | "tab-title") {
+            // Settle these overlays without advancing the clock for other captures.
+            self.app.advance_clock(Duration::from_millis(150));
+            self.app
+                .update_window(self.window.into(), |_, w, cx| w.draw(cx).clear(cx))?;
+        }
         let image = self.app.capture_screenshot(self.window.into())?;
         assert_eq!(
             image.dimensions(),
@@ -263,6 +269,45 @@ fn viewer() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn palette_opens_with_short_motion_and_respects_reduce_motion() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("1.pdf"), smoke::PDF)?;
+    let mut capture = Capture::open(dir.path(), 1320, 1, true)?;
+    capture.wait(|v| {
+        let t = v.tab();
+        !t.wanted.is_empty() && t.wanted.iter().all(|key| t.rasters.contains_key(key))
+    })?;
+    let animate = capture.app.update(|cx| crate::chrome::overlay_motion(cx));
+    let frame = |capture: &mut Capture, advance| {
+        capture.app.advance_clock(Duration::from_millis(advance));
+        capture
+            .app
+            .update_window(capture.window.into(), |_, w, cx| w.draw(cx).clear(cx))?;
+        capture.app.capture_screenshot(capture.window.into())
+    };
+    let different_pixels = |a: &RgbaImage, b: &RgbaImage| {
+        (44..370)
+            .flat_map(|y| (780..1060).map(move |x| (x, y)))
+            .filter(|&(x, y)| a.get_pixel(x, y) != b.get_pixel(x, y))
+            .count()
+    };
+    capture.command("drawingTools")?;
+    let first = frame(&mut capture, 0)?;
+    let settled = frame(&mut capture, 150)?;
+    assert_eq!(different_pixels(&first, &settled) > 10, animate);
+    assert_eq!(different_pixels(&frame(&mut capture, 150)?, &settled), 0);
+
+    capture.command("drawingTools")?;
+    assert!(different_pixels(&frame(&mut capture, 0)?, &settled) > 10);
+    capture.app.update(|cx| cx.set_reduce_motion(true));
+    capture.command("drawingTools")?;
+    let reduced = frame(&mut capture, 0)?;
+    assert_eq!(different_pixels(&reduced, &frame(&mut capture, 150)?), 0);
+    assert_eq!(different_pixels(&reduced, &settled), 0);
     Ok(())
 }
 

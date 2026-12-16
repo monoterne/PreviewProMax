@@ -7,7 +7,7 @@ use crate::{
     viewer::{Popup, Tool, Viewer},
 };
 use gpui::{prelude::*, *};
-use std::sync::LazyLock;
+use std::{sync::LazyLock, time::Duration};
 
 #[derive(Clone, Copy)]
 pub struct Theme {
@@ -98,6 +98,28 @@ fn row() -> Div {
 fn stack() -> Div {
     div().flex().flex_col()
 }
+
+pub(crate) fn overlay_motion(cx: &App) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        static SUPPORTED: LazyLock<bool> = LazyLock::new(|| {
+            objc2_foundation::NSProcessInfo::processInfo()
+                .operatingSystemVersion()
+                .majorVersion
+                >= 26
+        });
+        *SUPPORTED
+            && !cx.reduce_motion()
+            && !objc2_app_kit::NSWorkspace::sharedWorkspace()
+                .accessibilityDisplayShouldReduceMotion()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = cx;
+        false
+    }
+}
+
 fn keycap(label: &'static str, t: Theme) -> Div {
     row()
         .justify_center()
@@ -114,9 +136,9 @@ fn keycap(label: &'static str, t: Theme) -> Div {
 }
 struct Tip(String, Theme);
 impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.1;
-        div()
+        let tip = div()
             .rounded(px(8.))
             .border_1()
             .border_color(rgb(t.border))
@@ -126,7 +148,17 @@ impl Render for Tip {
             .py(px(4.))
             .text_size(px(12.))
             .text_color(rgb(t.text))
-            .child(self.0.clone())
+            .child(self.0.clone());
+        if overlay_motion(cx) {
+            tip.with_animation(
+                "tooltip-appear",
+                Animation::new(Duration::from_millis(90)).with_easing(ease_out_quint()),
+                |tip, progress| tip.opacity(0.7 + 0.3 * progress),
+            )
+            .into_any_element()
+        } else {
+            tip.into_any_element()
+        }
     }
 }
 fn hint(action: &str) -> &'static str {
@@ -1057,7 +1089,21 @@ impl Viewer {
                     .child(keycap("X", t)),
             );
         }
-        panel.into_any_element()
+        if overlay_motion(cx) {
+            panel
+                .with_animation(
+                    "palette-appear",
+                    Animation::new(Duration::from_millis(145)).with_easing(ease_out_quint()),
+                    |panel, progress| {
+                        panel
+                            .top(px(35. + 5. * progress))
+                            .opacity(0.82 + 0.18 * progress)
+                    },
+                )
+                .into_any_element()
+        } else {
+            panel.into_any_element()
+        }
     }
     fn dialog(&self, t: Theme, wrong: bool, w: &Window, cx: &mut Context<Self>) -> AnyElement {
         row()
