@@ -184,7 +184,6 @@ impl Tab {
     }
     pub fn search(&mut self) {
         self.layout.clear_match();
-        self.hit_rows = Default::default();
         self.request_search();
     }
     pub(crate) fn set_hits(&mut self, hits: Vec<Hit>) {
@@ -353,9 +352,8 @@ impl Viewer {
             let text = input.read(cx).content.to_string();
             let tab = v.tab_mut();
             if tab.info.is_some() && tab.state.query != text {
+                tab.state.clear_find();
                 tab.state.query = text;
-                tab.state.selected = None;
-                tab.state.results_top = 0.;
                 tab.search();
                 v.changed(cx);
             }

@@ -338,7 +338,7 @@ mod tests {
         import_pair(cx, Some(["enter", "shift-tab space"]));
     }
 
-    fn import_pair(cx: &mut TestAppContext, keys: Option<[&str; 2]>) {
+    fn import_pair(cx: &mut TestAppContext, keys: Option<[&'static str; 2]>) {
         if keys.is_some() {
             cx.update(crate::chrome::prompt::setup);
         }
@@ -373,11 +373,33 @@ mod tests {
         });
         let prompts = cx.clone();
         if let Some(keys) = keys {
-            for keys in keys {
+            for (index, keys) in keys.into_iter().enumerate() {
                 wait_until(cx, "annotation prompt", |cx| {
                     cx.update(|w, _| w.has_active_prompt())
                 });
-                cx.simulate_keystrokes(keys);
+                if index == 1 {
+                    // A key still held from the previous dialog must not answer this one.
+                    for key in ["enter", "space"] {
+                        let keystroke = gpui::Keystroke::parse(key).unwrap();
+                        cx.simulate_event(gpui::KeyDownEvent {
+                            keystroke: keystroke.clone(),
+                            is_held: true,
+                            prefer_character_input: false,
+                        });
+                        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+                        cx.run_until_parked();
+                        assert!(cx.update(|w, _| w.has_active_prompt()), "held {key}");
+                    }
+                }
+                for key in keys.split_whitespace() {
+                    cx.simulate_keystrokes(key);
+                    if matches!(key, "enter" | "space") {
+                        assert!(cx.update(|w, _| w.has_active_prompt()));
+                    }
+                    cx.simulate_event(gpui::KeyUpEvent {
+                        keystroke: gpui::Keystroke::parse(key).unwrap(),
+                    });
+                }
             }
         } else {
             for (file, choice) in [("a.pdf", "skipAnnotations"), ("b.pdf", "copyAnnotations")] {

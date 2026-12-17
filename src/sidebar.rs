@@ -101,8 +101,6 @@ pub fn thumbnails(tab: &Tab, height: f32) -> Vec<(usize, f32)> {
 #[derive(Default)]
 pub struct HitRows {
     rows: [Vec<Row>; 2],
-    narrow: bool,
-    height: f32,
 }
 
 impl HitRows {
@@ -113,8 +111,6 @@ impl HitRows {
             .sum()
     }
 
-    // Keep the viewport that results_top belongs to, even while the rows
-    // are evicted. On resume resize_results can then remap that position.
     pub fn rebuild(&mut self, hits: &[Hit]) {
         self.rows = std::array::from_fn(|_| Vec::with_capacity(hits.len()));
         let mut offsets = [4usize; 2];
@@ -136,25 +132,32 @@ impl HitRows {
 }
 
 fn hit_rows(tab: &Tab) -> &[Row] {
-    &tab.hit_rows.rows[usize::from(tab.hit_rows.narrow)]
+    let narrow = tab
+        .state
+        .results_view
+        .is_some_and(|[width, _]| width <= 200.);
+    &tab.hit_rows.rows[usize::from(narrow)]
 }
 
 // Remap the first visible snippet when the sidebar changes width. A manual
 // scroll away from the selection must survive the change, too.
 pub(crate) fn resize_results(tab: &mut Tab, width: f32, height: f32) {
-    let narrow = width <= 200.;
-    let view = (height - RESULTS_TOP).max(0.);
-    let old_height = tab.hit_rows.height;
-    if tab.hit_rows.narrow == narrow && old_height == view {
+    if tab.hits.is_empty() {
+        tab.state.results_view = None;
+        tab.state.results_top = 0.;
         return;
     }
+    let view = (height - RESULTS_TOP).max(0.);
+    if tab.state.results_view == Some([width, view]) {
+        return;
+    }
+    let old_height = tab.state.results_view.map_or(0., |[_, h]| h);
     let old = hit_rows(tab);
     let top = tab.state.results_top;
     let shown = visible(old, top, old_height);
     let anchor = old.get(shown.start).map(|row| top - row.y);
     let selected = tab.state.selected.filter(|i| shown.contains(i));
-    tab.hit_rows.narrow = narrow;
-    tab.hit_rows.height = view;
+    tab.state.results_view = Some([width, view]);
     let rows = hit_rows(tab);
     let mut top = match anchor {
         Some(offset) if old_height > 0. => rows[shown.start].y + offset,
@@ -1157,6 +1160,52 @@ mod tests {
                 super::hit_rows(v.tab())[10].y + 23.
             );
         });
+    }
+
+    #[gpui::test]
+    fn reopening_after_an_inactive_resize_keeps_the_find_position(cx: &mut gpui::TestAppContext) {
+        use crate::viewer::tests::{exceed_search_budget, mount, wait};
+        use gpui::{px, size};
+        for manual in [false, true] {
+            let (dir, view, source) = mount(cx);
+            view.update_in(source, |v, w, cx| v.command("find", w, cx));
+            source.simulate_keystrokes("t a r g e t");
+            wait(&view, source, "initial results", |v| {
+                v.tab().hits.len() == 72
+            });
+            view.update_in(source, |v, w, cx| {
+                v.select_hit(50, w, cx);
+                if manual {
+                    v.tab_mut().state.results_top = super::hit_rows(v.tab())[10].y + 23.;
+                }
+                exceed_search_budget(v.tab_mut());
+                v.command("newTab", w, cx);
+                assert!(v.tabs[0].hits.is_empty());
+            });
+            let wide = size(px(1000.), px(760.));
+            source.simulate_resize(wide);
+            view.update_in(source, |v, w, cx| assert!(v.closing(w, cx, false)));
+
+            let store = crate::storage::Storage::isolated(dir.path().join("profile")).unwrap();
+            let saved = store.restore().remove(0);
+            let (view, target) =
+                cx.add_window_view(|w, cx| super::Viewer::new(store, saved, vec![], None, w, cx));
+            target.simulate_resize(wide);
+            wait(&view, target, "restored results", |v| {
+                v.tab().hits.len() == 72
+            });
+            view.read_with(target, |v, _| {
+                let top = v.tab().state.results_top;
+                let rows = super::hit_rows(v.tab());
+                assert_eq!(v.tab().state.selected, Some(50));
+                if manual {
+                    assert_eq!(top, rows[10].y + 23.);
+                } else {
+                    let row = rows[50];
+                    assert!(row.y >= top && row.y + row.h <= top + v.view[1] - super::RESULTS_TOP);
+                }
+            });
+        }
     }
 
     fn activate(cx: &mut gpui::VisualTestContext, key: &'static str) {

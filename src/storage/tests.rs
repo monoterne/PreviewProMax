@@ -33,6 +33,7 @@ fn restores_open_windows_in_launch_order_and_archives_last_nonempty_tabs() -> Re
         selected: Some(5),
         thumbnail_top: 24.,
         results_top: 345.,
+        results_view: Some([200., 513.]),
     });
     a.active = 1;
     let b = window("three.pdf");
@@ -67,6 +68,34 @@ fn restores_open_windows_in_launch_order_and_archives_last_nonempty_tabs() -> Re
     assert_eq!(recent[0].id, a.id);
     assert_eq!(recent[0].tabs, open[0].tabs);
     assert_eq!(recent[0].frame, Some(frame));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_paths_keep_the_whole_session_writable() -> Result<()> {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let dir = tempfile::tempdir()?;
+    let storage = Storage::isolated(dir.path().into())?;
+    let mut saved = window("Deuxième.pdf");
+    saved.tabs.push(SavedTab {
+        path: OsStr::from_bytes(b"scans/\xff.pdf").into(),
+        page: 17,
+        ..Default::default()
+    });
+    storage.save(saved.clone())?;
+    let prefs = Preferences {
+        dark: Some(true),
+        ..Default::default()
+    };
+    storage.save_preferences(prefs)?;
+    drop(storage);
+    let snapshot: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.path().join("sessions.json"))?)?;
+    assert_eq!(snapshot["windows"][0]["tabs"][0]["path"], "Deuxième.pdf");
+    let reopened = Storage::isolated(dir.path().into())?;
+    assert_eq!(reopened.restore()[0].tabs, saved.tabs);
+    assert_eq!(reopened.preferences(), prefs);
     Ok(())
 }
 

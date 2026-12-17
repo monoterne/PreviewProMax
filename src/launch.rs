@@ -19,7 +19,7 @@ pub fn run(mut paths: Vec<PathBuf>, test: Option<PathBuf>) -> Result<()> {
         Some(_) => Some(Storage::open()?),
         // Finder delivers files through AppKit while the second copy starts.
         None if cfg!(target_os = "macos") && paths.is_empty() => None,
-        None => return instance::post(&root, &paths),
+        None => return instance::post(&root, paths),
     };
 
     let app = gpui_platform::application();
@@ -51,7 +51,7 @@ pub fn run(mut paths: Vec<PathBuf>, test: Option<PathBuf>) -> Result<()> {
             paths.extend(files);
         }
         let Some(store) = store else {
-            if let Err(error) = instance::post(&root, &paths) {
+            if let Err(error) = instance::post(&root, paths) {
                 eprintln!("Forwarding launch request failed: {error}");
             }
             cx.quit();
@@ -172,13 +172,17 @@ mod instance {
         }
     }
 
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct LaunchPath(#[serde(with = "crate::storage::file_path")] PathBuf);
+
     // Publish the entire list atomically, including an empty reopen request.
-    pub fn post(root: &Path, paths: &[PathBuf]) -> Result<()> {
+    pub fn post(root: &Path, paths: Vec<PathBuf>) -> Result<()> {
         let mut packet = tempfile::Builder::new()
             .prefix("open-")
             .suffix(".json")
             .tempfile_in(root)?;
-        serde_json::to_writer(&mut packet, paths)?;
+        let files = paths.into_iter().map(LaunchPath).collect::<Vec<_>>();
+        serde_json::to_writer(&mut packet, &files)?;
         let dest = root.join("inbox").join(packet.path().file_name().unwrap());
         packet.into_temp_path().persist_noclobber(dest)?;
         Ok(())
@@ -238,11 +242,29 @@ mod instance {
             let Ok(bytes) = fs::read(&path) else { continue };
             // Only the first reader removes a packet and delivers it.
             if fs::remove_file(&path).is_ok()
-                && let Ok(files) = serde_json::from_slice(&bytes)
+                && let Ok(files) = serde_json::from_slice::<Vec<LaunchPath>>(&bytes)
             {
-                let _ = send.try_send(files);
+                let _ = send.try_send(files.into_iter().map(|file| file.0).collect());
             }
         }
+        Ok(())
+    }
+
+    #[cfg(all(test, unix))]
+    #[test]
+    fn forwards_non_utf8_paths_in_order() -> Result<()> {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let dir = tempfile::tempdir()?;
+        let inbox = dir.path().join("inbox");
+        fs::create_dir(&inbox)?;
+        let paths = [
+            PathBuf::from("first.pdf"),
+            OsStr::from_bytes(b"scans/\xff.pdf").into(),
+        ];
+        post(dir.path(), paths.to_vec())?;
+        let (send, receive) = async_channel::unbounded();
+        drain(&inbox, &send)?;
+        assert_eq!(receive.try_recv()?, paths);
         Ok(())
     }
 
@@ -288,7 +310,7 @@ mod instance {
         let paths = [PathBuf::from("first file.pdf"), PathBuf::from("š.pdf")];
         for request in [paths.as_slice(), &[]] {
             assert!(open(a.path(), send.clone()).unwrap().is_none());
-            post(a.path(), request).unwrap();
+            post(a.path(), request.to_vec()).unwrap();
             for _ in 0..100 {
                 if !receive.is_empty() {
                     break;

@@ -1,4 +1,5 @@
 //! Shared profile for native windows. The old Tauri profile is an import source only.
+pub mod file_path;
 mod legacy;
 
 use anyhow::{Context, Result, ensure};
@@ -66,6 +67,7 @@ impl WindowFrame {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SavedTab {
+    #[serde(with = "file_path")]
     pub path: PathBuf,
     pub page: usize,
     pub zoom: f32,
@@ -79,6 +81,9 @@ pub struct SavedTab {
     pub selected: Option<usize>,
     pub thumbnail_top: f32,
     pub results_top: f32,
+    // The Find viewport can predate the window size if this tab is inactive.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub results_view: Option<[f32; 2]>,
 }
 
 impl SavedTab {
@@ -86,6 +91,7 @@ impl SavedTab {
         self.query.clear();
         self.selected = None;
         self.results_top = 0.;
+        self.results_view = None;
     }
 }
 
@@ -105,6 +111,7 @@ impl Default for SavedTab {
             selected: None,
             thumbnail_top: 0.,
             results_top: 0.,
+            results_view: None,
         }
     }
 }

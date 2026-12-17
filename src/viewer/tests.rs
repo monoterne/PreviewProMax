@@ -228,6 +228,7 @@ fn closing_find_keeps_a_visible_match_but_respects_later_scrolling(cx: &mut Test
 fn find_focus_wrapping_and_tab_restoration(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
     primary(cx, "f");
+    assert!(view.read_with(cx, |v, _| v.tab().saved_state().results_view.is_none()));
     cx.simulate_keystrokes("t a r g e t");
     wait(&view, cx, "all occurrences", |v| v.tab().hits.len() == 72);
     assert!(view.read_with(cx, |v, _| v.tool.is_none() && v.popup.is_none()));
@@ -271,6 +272,13 @@ fn find_focus_wrapping_and_tab_restoration(cx: &mut TestAppContext) {
         view.read_with(cx, |v, _| v.tab().state.panel.clone()),
         "pages"
     );
+    view.update_in(cx, |v, w, cx| {
+        assert!(v.tab().saved_state().results_view.is_some());
+        v.command("find", w, cx);
+        v.command("clearFind", w, cx);
+    });
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.tab().saved_state().results_view.is_none()));
 }
 
 fn location(view: &Entity<Viewer>, cx: &VisualTestContext, relative: [f32; 2]) -> Point<Pixels> {
@@ -386,6 +394,7 @@ fn password_protected_find_state_stays_in_memory(cx: &mut TestAppContext) {
         assert_eq!(v.tab().state.query, "target");
         assert_eq!(v.tab().state.selected, Some(69));
         assert!(v.tab().state.results_top > 0.);
+        assert!(v.tab().state.results_view.is_some());
     });
 
     let profile = dir.path().join("profile");
@@ -400,6 +409,7 @@ fn password_protected_find_state_stays_in_memory(cx: &mut TestAppContext) {
     assert!(tabs[1].query.is_empty());
     assert_eq!(tabs[1].selected, None);
     assert_eq!(tabs[1].results_top, 0.);
+    assert_eq!(tabs[1].results_view, None);
 }
 
 #[gpui::test]

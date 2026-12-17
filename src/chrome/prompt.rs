@@ -53,10 +53,11 @@ impl Render for Prompt {
                 .focus(move |el| el.border_color(rgb(t.accent)).bg(rgb(t.soft)))
                 .child(action.label().clone())
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(PromptResponse(i))))
-                .on_key_down(cx.listener(move |p, e: &KeyDownEvent, w, cx| {
-                    cx.stop_propagation();
-                    // A held Enter must not answer the next file's prompt.
+                .capture_key_down(cx.listener(move |p, e: &KeyDownEvent, w, cx| {
+                    // GPUI clicks on key-up. Ignore repeats before they can
+                    // arm a button on a newly opened prompt.
                     if e.is_held {
+                        cx.stop_propagation();
                         return;
                     }
                     let n = p.buttons.len();
@@ -68,7 +69,6 @@ impl Render for Prompt {
                             }
                             return;
                         }
-                        "enter" | "space" => return cx.emit(PromptResponse(i)),
                         "tab" if e.keystroke.modifiers.shift => (i + n - 1) % n,
                         "left" | "up" => (i + n - 1) % n,
                         "tab" | "right" | "down" => (i + 1) % n,
