@@ -131,12 +131,12 @@ impl HitRows {
     }
 }
 
+fn results_width(tab: &Tab) -> f32 {
+    tab.state.results_view.map_or(224., |[width, _]| width)
+}
+
 fn hit_rows(tab: &Tab) -> &[Row] {
-    let narrow = tab
-        .state
-        .results_view
-        .is_some_and(|[width, _]| width <= 200.);
-    &tab.hit_rows.rows[usize::from(narrow)]
+    &tab.hit_rows.rows[usize::from(results_width(tab) <= 200.)]
 }
 
 // Remap the first visible snippet when the sidebar changes width. A manual
@@ -189,12 +189,18 @@ pub fn reveal_thumbnail(tab: &mut Tab, height: f32) {
 }
 
 pub fn reveal(tab: &mut Tab, height: f32) {
-    let row = match panel(tab) {
+    let active = panel(tab);
+    let row = match active {
         "pages" => page_rows(tab).get(tab.state.page.saturating_sub(1)),
         "find" => tab.state.selected.and_then(|i| hit_rows(tab).get(i)),
         _ => None,
     };
     if let Some(&Row { y, h }) = row {
+        if active == "find" {
+            // Until Find renders again the rows still wrap at the old width,
+            // but this scroll uses the new height.
+            resize_results(tab, results_width(tab), height);
+        }
         let view = height - offset(tab);
         reveal_row(scroll_top(tab), y, h, view);
     }
@@ -1123,6 +1129,39 @@ mod tests {
             let row = super::hit_rows(v.tab())[10];
             assert_eq!(v.tab().state.results_top, row.y + 23.);
         });
+    }
+
+    #[gpui::test]
+    fn reopening_find_reveals_matches_selected_while_hidden(cx: &mut gpui::TestAppContext) {
+        use crate::viewer::tests::{mount, wait};
+        use gpui::{px, size};
+        let (_dir, view, cx) = mount(cx);
+        cx.simulate_resize(size(px(1000.), px(480.)));
+        view.update_in(cx, |v, w, cx| v.command("find", w, cx));
+        cx.simulate_keystrokes("t a r g e t");
+        wait(&view, cx, "initial results", |v| v.tab().hits.len() == 72);
+        let reopen = |cx: &mut gpui::VisualTestContext, selected: usize| {
+            view.update_in(cx, |v, w, cx| v.command("find", w, cx));
+            cx.run_until_parked();
+            view.read_with(cx, |v, _| {
+                let tab = v.tab();
+                assert_eq!(tab.state.selected, Some(selected));
+                let row = super::hit_rows(tab)[selected];
+                let top = tab.state.results_top;
+                assert!(row.y >= top && row.y + row.h <= top + v.view[1] - super::RESULTS_TOP);
+            });
+        };
+        activate(cx, "escape");
+        cx.simulate_resize(size(px(960.), px(760.)));
+        activate(cx, "shift-f3");
+        reopen(cx, 71);
+
+        view.update_in(cx, |v, w, cx| v.command("toggleSidebar", w, cx));
+        cx.simulate_resize(size(px(760.), px(480.)));
+        activate(cx, "shift-f3");
+        cx.simulate_resize(size(px(960.), px(640.)));
+        cx.simulate_resize(size(px(1000.), px(900.)));
+        reopen(cx, 70);
     }
 
     #[gpui::test]

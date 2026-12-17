@@ -55,7 +55,12 @@ pub fn setup(cx: &mut App) {
     macos(cx);
 }
 
-fn shortcut(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+fn shortcut(
+    viewer: &mut Viewer,
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut Context<Viewer>,
+) {
     let modifiers = event.keystroke.modifiers;
     if event.prefer_character_input || !(modifiers.platform || modifiers.control) {
         return;
@@ -68,7 +73,7 @@ fn shortcut(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
         .bindings_for_input(std::slice::from_ref(&event.keystroke), &[menu]);
     if let Some(binding) = bindings.first() {
         cx.stop_propagation();
-        if !event.is_held {
+        if !viewer.repeated_key(event) {
             window.dispatch_action(binding.action().boxed_clone(), cx);
         }
     }
@@ -143,7 +148,12 @@ pub fn bind(root: Stateful<Div>, cx: &mut Context<Viewer>) -> Stateful<Div> {
         .on_action(|_: &Fullscreen, window, _| window.toggle_fullscreen());
 
     // TextInput consumes the editing actions first when it has focus.
-    root.capture_key_down(shortcut)
+    root.capture_key_down(cx.listener(shortcut))
+        .capture_key_up(cx.listener(|viewer, event: &gpui::KeyUpEvent, _, _| {
+            if let Some(keys) = &mut viewer.x11_keys {
+                keys.remove(&event.keystroke.key);
+            }
+        }))
         .on_action(cx.listener(|v, _: &NewTab, w, cx| v.command("newTab", w, cx)))
         .on_action(cx.listener(|v, _: &NewWindow, w, cx| v.command("newWindow", w, cx)))
         .on_action(cx.listener(|v, _: &Open, w, cx| {
@@ -174,6 +184,37 @@ mod tests {
             prefer_character_input: false,
         });
         cx.simulate_event(KeyUpEvent { keystroke });
+    }
+
+    #[gpui::test]
+    fn x11_repeats_navigation_and_typing_but_not_commands(cx: &mut TestAppContext) {
+        let (_dir, view, cx) = mount(cx);
+        view.update(cx, |v, _| v.x11_keys = Some(Default::default()));
+        // X11 sends two ordinary presses and one release for a held key.
+        let repeat = |cx: &mut VisualTestContext, key| {
+            cx.simulate_keystrokes(key);
+            cx.simulate_keystrokes(key);
+            cx.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse(key).unwrap(),
+            });
+            cx.run_until_parked();
+        };
+        let dark = view.read_with(cx, |v, _| v.dark);
+        repeat(cx, "d");
+        assert_ne!(view.read_with(cx, |v, _| v.dark), dark);
+        repeat(cx, "d");
+        assert_eq!(view.read_with(cx, |v, _| v.dark), dark);
+        repeat(cx, "right");
+        assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 3);
+        cx.dispatch_action(NewTab);
+        cx.dispatch_action(NewTab);
+        repeat(cx, primary!("w"));
+        assert_eq!(view.read_with(cx, |v, _| v.tabs.len()), 2);
+        repeat(cx, primary!("w"));
+        assert_eq!(view.read_with(cx, |v, _| v.tabs.len()), 1);
+        repeat(cx, primary!("f"));
+        repeat(cx, "d");
+        assert_eq!(view.read_with(cx, |v, _| v.tab().state.query.clone()), "dd");
     }
 
     #[gpui::test]

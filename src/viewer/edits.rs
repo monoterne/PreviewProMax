@@ -190,6 +190,10 @@ impl Viewer {
             details.push_str("\n\n");
             details.push_str(tr("mergeAnnotationsHint"));
         }
+        // A release delivered to the separate prompt bypasses the viewer.
+        if let Some(keys) = &mut self.x11_keys {
+            keys.clear();
+        }
         let answer = w.prompt(
             PromptLevel::Info,
             &tr("legacyAnnotations").replace("{file}", &tab.name()),
@@ -393,7 +397,9 @@ mod tests {
                 }
                 for key in keys.split_whitespace() {
                     cx.simulate_keystrokes(key);
-                    if matches!(key, "enter" | "space") {
+                    if matches!(key, "enter" | "space" | "escape") {
+                        // X11 repeats do not set is_held. Only the release should answer.
+                        cx.simulate_keystrokes(key);
                         assert!(cx.update(|w, _| w.has_active_prompt()));
                     }
                     cx.simulate_event(gpui::KeyUpEvent {

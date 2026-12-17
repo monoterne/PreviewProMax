@@ -274,6 +274,7 @@ pub struct Viewer {
     tab_switches: usize,
     pub focus: FocusHandle,
     pub tab_focus: FocusHandle,
+    pub(crate) x11_keys: Option<HashSet<String>>,
     pub recent_scroll: ScrollHandle,
     pub palette_scroll: ScrollHandle,
     pub palette_focus: FocusHandle,
@@ -420,6 +421,7 @@ impl Viewer {
             store,
             focus,
             tab_focus: cx.focus_handle().tab_stop(true),
+            x11_keys: (cx.compositor_name() == "X11").then(HashSet::new),
             recent_scroll: ScrollHandle::new(),
             palette_scroll: ScrollHandle::new(),
             palette_focus: cx.focus_handle(),
@@ -486,7 +488,19 @@ impl Viewer {
     pub(crate) fn tab_index(&self, id: u64) -> Option<usize> {
         self.tabs.iter().position(|tab| tab.id == id)
     }
+    // GPUI's X11 backend omits synthetic key-ups but reports each repeat
+    // as a new press. Track keys per window until release, even if focus moves.
+    pub(crate) fn repeated_key(&mut self, event: &KeyDownEvent) -> bool {
+        event.is_held
+            || self
+                .x11_keys
+                .as_mut()
+                .is_some_and(|keys| !keys.insert(event.keystroke.key.clone()))
+    }
     fn deactivate(&mut self) {
+        if let Some(keys) = &mut self.x11_keys {
+            keys.clear();
+        }
         self.selecting = None;
         self.stroke = None;
         self.tab_mut().cancel_copy();

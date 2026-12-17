@@ -1058,6 +1058,20 @@ fn palette_opens_on_the_keyboard_target_and_disarms_eraser(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn x11_shortcuts_recover_from_a_release_in_another_window(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    let dark = view.update(cx, |v, _| {
+        v.x11_keys = Some(Default::default());
+        v.dark
+    });
+    cx.simulate_keystrokes("d");
+    assert_ne!(view.read_with(cx, |v, _| v.dark), dark);
+    view.update(cx, |v, _| v.deactivate());
+    cx.simulate_keystrokes("d");
+    assert_eq!(view.read_with(cx, |v, _| v.dark), dark);
+}
+
+#[gpui::test]
 fn held_keys_repeat_navigation_but_not_appearance_toggles(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
     cx.simulate_keystrokes("d");

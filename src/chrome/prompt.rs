@@ -5,6 +5,7 @@ use super::*;
 pub(crate) fn setup(cx: &mut App) {
     cx.set_prompt_builder(|_, message, detail, actions, handle, w, cx| {
         let prompt = cx.new(|cx| Prompt {
+            escape_down: false,
             message: message.to_owned(),
             detail: detail.map(str::to_owned),
             buttons: actions
@@ -17,6 +18,7 @@ pub(crate) fn setup(cx: &mut App) {
 }
 
 struct Prompt {
+    escape_down: bool,
     message: String,
     detail: Option<String>,
     buttons: Vec<(PromptButton, FocusHandle)>,
@@ -63,10 +65,7 @@ impl Render for Prompt {
                     let n = p.buttons.len();
                     let next = match e.keystroke.key.as_str() {
                         "escape" => {
-                            if let Some(cancel) = p.buttons.iter().position(|(a, _)| a.is_cancel())
-                            {
-                                cx.emit(PromptResponse(cancel));
-                            }
+                            p.escape_down = true;
                             return;
                         }
                         "tab" if e.keystroke.modifiers.shift => (i + n - 1) % n,
@@ -80,6 +79,14 @@ impl Render for Prompt {
         row()
             .size_full()
             .occlude()
+            .on_key_up(cx.listener(|p, e: &KeyUpEvent, _, cx| {
+                if e.keystroke.key == "escape"
+                    && std::mem::take(&mut p.escape_down)
+                    && let Some(cancel) = p.buttons.iter().position(|(a, _)| a.is_cancel())
+                {
+                    cx.emit(PromptResponse(cancel));
+                }
+            }))
             .justify_center()
             .bg(hsla(0., 0., 0., 0.45))
             .child(

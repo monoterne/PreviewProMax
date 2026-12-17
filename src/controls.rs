@@ -423,10 +423,7 @@ impl Viewer {
         {
             return;
         }
-        if e.is_held
-            && !number
-            && !search
-            && self.modal.is_none()
+        if (matches!(k, "f3" | "escape" | "tab") || (!number && !search && self.modal.is_none()))
             && !matches!(
                 k,
                 "left"
@@ -440,6 +437,7 @@ impl Viewer {
                     | "+"
                     | "-"
             )
+            && self.repeated_key(e)
         {
             cx.stop_propagation();
             return;
@@ -460,7 +458,7 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
-        if k == "f3" && (e.is_held || m.control || m.alt || m.platform) {
+        if k == "f3" && (m.control || m.alt || m.platform) {
             return;
         }
         if matches!(k, "tab" | "escape" | "f3") || (k == "enter" && (number || search)) {
