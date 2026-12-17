@@ -437,3 +437,127 @@ fn imports_only_the_webkitgtk_viewer_origin() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn retry_restores_previous_windows_once_and_keeps_new_native_tabs() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let old = dir.path().join("sessions.json");
+    let load = || Storage::load(dir.path().join("native"), Some(dir.path()), None);
+    fs::write(&old, b"{")?;
+    let first = load()?;
+    assert!(first.import_pending());
+    let native = window("new.pdf");
+    first.save(native.clone())?;
+    drop(first);
+
+    let data = r#"{"windows":[{"id":"previous","tabs":[{"path":"old.pdf","page":4}],"active":0,"updated":12}],"open":["previous"]}"#;
+    fs::write(&old, data)?;
+    let retry = load()?;
+    assert!(!retry.import_pending());
+    let live = retry.restore();
+    assert_eq!(live.len(), 2);
+    assert_eq!(live[0].tabs[0].page, 4);
+    assert_eq!(live[1].id, native.id);
+    retry.archive("previous", None)?;
+    assert_eq!(load()?.restore(), live[1..]);
+    assert_eq!(fs::read_to_string(old)?, data);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn inaccessible_legacy_folder_keeps_import_pending_until_access_returns() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let local = dir.path().join("Default/top/origin/LocalStorage");
+    fs::create_dir_all(&local)?;
+    let path = local.join("localstorage.sqlite3");
+    Connection::open(&path)?.execute_batch(
+        "CREATE TABLE ItemTable (key TEXT, value TEXT);
+         INSERT INTO ItemTable VALUES ('light-pages', 'true')",
+    )?;
+    let load = || Storage::load(dir.path().join("native"), None, Some(dir.path()));
+    fs::set_permissions(&local, fs::Permissions::from_mode(0o000))?;
+    let readable = path.try_exists().is_ok();
+    let result = load();
+    fs::set_permissions(&local, fs::Permissions::from_mode(0o700))?;
+    // Privileged test runners can read even a mode-000 directory.
+    if !readable {
+        assert!(result?.import_pending());
+    }
+    let retry = load()?;
+    assert!(!retry.import_pending());
+    assert!(retry.preferences().light_pages);
+    Ok(())
+}
+
+#[test]
+fn retry_offers_older_drawings_without_replacing_native_edits() -> Result<()> {
+    use crate::{
+        annotations::{COLORS, Drawing, Layers, Shape},
+        pdf::Info,
+    };
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let local = root.join("LocalStorage");
+    fs::create_dir(&local)?;
+    let path = local.join("tauri_localhost_0.localstorage");
+    fs::write(&path, b"incomplete database")?;
+    let load = || Storage::load(root.join("native"), None, Some(root));
+    let first = load()?;
+    assert!(first.import_pending());
+
+    let id = "0123456789abcdef0123456789abcdef";
+    let prefix = "1123456789abcdef0123456789abcdef";
+    let digest = "sha256:native";
+    let dot = Drawing {
+        page: 2,
+        kind: Shape::Pencil,
+        width: 4.,
+        color: COLORS[0],
+        points: vec![[0.25, 0.27]],
+    };
+    for key in [id, digest] {
+        Annotations::open(&first, key)?.draw(dot.clone())?;
+    }
+    drop(first);
+    fs::remove_file(&path)?;
+    let previous = Connection::open(&path)?;
+    previous.execute_batch("CREATE TABLE ItemTable (key TEXT, value TEXT)")?;
+    for key in [id, prefix] {
+        previous.execute(
+            "INSERT INTO ItemTable VALUES (?1, ?2)",
+            params![format!("pdf-drawings:{key}"), r##"[{"page":1,"kind":"pencil","points":[[0.5,0.5]],"width":4,"rotation":0,"color":"#23834b"}]"##],
+        )?;
+    }
+    drop(previous);
+    let source = fs::read(&path)?;
+    let retry = load()?;
+    assert!(!retry.import_pending());
+    for (key, legacy, copy) in [(id, None, true), (digest, Some(prefix.into()), false)] {
+        let info = Info {
+            fingerprint: key.into(),
+            legacy_fingerprint: legacy,
+            pages: vec![[612., 792.]; 3],
+            outline: vec![],
+            outline_error: false,
+        };
+        let prompt = || Layers::legacy_candidate(&retry, &info);
+        let mut current = Annotations::open(&retry, key)?;
+        assert_eq!(current.drawings(), std::slice::from_ref(&dot));
+        let (old, rev) = prompt()?.unwrap();
+        current.draw(Drawing {
+            page: 3,
+            ..dot.clone()
+        })?;
+        assert!(old.resolve_import(&retry, key, rev, true).is_err());
+        let (old, rev) = prompt()?.unwrap();
+        old.resolve_import(&retry, key, rev, copy)?;
+        assert!(prompt()?.is_none());
+        let saved = Annotations::open(&load()?, key)?;
+        let pages: Vec<_> = saved.drawings().iter().map(|d| d.page).collect();
+        assert_eq!(pages, if copy { vec![1, 2, 3] } else { vec![2, 3] });
+    }
+    assert_eq!(fs::read(&path)?, source);
+    Ok(())
+}

@@ -6,7 +6,7 @@ use mupdf::{
     pdf::{PdfDocument, PdfObject},
 };
 use sha2::{Digest as _, Sha256};
-use std::{fmt::Write, fs::File, io::Read, path::Path};
+use std::{fmt::Write, fs::File, io::Read};
 use url::Url;
 
 #[derive(Clone, Debug)]
@@ -57,7 +57,7 @@ fn hex(bytes: &[u8]) -> String {
 
 fn fingerprint(
     document: &PdfDocument,
-    path: &Path,
+    file: &File,
     closed: impl Fn() -> bool,
 ) -> Result<(String, Option<String>)> {
     let id = entry(&document.trailer()?, "ID")
@@ -67,7 +67,7 @@ fn fingerprint(
     if let Some(id) = id {
         return Ok((hex(&id), None));
     }
-    let (digest, legacy) = file_fingerprints(File::open(path)?, closed)?;
+    let (digest, legacy) = file_fingerprints(file, closed)?;
     Ok((digest, Some(legacy)))
 }
 
@@ -94,10 +94,10 @@ fn file_fingerprints(mut file: impl Read, closed: impl Fn() -> bool) -> Result<(
     ))
 }
 
-pub(super) fn info(document: &PdfDocument, path: &Path, closed: impl Fn() -> bool) -> Result<Info> {
+pub(super) fn info(document: &PdfDocument, file: &File, closed: impl Fn() -> bool) -> Result<Info> {
     let count = document.page_count()?;
     ensure!(count > 0, "Empty document");
-    let (fingerprint, legacy_fingerprint) = fingerprint(document, path, &closed)?;
+    let (fingerprint, legacy_fingerprint) = fingerprint(document, file, &closed)?;
     let mut pages = Vec::new();
     for index in 0..count {
         ensure!(!closed(), "Viewer closed");

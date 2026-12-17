@@ -151,6 +151,8 @@ struct Sessions {
     // of the defaults, takes precedence over any later import.
     preferences: Option<Preferences>,
     imported: bool,
+    // Existing native profiles have already decided which windows to keep.
+    retry_sessions: bool,
 }
 
 impl Sessions {
@@ -249,13 +251,20 @@ impl Storage {
                 fingerprint TEXT PRIMARY KEY NOT NULL,
                 revision INTEGER NOT NULL,
                 data TEXT NOT NULL
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS pending_imports (
+                fingerprint TEXT PRIMARY KEY NOT NULL,
+                data TEXT
             ) WITHOUT ROWID",
         )?;
 
         let path = directory.join("sessions.json");
         let first_run = !path.try_exists()?;
         let mut sessions: Sessions = if first_run {
-            old_config.and_then(legacy::sessions).unwrap_or_default()
+            Sessions {
+                retry_sessions: old_config.is_some(),
+                ..Default::default()
+            }
         } else {
             let bytes = fs::read(&path)?;
             match serde_json::from_slice(&bytes) {
@@ -280,6 +289,15 @@ impl Storage {
                 }
             }
         };
+        let needs_write = !sessions.imported || sessions.retry_sessions;
+        if sessions.retry_sessions
+            && let Some(root) = old_config
+        {
+            match legacy::sessions(root, &mut sessions) {
+                Ok(()) => sessions.retry_sessions = false,
+                Err(error) => eprintln!("Unable to import previous windows: {error:#}"),
+            }
+        }
         sessions.normalize();
         if !sessions.imported {
             // A retry never overwrites a native edit, even an empty annotation list.
@@ -290,6 +308,8 @@ impl Storage {
                 }
                 Err(error) => eprintln!("Unable to import previous viewer data: {error:#}"),
             }
+        }
+        if needs_write {
             sessions.write(&directory)?;
         }
         Ok(Self(Arc::new(Profile {
@@ -315,6 +335,11 @@ impl Storage {
         next.write(self.directory())?;
         *current = next;
         Ok(())
+    }
+
+    pub fn import_pending(&self) -> bool {
+        let sessions = self.sessions();
+        sessions.retry_sessions || !sessions.imported
     }
 
     pub fn preferences(&self) -> Preferences {
@@ -444,16 +469,53 @@ impl Storage {
         })
     }
 
-    pub(crate) fn legacy_edits(&self, key: &str, legacy: &str) -> Result<Option<String>> {
+    pub(crate) fn legacy_edits(
+        &self,
+        key: &str,
+        prefix: Option<&str>,
+    ) -> Result<Option<(String, i64)>> {
         let db = self.0.annotations.lock().unwrap_or_else(|e| e.into_inner());
+        // A pending import has newer native edits. For a digest we can only
+        // identify its old prefix now, when the document is actually opened.
         Ok(db
             .query_row(
-                "SELECT data FROM documents WHERE fingerprint = ?1
-                 AND NOT EXISTS (SELECT 1 FROM documents WHERE fingerprint = ?2)",
-                params![legacy, key],
-                |row| row.get(0),
+                "SELECT coalesce(p.data, old.data), d.revision
+                 FROM pending_imports p JOIN documents d USING (fingerprint)
+                 LEFT JOIN documents old ON old.fingerprint = ?2
+                 WHERE p.fingerprint = ?1 AND (p.data IS NOT NULL OR old.data IS NOT NULL)
+                 UNION ALL
+                 SELECT data, 0 FROM documents WHERE fingerprint = ?2
+                 AND NOT EXISTS (SELECT 1 FROM documents WHERE fingerprint = ?1)",
+                params![key, prefix],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?)
+    }
+
+    pub(crate) fn resolve_import(
+        &self,
+        key: &str,
+        revision: i64,
+        data: Option<&str>,
+    ) -> Result<()> {
+        let mut db = self.0.annotations.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = db.transaction()?;
+        ensure!(
+            tx.execute("DELETE FROM pending_imports WHERE fingerprint = ?1", [key])? == 1,
+            "another window already answered the import prompt"
+        );
+        if let Some(data) = data {
+            ensure!(
+                tx.execute(
+                    "UPDATE documents SET data = ?1, revision = revision + 1
+                     WHERE fingerprint = ?2 AND revision = ?3",
+                    params![data, key, revision],
+                )? == 1,
+                "annotations changed in another window"
+            );
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub(crate) fn read_edits(&self, key: &str, revision: i64) -> Result<Option<(i64, String)>> {

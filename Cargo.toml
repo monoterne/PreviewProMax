@@ -20,6 +20,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 md-5 = "0.10"
 mupdf = { git = "https://github.com/messense/mupdf-rs", rev = "d03a17106e0164fe84c6e7fbe415cda20297825f", default-features = false, features = ["base14-fonts", "system-fonts"] }
 notify = "8"
+same-file = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"

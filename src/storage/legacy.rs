@@ -38,18 +38,45 @@ pub(super) fn frame<'de, D: Deserializer<'de>>(d: D) -> Result<Option<WindowFram
         .filter(|f| f.size.iter().all(|n| *n > 0. && n.is_finite())))
 }
 
-pub(super) fn sessions(root: &Path) -> Option<Sessions> {
-    let path = root.join("sessions.json");
-    if root.is_symlink() || path.is_symlink() {
-        return None;
+// A missing file is normal on a clean install. Permission and I/O errors
+// must leave migration pending. Never follow links into another profile.
+fn kind(path: &Path) -> std::io::Result<Option<fs::FileType>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta.file_type())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
-    let mut sessions: Sessions = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+}
+
+fn directory(path: &Path) -> std::io::Result<bool> {
+    Ok(kind(path)?.is_some_and(|t| t.is_dir()))
+}
+
+fn file(path: &Path) -> std::io::Result<bool> {
+    Ok(kind(path)?.is_some_and(|t| t.is_file()))
+}
+
+pub(super) fn sessions(root: &Path, current: &mut Sessions) -> Result<()> {
+    let path = root.join("sessions.json");
+    if !directory(root)? || !file(&path)? {
+        return Ok(());
+    }
+    let mut sessions: Sessions = serde_json::from_slice(&fs::read(path)?)?;
     // Only the old Tauri profile used physical desktop coordinates. Existing
     // native sessions also use "kind": "desktop" but already contain points.
     for frame in sessions.frames_mut() {
         frame.legacy.get_or_insert(LegacyFrame::Physical);
     }
-    Some(sessions)
+    // A previous attempt may have left usable native windows and settings.
+    sessions
+        .windows
+        .retain(|old| !current.windows.iter().any(|w| w.id == old.id));
+    sessions.normalize();
+    sessions.open.append(&mut current.open);
+    current.open = sessions.open;
+    current.windows.extend(sessions.windows);
+    current.last_frame = current.last_frame.or(sessions.last_frame);
+    Ok(())
 }
 
 type Items = BTreeMap<String, String>;
@@ -67,8 +94,7 @@ fn relevant(key: &str) -> bool {
 pub(super) fn import(root: Option<&Path>, db: &mut Connection) -> Result<Preferences> {
     let mut items = Items::new();
     if let Some(root) = root
-        && root.is_dir()
-        && !root.is_symlink()
+        && directory(root)?
     {
         #[cfg(any(not(windows), test))]
         webkit(root, &mut items)?;
@@ -82,11 +108,28 @@ pub(super) fn import(root: Option<&Path>, db: &mut Connection) -> Result<Prefere
         }
     }
     let tx = db.transaction()?;
-    for (id, layers) in documents {
+    if !documents.is_empty() {
+        // A user could annotate an ID-less PDF before the old profile became
+        // readable. Its prefix is unknown until it opens again.
         tx.execute(
-            "INSERT OR IGNORE INTO documents(fingerprint, revision, data) VALUES (?1, 1, ?2)",
-            params![id, serde_json::to_string(&layers)?],
+            "INSERT OR IGNORE INTO pending_imports(fingerprint)
+             SELECT fingerprint FROM documents WHERE fingerprint GLOB 'sha256:*'",
+            [],
         )?;
+    }
+    for (id, layers) in documents {
+        let data = serde_json::to_string(&layers)?;
+        if tx.execute(
+            "INSERT OR IGNORE INTO documents(fingerprint, revision, data) VALUES (?1, 1, ?2)",
+            params![id, data],
+        )? == 0
+        {
+            tx.execute(
+                "INSERT OR IGNORE INTO pending_imports(fingerprint, data)
+                 SELECT fingerprint, ?2 FROM documents WHERE fingerprint = ?1 AND data != ?2",
+                params![id, data],
+            )?;
+        }
     }
     tx.commit()?;
     Ok(Preferences {
@@ -107,7 +150,7 @@ fn utf16(data: &[u8]) -> Option<String> {
 }
 
 fn sqlite(path: &Path, read: impl FnOnce(&Connection) -> Result<()>) -> Result<()> {
-    if path.is_symlink() || !path.is_file() {
+    if !file(path)? {
         return Ok(());
     }
     let temp = tempfile::tempdir()?;
@@ -116,7 +159,7 @@ fn sqlite(path: &Path, read: impl FnOnce(&Connection) -> Result<()>) -> Result<(
     let mut wal = path.as_os_str().to_os_string();
     wal.push("-wal");
     let wal = Path::new(&wal);
-    if !wal.is_symlink() && wal.is_file() {
+    if file(wal)? {
         fs::copy(wal, temp.path().join("storage.sqlite-wal"))?;
     }
     let db = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -154,17 +197,17 @@ fn read_webkit(path: &Path, items: &mut Items) -> Result<()> {
 fn webkit(root: &Path, items: &mut Items) -> Result<()> {
     // Older WKWebView and WebKitGTK use an origin in the file name.
     for folder in ["LocalStorage", "localstorage"] {
-        let directory = root.join(folder);
-        if directory.is_symlink() {
+        let dir = root.join(folder);
+        if !directory(&dir)? {
             continue;
         }
-        read_webkit(&directory.join("tauri_localhost_0.localstorage"), items)?;
+        read_webkit(&dir.join("tauri_localhost_0.localstorage"), items)?;
     }
     // Unified WebKit storage nests two hashed origins under Default (macOS)
     // or storage (Linux). Only inspect the LocalStorage database there.
     for layout in ["Default", "storage"] {
         let base = root.join(layout);
-        if base.is_symlink() || !base.is_dir() {
+        if !directory(&base)? {
             continue;
         }
         for top in fs::read_dir(base)? {
@@ -178,10 +221,11 @@ fn webkit(root: &Path, items: &mut Items) -> Result<()> {
                     continue;
                 }
                 let metadata = origin.path().join("origin");
-                if metadata.is_symlink() {
+                let origin_type = kind(&metadata)?;
+                if origin_type.is_some_and(|t| t.is_symlink()) {
                     continue;
                 }
-                if metadata.is_file() {
+                if origin_type.is_some_and(|t| t.is_file()) {
                     let bytes = fs::read(metadata)?;
                     if !bytes.windows(5).any(|s| s == b"tauri")
                         || !bytes.windows(9).any(|s| s == b"localhost")
@@ -190,7 +234,7 @@ fn webkit(root: &Path, items: &mut Items) -> Result<()> {
                     }
                 }
                 let dir = origin.path().join("LocalStorage");
-                if !dir.is_symlink() {
+                if directory(&dir)? {
                     read_webkit(&dir.join("localstorage.sqlite3"), items)?;
                 }
             }
@@ -212,12 +256,12 @@ fn blink(bytes: &[u8]) -> Option<String> {
 fn webview2(root: &Path, items: &mut Items) -> Result<()> {
     use std::io::Read;
     let profile = root.join("EBWebView").join("Default");
-    if root.join("EBWebView").is_symlink() || profile.is_symlink() {
+    if !directory(&root.join("EBWebView"))? || !directory(&profile)? {
         return Ok(());
     }
 
     let path = profile.join("LocalStorage");
-    if !path.is_symlink() && path.is_file() {
+    if file(&path)? {
         // Recent Chromium builds store larger localStorage values as Zstd.
         return sqlite(&path, |db| {
             let mut query = db.prepare(
@@ -253,7 +297,7 @@ fn webview2(root: &Path, items: &mut Items) -> Result<()> {
 
     let local = profile.join("Local Storage");
     let level = local.join("leveldb");
-    if local.is_symlink() || level.is_symlink() || !level.is_dir() {
+    if !directory(&local)? || !directory(&level)? {
         return Ok(());
     }
     // Sequence numbers span both compacted tables and the active write log.

@@ -4,7 +4,7 @@ use crate::{
     pdf::{Info, PageText},
     storage::Storage,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
@@ -202,18 +202,44 @@ impl Layers {
         Ok(layers)
     }
 
-    pub fn legacy_candidate(storage: &Storage, info: &Info) -> Result<Option<Self>> {
-        let Some(legacy) = &info.legacy_fingerprint else {
-            return Ok(None);
-        };
-        let Some(data) = storage.legacy_edits(&info.fingerprint, legacy)? else {
+    pub fn legacy_candidate(storage: &Storage, info: &Info) -> Result<Option<(Self, i64)>> {
+        let Some((data, revision)) =
+            storage.legacy_edits(&info.fingerprint, info.legacy_fingerprint.as_deref())?
+        else {
             return Ok(None);
         };
         let layers = Self::decode(&data)?;
-        Ok((!layers.drawings.is_empty() || !layers.markup.is_empty()).then_some(layers))
+        Ok(
+            (!layers.drawings.is_empty() || !layers.markup.is_empty())
+                .then_some((layers, revision)),
+        )
     }
 
-    pub fn save_copy(&self, storage: &Storage, key: &str) -> Result<()> {
+    pub fn resolve_import(
+        self,
+        storage: &Storage,
+        key: &str,
+        revision: i64,
+        copy: bool,
+    ) -> Result<()> {
+        if revision == 0 {
+            let layers = if copy { self } else { Self::default() };
+            return layers.save_copy(storage, key);
+        }
+        if !copy {
+            return storage.resolve_import(key, revision, None);
+        }
+        let (_, data) = storage
+            .read_edits(key, 0)?
+            .context("missing native annotations")?;
+        let current = Self::decode(&data)?;
+        let mut combined = self;
+        combined.drawings.extend(current.drawings);
+        combined.markup.extend(current.markup);
+        storage.resolve_import(key, revision, Some(&serde_json::to_string(&combined)?))
+    }
+
+    fn save_copy(&self, storage: &Storage, key: &str) -> Result<()> {
         // Revision zero prevents a late decision from overwriting edits in another window.
         storage.write_edits(key, 0, &serde_json::to_string(self)?)
     }

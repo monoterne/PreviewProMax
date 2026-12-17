@@ -39,6 +39,8 @@
   "savingMarkup": "Saving annotations…",
   "unableToReadText": "Unable to read text on this page",
   "unableToSaveMarkup": "Unable to save markup",
+  "importPending": "Couldn’t load all previous data. The app will retry on the next launch.",
+  "mergeAnnotationsHint": "Copying adds the older annotations alongside your current ones. The original PDF stays unchanged.",
   "legacyAnnotations": "Use older annotations for “{file}”?",
   "legacyAnnotationsHint": "These annotations may belong to another PDF that starts the same way. Copying them leaves the originals and the PDF unchanged.",
   "copyAnnotations": "Copy annotations",

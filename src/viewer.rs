@@ -481,6 +481,9 @@ impl Viewer {
     pub fn tab_mut(&mut self) -> &mut Tab {
         &mut self.tabs[self.active]
     }
+    pub(crate) fn tab_index(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == id)
+    }
     fn deactivate(&mut self) {
         self.selecting = None;
         self.stroke = None;
@@ -549,7 +552,22 @@ impl Viewer {
         cx.notify();
     }
     fn save(&mut self, archive: bool) {
-        if self.restoring.is_some() || self.test.is_some() {
+        if self.test.is_some() {
+            return;
+        }
+        if self.restoring.is_some() {
+            // An explicit close archives the last complete window. Never
+            // replace it with just the tabs loaded before the interruption.
+            if archive {
+                let id = self.partial_restore.as_deref().unwrap_or(&self.session.id);
+                let empty = SavedWindow {
+                    frame: self.session.frame,
+                    ..Default::default()
+                };
+                if let Err(e) = self.store.save_replacing(empty, Some(id)) {
+                    eprintln!("{e}");
+                }
+            }
             return;
         }
         self.session.tabs = self
@@ -753,7 +771,11 @@ impl Viewer {
         }
         let state = loop {
             match self.queued.pop_front() {
-                Some(FileRequest::Restore(restore)) => self.restoring = Some(restore),
+                Some(FileRequest::Restore(restore)) => {
+                    // Finish any delayed save before loading a window from Recents.
+                    self.save(false);
+                    self.restoring = Some(restore);
+                }
                 Some(FileRequest::Open(state)) => break state,
                 None => return,
             }
@@ -802,7 +824,7 @@ impl Viewer {
                 self.restoring = Some(restore);
             } else {
                 if let Some(id) = restore.selected
-                    && let Some(index) = self.tabs.iter().position(|t| t.id == id)
+                    && let Some(index) = self.tab_index(id)
                 {
                     if let Some(frame) = restore.frame
                         && !w.is_fullscreen()
@@ -903,7 +925,7 @@ impl Viewer {
             }
             return;
         }
-        let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
+        let Some(index) = self.tab_index(id) else {
             return;
         };
         let active = index == self.active;

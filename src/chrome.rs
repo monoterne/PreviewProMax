@@ -832,6 +832,8 @@ impl Viewer {
             } else {
                 [x, each]
             };
+            // The previous frame can still receive clicks after another tab closes.
+            let id = tab.id;
             let title = tab.name();
             let is_active = i == self.active;
             let close = tr("closeDocument").replace("{name}", &title);
@@ -865,8 +867,10 @@ impl Viewer {
                 })
                 .focus_visible(move |s| s.border_color(rgb(t.accent)))
                 .on_click(cx.listener(move |v, _, w, cx| {
-                    v.activate(i, w, cx);
-                    w.focus(&v.tab_focus, cx);
+                    if let Some(index) = v.tab_index(id) {
+                        v.activate(index, w, cx);
+                        w.focus(&v.tab_focus, cx);
+                    }
                 }))
                 .child(
                     div()
@@ -897,7 +901,9 @@ impl Viewer {
                         .child("×")
                         .on_click(cx.listener(move |v, _, w, cx| {
                             cx.stop_propagation();
-                            v.close_tab(i, w, cx);
+                            if let Some(index) = v.tab_index(id) {
+                                v.close_tab(index, w, cx);
+                            }
                         })),
                 );
             tabs = if t.motion {

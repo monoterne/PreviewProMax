@@ -68,7 +68,7 @@ fn a_late_import_or_skip_never_replaces_another_windows_edits() -> Result<()> {
     current.mark(vec![highlight(1, 0..3)])?;
     assert!(old.save_copy(&storage, "digest").is_err());
     assert!(Layers::default().save_copy(&storage, "digest").is_err());
-    assert!(storage.legacy_edits("digest", "prefix")?.is_none());
+    assert!(storage.legacy_edits("digest", Some("prefix"))?.is_none());
     assert_eq!(
         Annotations::open(&storage, "digest")?.markup(),
         current.markup()

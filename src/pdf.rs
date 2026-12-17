@@ -16,6 +16,7 @@ use crate::annotations::{Markup, Removal, Style};
 use anyhow::{Result, ensure};
 use async_channel::{Receiver, Sender};
 use mupdf::{Font, FontHints, FontLoader, pdf::PdfDocument};
+use same_file::Handle;
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -64,9 +65,6 @@ static CONFIGURED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
 });
 
 fn open_document(path: &Path) -> Result<PdfDocument> {
-    // Stat before MuPDF or fingerprinting opens the path. Opening a FIFO for
-    // reading would otherwise block this document's worker indefinitely.
-    ensure!(path.metadata()?.is_file(), "Expected a regular file");
     ensure!(*CONFIGURED, "Unable to initialize the PDF cache");
     #[cfg(windows)]
     let path = path.to_str().ok_or(mupdf::Error::InvalidUtf8)?;
@@ -269,10 +267,30 @@ impl Worker {
         Ok(())
     }
 
-    fn run(&self, path: &Path) -> Result<()> {
+    fn load(&self, path: &Path) -> Result<(PdfDocument, Info)> {
+        // Check before opening so a named pipe cannot block the worker.
+        let before = path.metadata()?;
+        ensure!(before.is_file(), "Expected a regular file");
+        // MuPDF opens by path. Confirm it still names the same file immediately
+        // after open, then keep our handle for hashing across the password prompt.
+        let source = Handle::from_path(path)?;
         let mut document = open_document(path)?;
+        ensure!(
+            source == Handle::from_path(path)?,
+            "PDF replaced during open"
+        );
         self.authenticate(&mut document)?;
-        let info = document::info(&document, path, || self.events.is_closed())?;
+        let info = document::info(&document, source.as_file(), || self.events.is_closed())?;
+        let after = source.as_file().metadata()?;
+        ensure!(
+            before.len() == after.len() && before.modified()? == after.modified()?,
+            "PDF modified during open"
+        );
+        Ok((document, info))
+    }
+
+    fn run(&self, path: &Path) -> Result<()> {
+        let (document, info) = self.load(path)?;
         let pages = info.pages.clone();
         self.post(Event::Opened(info))?;
         let mut search = None;

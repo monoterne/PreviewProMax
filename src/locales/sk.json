@@ -39,6 +39,8 @@
   "savingMarkup": "Ukladanie poznámok…",
   "unableToReadText": "Z tejto strany sa nepodarilo načítať text",
   "unableToSaveMarkup": "Označenie sa nepodarilo uložiť",
+  "importPending": "Nepodarilo sa načítať všetky predošlé údaje. Aplikácia to pri ďalšom spustení skúsi znova.",
+  "mergeAnnotationsHint": "Staršie poznámky sa pridajú k súčasným. Pôvodný súbor PDF zostane nezmenený.",
   "legacyAnnotations": "Použiť pre súbor „{file}“ staršie poznámky?",
   "legacyAnnotationsHint": "Tieto poznámky môžu patriť k inému PDF s rovnakým začiatkom. Skopírovaním sa pôvodné poznámky ani PDF nezmenia.",
   "copyAnnotations": "Skopírovať poznámky",

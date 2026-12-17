@@ -170,7 +170,7 @@ impl Viewer {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let layers = match Layers::legacy_candidate(&self.store, &info) {
+        let (layers, revision) = match Layers::legacy_candidate(&self.store, &info) {
             Ok(Some(layers)) => layers,
             Ok(None) => return self.complete_open(info, w, cx),
             Err(error) => {
@@ -181,14 +181,19 @@ impl Viewer {
         };
         // Keep this tab pending so a batch of files can only show one prompt at a time.
         let tab = self.pending.as_ref().unwrap();
+        let mut details = tab.state.path.display().to_string();
+        if info.legacy_fingerprint.is_some() {
+            details.push_str("\n\n");
+            details.push_str(tr("legacyAnnotationsHint"));
+        }
+        if revision != 0 {
+            details.push_str("\n\n");
+            details.push_str(tr("mergeAnnotationsHint"));
+        }
         let answer = w.prompt(
             PromptLevel::Info,
             &tr("legacyAnnotations").replace("{file}", &tab.name()),
-            Some(&format!(
-                "{}\n\n{}",
-                tab.state.path.display(),
-                tr("legacyAnnotationsHint")
-            )),
+            Some(&details),
             &[
                 PromptButton::cancel(tr("skipAnnotations")),
                 PromptButton::new(tr("copyAnnotations")),
@@ -201,17 +206,12 @@ impl Viewer {
                 if v.pending.as_ref().is_none_or(|tab| tab.id != id) {
                     return;
                 }
-                if let Ok(index) = choice {
-                    // An explicit skip records an empty document so we won't ask again.
-                    let copy = if index == 1 {
-                        layers
-                    } else {
-                        Layers::default()
-                    };
-                    if let Err(error) = copy.save_copy(&v.store, &info.fingerprint) {
-                        eprintln!("{error}");
-                        v.message(tr("unableToSaveMarkup"), w, cx);
-                    }
+                if let Ok(index) = choice
+                    && let Err(error) =
+                        layers.resolve_import(&v.store, &info.fingerprint, revision, index == 1)
+                {
+                    eprintln!("{error}");
+                    v.message(tr("unableToSaveMarkup"), w, cx);
                 }
                 v.complete_open(info, w, cx);
             });

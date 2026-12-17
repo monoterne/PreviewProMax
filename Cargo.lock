@@ -4497,6 +4497,7 @@ dependencies = [
  "regex",
  "rusqlite",
  "ruzstd",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",

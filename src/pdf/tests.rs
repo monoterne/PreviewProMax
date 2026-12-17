@@ -396,6 +396,59 @@ fn encrypted_fixture() -> tempfile::NamedTempFile {
 }
 
 #[test]
+fn unlocking_uses_the_open_pdf_even_if_its_path_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("export.pdf");
+    let replacement = dir.path().join("new.pdf");
+    let mut bytes = std::fs::read(encrypted_fixture().path()).unwrap();
+    // AES-256 does not need the trailer ID. Keep the cross-reference offsets intact.
+    if let Some(i) = bytes.windows(3).rposition(|s| s == b"/ID") {
+        bytes[i + 1..i + 3].copy_from_slice(b"XX");
+    }
+    std::fs::write(&path, &bytes).unwrap();
+    std::fs::write(&replacement, sample_text_pdf("")).unwrap();
+    let (engine, events) = Engine::open(path.clone());
+    assert!(matches!(next(&events), Event::Password { wrong: false }));
+    let new_path = match std::fs::rename(&replacement, &path) {
+        Ok(()) => path,
+        // Windows can deny renaming an open PDF. In that case the original stays put.
+        #[cfg(windows)]
+        Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) => replacement,
+        Err(error) => panic!("replacing open PDF: {error}"),
+    };
+    engine.password("reader".into());
+    let original = opened(&events);
+    assert_eq!(original.pages.len(), 24);
+    assert!(original.legacy_fingerprint.is_some());
+    let unchanged = dir.path().join("unchanged.pdf");
+    std::fs::write(&unchanged, bytes).unwrap();
+    let (control, events) = Engine::open(unchanged);
+    assert!(matches!(next(&events), Event::Password { wrong: false }));
+    control.password("reader".into());
+    let expected = opened(&events);
+    assert_eq!(original.fingerprint, expected.fingerprint);
+    assert_eq!(original.legacy_fingerprint, expected.legacy_fingerprint);
+
+    let (_other, events) = Engine::open(new_path);
+    let new = opened(&events);
+    assert_eq!(new.pages.len(), 1);
+    assert_ne!(original.fingerprint, new.fingerprint);
+    assert_ne!(original.legacy_fingerprint, new.legacy_fingerprint);
+}
+
+#[test]
+fn in_place_changes_during_unlock_cancel_the_open() {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut file = encrypted_fixture();
+    let (engine, events) = Engine::open(file.path().to_owned());
+    assert!(matches!(next(&events), Event::Password { wrong: false }));
+    file.seek(SeekFrom::End(0)).unwrap();
+    file.write_all(b"\n% revised\n").unwrap();
+    engine.password("reader".into());
+    assert!(matches!(next(&events), Event::Failed(_)));
+}
+
+#[test]
 fn encrypted_retry_and_superseded_work() {
     let file = encrypted_fixture();
     let (engine, events) = Engine::open(file.path().to_owned());

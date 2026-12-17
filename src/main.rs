@@ -153,7 +153,13 @@ fn open_window(mut session: SavedWindow, paths: Vec<PathBuf>, test: Option<PathB
         #[cfg(not(target_os = "linux"))]
         w.defer(cx, |w, _| w.activate_window());
         session.frame = Some(frame::capture(w, cx));
-        cx.new(|cx| Viewer::new(store, session, paths, test, w, cx))
+        cx.new(|cx| {
+            let mut view = Viewer::new(store, session, paths, test, w, cx);
+            if view.store.import_pending() {
+                view.message(i18n::tr("importPending"), w, cx);
+            }
+            view
+        })
     })
     .detach_and_log_err(cx);
 }

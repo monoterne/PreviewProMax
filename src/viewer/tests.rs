@@ -536,6 +536,83 @@ fn markup_covers_unloaded_pages_and_undo_is_atomic(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn closing_a_restoring_window_archives_its_complete_tab_list(cx: &mut TestAppContext) {
+    let (dir, first, source) = mount(cx);
+    let store = first.update(source, |v, _| {
+        v.save(false);
+        v.store.clone()
+    });
+    let live = store.restore();
+    let mut saved = SavedWindow {
+        tabs: live[0].tabs.clone(),
+        active: 1,
+        ..Default::default()
+    };
+    saved.tabs.push(super::SavedTab {
+        path: encrypted_pdf(&dir),
+        page: 17,
+        ..Default::default()
+    });
+    store.save(saved.clone()).unwrap();
+
+    let mut app = source.cx.clone();
+    let (second, target) =
+        app.add_window_view(|w, cx| Viewer::new(store.clone(), saved.clone(), vec![], None, w, cx));
+    wait(&second, target, "startup password", |v| v.modal.is_some());
+    // Saving on deactivation must leave both windows set to reopen.
+    second.update(target, |v, _| v.deactivate());
+    assert_eq!(store.restore().len(), 2);
+    assert!(target.simulate_close());
+    target.update(|w, _| w.remove_window());
+    target.run_until_parked();
+
+    let reopened = Storage::isolated(dir.path().join("profile")).unwrap();
+    let open = reopened.restore();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].id, live[0].id);
+    let recent = reopened
+        .recent()
+        .into_iter()
+        .find(|w| w.id == saved.id)
+        .unwrap();
+    assert_eq!(recent.tabs, saved.tabs);
+    assert_eq!(recent.active, saved.active);
+}
+
+#[gpui::test]
+fn quitting_during_a_manual_restore_keeps_the_live_window(cx: &mut TestAppContext) {
+    let (dir, view, cx) = mount(cx);
+    let saved = SavedWindow {
+        tabs: vec![super::SavedTab {
+            path: encrypted_pdf(&dir),
+            page: 17,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    view.update_in(cx, |v, w, cx| {
+        v.store.save(saved.clone()).unwrap();
+        v.store.archive(&saved.id, None).unwrap();
+        // Start a manual restore before the delayed save for this page runs.
+        v.go(7, None, w, cx);
+        v.command("newTab", w, cx);
+        v.restore(saved.clone(), w, cx);
+    });
+    wait(&view, cx, "manual restore password", |v| v.modal.is_some());
+    assert!(cx.simulate_close());
+    let reopened = Storage::isolated(dir.path().join("profile")).unwrap();
+    let live = reopened.restore();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].tabs[0].page, 7);
+    assert!(
+        reopened
+            .recent()
+            .iter()
+            .any(|w| w.id == saved.id && w.tabs == saved.tabs)
+    );
+}
+
+#[gpui::test]
 fn incomplete_startup_preserves_the_original_window_in_recents(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let profile = dir.path().join("profile");
@@ -860,6 +937,54 @@ fn duplicate_tabs_share_history_and_background_close_keeps_selection(cx: &mut Te
         view.read_with(cx, |v, _| v.edits().unwrap().markup().len()),
         1
     );
+}
+
+#[gpui::test]
+fn tab_clicks_before_a_redraw_still_target_the_original_tabs(cx: &mut TestAppContext) {
+    use gpui::{MouseDownEvent, MouseUpEvent, PlatformInput};
+    let (_dir, view, cx) = mount(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    // Four tabs fit below the legacy width cap, so both strips have the same edges.
+    cx.simulate_resize(size(px(900.), px(760.)));
+    for _ in 0..3 {
+        primary(cx, "t");
+    }
+    let second = view.read_with(cx, |v, _| v.tabs[1].id);
+    cx.update(|w, cx| {
+        // Dispatch in a single update to keep the previous frame's listeners.
+        let click = |x, click_count, w: &mut gpui::Window, cx: &mut gpui::App| {
+            let position = point(px(x), px(68.));
+            w.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    position,
+                    button: MouseButton::Left,
+                    click_count,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            w.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    position,
+                    button: MouseButton::Left,
+                    click_count,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        };
+        click(790., 1, w, cx); // Close the last tab twice.
+        click(790., 2, w, cx);
+        click(193., 1, w, cx); // Close the first tab.
+        click(310., 1, w, cx); // Activate the original second tab.
+        assert_eq!(view.read(cx).tabs.len(), 2);
+        assert_eq!(view.read(cx).tab().id, second);
+        click(591., 1, w, cx); // Close the original third tab twice.
+        click(591., 2, w, cx);
+        assert_eq!(view.read(cx).tabs.len(), 1);
+        assert_eq!(view.read(cx).tab().id, second);
+    });
+    assert_eq!(cx.cx.update(|app| app.windows().len()), 1);
 }
 
 #[gpui::test]
