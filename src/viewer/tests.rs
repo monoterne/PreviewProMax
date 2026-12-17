@@ -41,11 +41,20 @@ pub(crate) fn wait(
     what: &str,
     ready: impl Fn(&Viewer) -> bool,
 ) {
+    wait_until(cx, what, |cx| view.read_with(cx, |v, _| ready(v)));
+}
+
+#[track_caller]
+pub(crate) fn wait_until(
+    cx: &mut VisualTestContext,
+    what: &str,
+    ready: impl Fn(&mut VisualTestContext) -> bool,
+) {
     // The MuPDF worker is a real OS thread outside GPUI's virtual test clock.
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         cx.run_until_parked();
-        if view.read_with(cx, |v, _| ready(v)) {
+        if ready(cx) {
             return;
         }
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -1473,6 +1482,11 @@ fn hidden_window_waits_for_client_size(cx: &mut TestAppContext) {
     });
 }
 
+// Force eviction without building a multi-megabyte result set.
+pub(crate) fn exceed_search_budget(tab: &mut super::Tab) {
+    tab.hits[0].snippet.reserve(super::INACTIVE_SEARCH_BUDGET);
+}
+
 #[gpui::test]
 fn inactive_tabs_drop_large_and_unfinished_searches_and_resume_at_the_same_hit(
     cx: &mut TestAppContext,
@@ -1488,13 +1502,7 @@ fn inactive_tabs_drop_large_and_unfinished_searches_and_resume_at_the_same_hit(
         tab.state.selected = Some(20);
         tab.state.results_top = 700.;
         let hit = tab.hits[0].clone();
-        let count = super::INACTIVE_SEARCH_BUDGET / size_of::<super::Hit>() + 1;
-        v.event(
-            id,
-            super::Event::Found(generation, vec![hit.clone(); count]),
-            w,
-            cx,
-        );
+        exceed_search_budget(tab);
         v.command("newTab", w, cx);
         v.event(id, super::Event::Found(generation, vec![hit]), w, cx);
         assert_eq!(v.tabs[0].hits.capacity(), 0);

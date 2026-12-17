@@ -4,7 +4,7 @@ use mupdf::{
     ColorParams, Colorspace, Device, DisplayList, Image, Matrix, NativeDevice, Path, Pixmap, Rect,
     StrokeState, Text, pdf::PdfDocument,
 };
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, num::NonZeroI32, rc::Rc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct RenderKey {
@@ -147,6 +147,29 @@ impl NativeDevice for Images {
 
     fn pop_clip(&mut self) {
         self.paint(|m| m.draw.pop_clip());
+    }
+
+    fn begin_tile(
+        &mut self,
+        area: Rect,
+        view: Rect,
+        x_step: f32,
+        y_step: f32,
+        ctm: Matrix,
+        _: Option<NonZeroI32>,
+        _: Option<NonZeroI32>,
+    ) -> Option<NonZeroI32> {
+        // Omit cache IDs so the mask never shares tiles with the color draw.
+        self.paint(|m| {
+            m.draw
+                .begin_tile(area, view, x_step, y_step, &ctm, None, None)
+                .map(|_| ())
+        });
+        None
+    }
+
+    fn end_tile(&mut self) {
+        self.paint(|m| m.draw.end_tile());
     }
 }
 

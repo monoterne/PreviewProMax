@@ -184,13 +184,17 @@ impl Tab {
     }
     pub fn search(&mut self) {
         self.layout.clear_match();
+        self.hit_rows = Default::default();
         self.request_search();
+    }
+    pub(crate) fn set_hits(&mut self, hits: Vec<Hit>) {
+        self.hit_rows.rebuild(&hits);
+        self.hits = hits;
     }
     fn request_search(&mut self) {
         self.query_id += 1;
         self.pending_hit = None;
-        self.hits = Vec::new();
-        self.hit_rows = Default::default();
+        self.set_hits(Vec::new());
         self.searching = !self.state.query.trim().is_empty();
         self.search_error = false;
         self.engine
@@ -972,11 +976,10 @@ impl Viewer {
                 self.message(tr("unableToCopy"), w, cx);
             }
             Event::Found(generation, hits) if generation == tab.query_id => {
-                tab.hit_rows = crate::sidebar::HitRows::new(&hits);
+                tab.set_hits(hits);
                 if active && self.side > 0. {
                     crate::sidebar::resize_results(tab, self.side, self.view[1]);
                 }
-                tab.hits = hits;
                 tab.searching = false;
                 tab.state.selected = tab.state.selected.filter(|i| *i < tab.hits.len());
                 if active && let Some(step) = tab.pending_hit.take() {

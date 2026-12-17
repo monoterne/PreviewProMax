@@ -301,8 +301,6 @@ fn dark_pages_and_thumbnails_keep_image_colors_at_all_rotations() {
 
 #[test]
 fn dark_pages_and_thumbnails_preserve_only_visible_parts_of_cropped_images() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("cropped.pdf");
     let red = "BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID ff0000> EI";
     // Clip a full-page photo to the left half, cut a hole with the even-odd
     // rule, then restore both clips before painting a second photo at top right.
@@ -311,7 +309,34 @@ fn dark_pages_and_thumbnails_preserve_only_visible_parts_of_cropped_images() {
          612 0 0 792 0 0 cm {red} Q Q
          q 153 0 0 198 459 594 cm {red} Q"
     );
-    std::fs::write(&path, sample_text_pdf(&stream)).unwrap();
+    check_image_colors(
+        sample_text_pdf(&stream),
+        &[(1, 8, true), (4, 8, false), (14, 8, false), (14, 2, true)],
+    );
+}
+
+#[test]
+fn dark_pages_and_thumbnails_preserve_repeated_image_tiles() {
+    // Each tile has a red photo in its bottom-left quarter and blank paper elsewhere.
+    let photo = "q 76.5 0 0 99 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID ff0000> EI Q";
+    let pattern = format!(
+        "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1
+         /BBox [0 0 76.5 99] /XStep 153 /YStep 198 /Resources << >> /Length {} >>
+         stream\n{photo}\nendstream",
+        photo.len()
+    );
+    let stream = "/Pattern cs /Im scn 0 0 612 792 re f";
+    check_image_colors(
+        sample_pdf(stream, 0, Some(("Pattern", &pattern))),
+        &[(1, 15, true), (5, 15, true), (5, 11, true), (7, 11, false)],
+    );
+}
+
+// Probe a 16-by-16 grid from the top left at both render sizes.
+fn check_image_colors(pdf: String, probes: &[(u32, u32, bool)]) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("photos.pdf");
+    std::fs::write(&path, pdf).unwrap();
     let (engine, events) = Engine::open(path);
     opened(&events);
     for (width, thumbnail) in [(612, false), (128, true)] {
@@ -321,8 +346,8 @@ fn dark_pages_and_thumbnails_preserve_only_visible_parts_of_cropped_images() {
             ..key(1)
         };
         let raster = render(&engine, &events, request);
-        let dark = raster.dark.expect("cropped photo does not cover the page");
-        for (x, y, photo) in [(1, 8, true), (4, 8, false), (14, 8, false), (14, 2, true)] {
+        let dark = raster.dark.expect("photos do not cover the page");
+        for &(x, y, photo) in probes {
             let i = ((y * raster.height / 16 * width + x * width / 16) * 4) as usize;
             let red = [0, 0, 255, 255];
             let paper = [40, 36, 35, 255];
@@ -525,8 +550,10 @@ fn sample_rotated_pdf(stream: &str, rotation: u16) -> String {
     sample_pdf(stream, rotation, None)
 }
 
-fn sample_pdf(stream: &str, rotation: u16, object: Option<&str>) -> String {
-    let resource = object.map_or("", |_| "/XObject << /Im 8 0 R >> ");
+fn sample_pdf(stream: &str, rotation: u16, object: Option<(&str, &str)>) -> String {
+    let resource = object
+        .map(|(kind, _)| format!("/{kind} << /Im 8 0 R >> "))
+        .unwrap_or_default();
     let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_string(),
@@ -542,7 +569,7 @@ fn sample_pdf(stream: &str, rotation: u16, object: Option<&str>) -> String {
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
             .to_string(),
     ];
-    if let Some(object) = object {
+    if let Some((_, object)) = object {
         objects.push(object.to_string());
     }
     let size = objects.len() + 1;
@@ -809,7 +836,7 @@ fn legacy_object_boundaries_require_aligned_text() {
         let stream = format!(
             "BT /F1 10 Tf 40 700 Td (First) Tj ET {draw} 40 655 Td (Second) Tj 0 -45 Td (Third) Tj ET"
         );
-        let text = legacy_text(sample_pdf(&stream, 0, Some(image)));
+        let text = legacy_text(sample_pdf(&stream, 0, Some(("XObject", image))));
         assert_eq!(text.legacy_offsets.len(), 4, "{draw}");
         assert_eq!(text.legacy_offsets[1], [None]);
         assert_eq!(text.copy(text.legacy_range(2, 0, 2, 4).unwrap()), "Seco");
@@ -824,7 +851,7 @@ fn legacy_object_boundaries_require_aligned_text() {
     );
     let stream =
         "BT /F1 10 Tf 40 700 Td (First) Tj ET /Im Do BT /F1 10 Tf 40 655 Td (Second) Tj ET";
-    let text = legacy_text(sample_pdf(stream, 0, Some(&form)));
+    let text = legacy_text(sample_pdf(stream, 0, Some(("XObject", &form))));
     assert!(text.copy(0..text.glyphs.len()).contains("From form"));
     assert!(text.legacy_offsets.is_empty());
 }

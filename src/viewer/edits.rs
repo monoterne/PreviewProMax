@@ -320,11 +320,28 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::viewer::tests::{mount, wait};
+    use crate::viewer::tests::{mount, wait, wait_until};
     use gpui::TestAppContext;
 
     #[gpui::test]
     fn matching_prefixes_require_a_separate_choice_and_never_share_edits(cx: &mut TestAppContext) {
+        import_pair(cx, None);
+    }
+
+    #[gpui::test]
+    fn linux_import_dialog_accepts_keyboard_choices_and_resumes_queue(cx: &mut TestAppContext) {
+        import_pair(cx, Some(["tab escape", "tab enter"]));
+    }
+
+    #[gpui::test]
+    fn linux_import_dialog_defaults_to_skip_and_supports_reverse_tab(cx: &mut TestAppContext) {
+        import_pair(cx, Some(["enter", "shift-tab space"]));
+    }
+
+    fn import_pair(cx: &mut TestAppContext, keys: Option<[&str; 2]>) {
+        if keys.is_some() {
+            cx.update(crate::chrome::prompt::setup);
+        }
         let (dir, view, cx) = mount(cx);
         let mut bytes = crate::smoke::PDF.to_vec();
         let page = bytes.windows(8).position(|s| s == b"(Page 3)").unwrap();
@@ -355,12 +372,21 @@ mod tests {
             key
         });
         let prompts = cx.clone();
-        for (file, choice) in [("a.pdf", "skipAnnotations"), ("b.pdf", "copyAnnotations")] {
-            wait(&view, cx, "annotation prompt", |_| {
-                prompts.has_pending_prompt()
-            });
-            assert!(cx.pending_prompt().unwrap().0.contains(file));
-            cx.simulate_prompt_answer(tr(choice));
+        if let Some(keys) = keys {
+            for keys in keys {
+                wait_until(cx, "annotation prompt", |cx| {
+                    cx.update(|w, _| w.has_active_prompt())
+                });
+                cx.simulate_keystrokes(keys);
+            }
+        } else {
+            for (file, choice) in [("a.pdf", "skipAnnotations"), ("b.pdf", "copyAnnotations")] {
+                wait(&view, cx, "annotation prompt", |_| {
+                    prompts.has_pending_prompt()
+                });
+                assert!(cx.pending_prompt().unwrap().0.contains(file));
+                cx.simulate_prompt_answer(tr(choice));
+            }
         }
         wait(&view, cx, "queued files", |v| v.pending.is_none());
         view.update_in(cx, |v, w, cx| {

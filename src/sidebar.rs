@@ -113,11 +113,10 @@ impl HitRows {
             .sum()
     }
 
-    pub fn new(hits: &[Hit]) -> Self {
-        let mut rows = Self {
-            rows: std::array::from_fn(|_| Vec::with_capacity(hits.len())),
-            ..Default::default()
-        };
+    // Keep the viewport that results_top belongs to, even while the rows
+    // are evicted. On resume resize_results can then remap that position.
+    pub fn rebuild(&mut self, hits: &[Hit]) {
+        self.rows = std::array::from_fn(|_| Vec::with_capacity(hits.len()));
         let mut offsets = [4usize; 2];
         for hit in hits {
             for (i, two_lines) in [64, 50].into_iter().enumerate() {
@@ -126,14 +125,13 @@ impl HitRows {
                 } else {
                     81
                 };
-                rows.rows[i].push(Row {
+                self.rows[i].push(Row {
                     y: offsets[i] as f32,
                     h: h as f32,
                 });
                 offsets[i] += h;
             }
         }
-        rows
     }
 }
 
@@ -1069,8 +1067,7 @@ mod tests {
         let mut tab = tab();
         tab.state.panel = "search".into();
         tab.state.thumbnail_top = 250.;
-        tab.hits = vec![hit(1); 100];
-        tab.hit_rows = super::HitRows::new(&tab.hits);
+        tab.set_hits(vec![hit(1); 100]);
         tab.state.selected = Some(99);
         reveal(&mut tab, 500.);
         assert!(tab.state.results_top > 7500.);
@@ -1084,8 +1081,7 @@ mod tests {
     #[test]
     fn find_index_handles_both_widths_and_deep_results() {
         let mut tab = tab();
-        tab.hits = vec![hit(1); 10_000];
-        tab.hit_rows = super::HitRows::new(&tab.hits);
+        tab.set_hits(vec![hit(1); 10_000]);
         for (width, h) in [(200., 99.), (224., 81.)] {
             super::resize_results(&mut tab, width, 760.);
             let rows = super::hit_rows(&tab);
@@ -1101,8 +1097,7 @@ mod tests {
         view.update_in(cx, |v, w, cx| {
             let t = v.tab_mut();
             t.state.panel = "search".into();
-            t.hits = (0..72).map(|i| hit(i / 3 + 1)).collect();
-            t.hit_rows = super::HitRows::new(&t.hits);
+            t.set_hits((0..72).map(|i| hit(i / 3 + 1)).collect());
             super::resize_results(t, 200., 671.);
             v.select_hit(50, w, cx);
         });
@@ -1124,6 +1119,43 @@ mod tests {
         view.read_with(cx, |v, _| {
             let row = super::hit_rows(v.tab())[10];
             assert_eq!(v.tab().state.results_top, row.y + 23.);
+        });
+    }
+
+    #[gpui::test]
+    fn evicted_find_results_follow_sidebar_resize(cx: &mut gpui::TestAppContext) {
+        use crate::viewer::tests::{exceed_search_budget, mount, wait};
+        use gpui::{px, size};
+        let (_dir, view, cx) = mount(cx);
+        view.update_in(cx, |v, w, cx| v.command("find", w, cx));
+        cx.simulate_keystrokes("t a r g e t");
+        wait(&view, cx, "initial results", |v| v.tab().hits.len() == 72);
+        view.update_in(cx, |v, w, cx| v.select_hit(50, w, cx));
+        let resize_while_inactive = |cx: &mut gpui::VisualTestContext, width| {
+            view.update_in(cx, |v, w, cx| {
+                exceed_search_budget(v.tab_mut());
+                v.command("newTab", w, cx);
+                assert!(v.tabs[0].hits.is_empty());
+            });
+            cx.simulate_resize(size(px(width), px(760.)));
+            view.update_in(cx, |v, w, cx| v.activate(0, w, cx));
+            wait(&view, cx, "rebuilt results", |v| v.tab().hits.len() == 72);
+        };
+        resize_while_inactive(cx, 1000.);
+        view.update(cx, |v, _| {
+            let top = v.tab().state.results_top;
+            let rows = super::hit_rows(v.tab());
+            assert_eq!(v.tab().state.selected, Some(50));
+            let row = rows[50];
+            assert!(row.y >= top && row.y + row.h <= top + v.view[1] - super::RESULTS_TOP);
+            v.tab_mut().state.results_top = rows[10].y + 23.;
+        });
+        resize_while_inactive(cx, 960.);
+        view.read_with(cx, |v, _| {
+            assert_eq!(
+                v.tab().state.results_top,
+                super::hit_rows(v.tab())[10].y + 23.
+            );
         });
     }
 
@@ -1313,8 +1345,7 @@ mod tests {
             let tab = v.tab_mut();
             tab.links.clear();
             tab.state.panel = "search".into();
-            tab.hits = (1..=24).map(hit).collect();
-            tab.hit_rows = super::HitRows::new(&tab.hits);
+            tab.set_hits((1..=24).map(hit).collect());
             cx.notify();
         });
         cx.run_until_parked();

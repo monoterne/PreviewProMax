@@ -1,3 +1,6 @@
+#[cfg(any(target_os = "linux", test))]
+pub(crate) mod prompt;
+
 use crate::{
     annotations::{COLORS, Shape},
     controls::{SWATCHES, WIDTHS},

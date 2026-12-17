@@ -58,6 +58,8 @@ pub fn run(mut paths: Vec<PathBuf>, test: Option<PathBuf>) -> Result<()> {
             return;
         };
         cx.set_app_identity("com.previewpromax.viewer", crate::TITLE);
+        #[cfg(target_os = "linux")]
+        crate::chrome::prompt::setup(cx);
         crate::menus::setup(cx);
         crate::start(store, paths, test, cx);
         cx.spawn(async move |cx| {
