@@ -1,0 +1,19 @@
+Preview Pro Max
+Copyright (c) 2026 monoterne
+https://github.com/monoterne/PreviewProMax
+
+The native viewer is distributed under the GNU Affero General Public
+License version 3 or later (LICENSE). The original BSD-licensed code
+and artwork retain their copyright and terms (LICENSE-BSD).
+
+MuPDF, Copyright Artifex Software, Inc. (GNU AGPL)
+https://mupdf.com/
+MuPDF Rust bindings, Copyright mupdf-rs contributors (GNU AGPL)
+https://github.com/messense/mupdf-rs
+
+GPUI, Copyright Zed Industries, Inc. (LICENSE-APACHE)
+https://github.com/zed-industries/zed
+src/input.rs adapts the GPUI text input example for the viewer.
+
+Source and build instructions for each version are available from the
+corresponding release at https://github.com/monoterne/PreviewProMax/releases.
