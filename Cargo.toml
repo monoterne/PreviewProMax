@@ -67,4 +67,4 @@ gpui_platform_apple = "=0.3.0"
 rusqlite = { version = "0.38", features = ["bundled"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-x11rb = "0.13"
+x11rb = "0.14"
