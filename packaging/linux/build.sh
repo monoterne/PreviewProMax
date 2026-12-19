@@ -59,6 +59,11 @@ rpmbuild -bb packaging/linux/preview-pro-max.spec \
   --define "app_version $version" --define "app_files $stage/usr"
 rpm_file="$bundle/rpm/preview-pro-max-$version-1.$(uname -m).rpm"
 test "$(rpm -qp --qf '%{ARCH}' "$rpm_file")" = "$(uname -m)"
+provides=$(rpm -qp --qf '[%{PROVIDENAME}\n]' "$rpm_file")
+if grep -Fxq -e 'application(Preview' -e 'Pro' -e 'Max.desktop)' <<<"$provides"; then
+  echo "RPM split the legacy desktop filename into package capabilities" >&2
+  exit 1
+fi
 file "$binary"
 ldd "$binary"
 stat -c '%n %s bytes' "$deb" "$rpm_file"
