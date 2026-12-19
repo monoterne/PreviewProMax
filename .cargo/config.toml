@@ -1,0 +1,11 @@
+[alias]
+xtask = "run --locked --quiet -p xtask --"
+
+[env]
+MACOSX_DEPLOYMENT_TARGET = "15.0"
+
+[target.'cfg(target_os = "macos")']
+runner = "./packaging/run-mac.sh"
+
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
