@@ -13,7 +13,6 @@ pub enum Operation {
     Draw(Drawing),
     Erase(usize, [f32; 2], [f32; 2]),
     Resolve(Selection, Option<Style>),
-    Mark(Vec<Markup>, bool),
     Clear,
     Undo,
     Redo,
@@ -107,19 +106,33 @@ impl History {
         while let Some(op) = self.pending.pop_front() {
             let wrote = match op {
                 Operation::Resolve(selection, style) => {
+                    self.sync(tab)?;
+                    let page = selection.start.0;
+                    if page == selection.end.0
+                        && let Some(text) = tab.text.get(&page)
+                        && let Some(range) = selection.range(page, text.glyphs.len())
+                        && (!self.annotations.legacy_pages().contains(&page)
+                            || !text.legacy_offsets.is_empty())
+                    {
+                        let item = Markup::from_text(page, style.unwrap_or_default(), text, range);
+                        self.wrote |= if style.is_some() {
+                            self.annotations
+                                .mark_with_text(vec![item], |_| Some(text))?
+                        } else {
+                            self.annotations.remove(&[item])?
+                        };
+                        continue;
+                    }
                     self.owner = tab.id;
                     let engine = tab.engine.as_ref().unwrap();
                     if let Some(style) = style {
                         engine.markup(tab.id, selection.start, selection.end, style);
                     } else {
-                        self.sync(tab)?;
                         engine.remove_markup(tab.id, selection.start, selection.end);
                     }
                     self.pending.push_front(op);
                     break;
                 }
-                Operation::Mark(items, true) => self.annotations.remove(&items)?,
-                Operation::Mark(items, false) => self.annotations.mark(items)?,
                 Operation::Draw(d) => self.annotations.draw(d)?,
                 Operation::Erase(n, p, size) => self.annotations.erase(n, p, size)?,
                 Operation::Clear => self.annotations.remove_all()?,
@@ -154,7 +167,9 @@ impl History {
             anyhow::bail!("unexpected selection result")
         };
         self.wrote |= match (style, result) {
-            (Some(_), MarkupResult::Add(items)) => self.annotations.mark(items)?,
+            (Some(_), MarkupResult::Add(items, partial)) => self
+                .annotations
+                .mark_with_text(items, |page| partial.get(&page))?,
             (None, MarkupResult::Remove(selection)) => self.annotations.remove_pages(selection)?,
             _ => anyhow::bail!("wrong selection result"),
         };
@@ -508,6 +523,54 @@ mod tests {
             });
             view.read_with(cx, |v, _| assert_underline(v));
         }
+    }
+
+    #[gpui::test]
+    fn recoloring_unseen_pages_splits_imported_endpoints_and_undo_restores_them(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::annotations::COLORS;
+        let (_dir, view, cx) = mount(cx);
+        view.update_in(cx, |v, w, cx| {
+            let data = r#"{"drawings":[],"markup":[
+                {"page":1,"style":{"highlight":16768317},"rects":[],
+                 "legacy":{"startItem":0,"startOffset":0,"endItem":0,"endOffset":4}},
+                {"page":12,"style":{"highlight":16768317},"rects":[],
+                 "legacy":{"startItem":0,"startOffset":0,"endItem":0,"endOffset":4}},
+                {"page":24,"style":{"highlight":16768317},"rects":[],
+                 "legacy":{"startItem":0,"startOffset":0,"endItem":0,"endOffset":4}}
+            ]}"#;
+            imported_marks(v, data);
+            v.sync(w, cx);
+            v.selection = Some(Selection {
+                start: (24, 1),
+                end: (1, 2),
+            });
+        });
+        cx.simulate_keystrokes("shift-b");
+        wait(&view, cx, "recolor across pages", |v| {
+            v.histories.values().all(|h| !h.saving())
+        });
+        view.update_in(cx, |v, w, cx| {
+            let marks = v.edits().unwrap().markup();
+            assert_eq!(marks.len(), 26);
+            assert_eq!(marks[0].range, Some(0..2));
+            assert_eq!(marks[24].range, Some(2..4));
+            assert_eq!(
+                marks
+                    .iter()
+                    .filter(|m| m.style == Style::Highlight(COLORS[2]))
+                    .count(),
+                24
+            );
+            assert!(!v.tab().text.contains_key(&24));
+            v.command("undo", w, cx);
+            let marks = v.edits().unwrap().markup();
+            assert_eq!(marks.len(), 3);
+            assert!(marks.iter().all(|m| m.legacy.is_some()));
+            v.command("redo", w, cx);
+            assert_eq!(v.edits().unwrap().markup().len(), 26);
+        });
     }
 
     #[gpui::test]

@@ -18,7 +18,7 @@ use async_channel::{Receiver, Sender};
 use mupdf::{Font, FontHints, FontLoader, pdf::PdfDocument};
 use same_file::Handle;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -73,7 +73,7 @@ fn open_document(path: &Path) -> Result<PdfDocument> {
 
 #[derive(Debug)]
 pub enum MarkupResult {
-    Add(Vec<Markup>),
+    Add(Vec<Markup>, HashMap<usize, PageText>),
     Remove(Removal),
 }
 
@@ -195,7 +195,7 @@ impl Engine {
             id,
             start,
             end,
-            Output::Markup(style, Vec::new()),
+            Output::Markup(style, Vec::new(), HashMap::new()),
         ));
         let _ = self.wake.try_send(());
     }
@@ -204,9 +204,7 @@ impl Engine {
     /// marks there need their PDF.js offsets even when neither end is cached.
     pub fn remove_markup(&self, id: u64, start: (usize, usize), end: (usize, usize)) {
         let mut pending = self.pending.lock().unwrap();
-        let (first, last) = (start.0.min(end.0), start.0.max(end.0));
-        let legacy = [first, last].map(|p| pending.legacy_pages.contains(&p));
-        let output = Output::Remove(legacy, Removal::new(first, last));
+        let output = Output::Remove(Removal::new(start.0.min(end.0), start.0.max(end.0)));
         pending.markup = Some(Selection::new(id, start, end, output));
         let _ = self.wake.try_send(());
     }
@@ -356,13 +354,14 @@ impl Worker {
             // behind an entire document's worth of extraction.
             for job in [&mut copy, &mut markup] {
                 let Some(active) = job else { continue };
-                {
+                let legacy = {
                     let pending = self.pending.lock().unwrap();
                     if pending.superseded(active) {
                         continue;
                     }
-                }
-                let step = active.step(&document, pages.len());
+                    pending.legacy_pages.contains(&active.next.0)
+                };
+                let step = active.step(&document, pages.len(), legacy);
                 if !matches!(step, Ok(false)) && !self.pending.lock().unwrap().superseded(active) {
                     self.post(job.take().unwrap().finish(step))?;
                 }

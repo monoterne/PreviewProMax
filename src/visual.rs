@@ -227,9 +227,13 @@ impl Capture {
             .find(|&x| self.pixel(&selected, [x as f32, 24.]) == red)
             .expect("toolbar color preview") as f32
             + 38.;
-        for offset in [218., 171., 124., 77.] {
+        for offset in [218., 171., 124.] {
             assert_eq!(self.pixel(&selected, [right - offset, 85.]), red);
         }
+        assert_eq!(
+            self.pixel(&selected, [right - 77., 85.]),
+            crate::annotations::highlight_color(red)
+        );
         assert_ne!(self.pixel(&selected, [right - 30., 85.]), red);
         self.command("highlighter")?;
         self.capture("markup")?;
@@ -301,6 +305,87 @@ fn viewer() -> Result<()> {
                     capture.panels(root.path())?;
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn text_fills_keep_the_ink_crisp_on_both_papers() -> Result<()> {
+    use crate::{
+        annotations::{COLORS, highlight_color},
+        viewer::Selection,
+    };
+    fs::create_dir_all(".tmp/visual")?;
+    for (width, scale, dark) in [(760, 2, false), (1320, 1, true)] {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("1.pdf"), smoke::PDF)?;
+        let mut capture = Capture::open(dir.path(), width, scale, dark)?;
+        capture.wait(|v| v.tab().text.contains_key(&1))?;
+        let select = |capture: &mut Capture, line| {
+            capture.window.update(&mut capture.app, |v, _, cx| {
+                let text = &v.tab().text[&1];
+                let start = text.glyphs.partition_point(|g| g.line < line);
+                let end = text.glyphs.partition_point(|g| g.line <= line);
+                let rect = text.rects(start..end)[0];
+                v.selection = Some(Selection {
+                    start: (1, start),
+                    end: (1, end - 1),
+                });
+                cx.notify();
+                rect
+            })
+        };
+        let check = |capture: &mut Capture,
+                     frame: &RgbaImage,
+                     rect: [f32; 4],
+                     background: u32,
+                     foreground: u32|
+         -> Result<()> {
+            let [left, top] = capture.page_point(1, [rect[0], rect[1]])?;
+            let [right, bottom] = capture.page_point(1, [rect[2], rect[3]])?;
+            let mut ink = 0;
+            let mut paper = 0;
+            let px = |x: f32| (x * scale as f32).round() as u32;
+            for y in px(top) + 1..px(bottom) - 1 {
+                for x in px(left) + 1..px(right) - 1 {
+                    let [r, g, b, _] = frame[(x, y)].0;
+                    let color = u32::from_be_bytes([0, r, g, b]);
+                    ink += usize::from(color == foreground);
+                    paper += usize::from(color == background);
+                }
+            }
+            assert!(
+                ink > 5 && paper > 100,
+                "dark={dark}, ink={ink}, paper={paper}"
+            );
+            Ok(())
+        };
+        let first = select(&mut capture, 0)?;
+        let frame = capture.capture("selection")?;
+        check(
+            &mut capture,
+            &frame,
+            first,
+            if dark { 0x2458a6 } else { 0x9acaff },
+            if dark { 0xffffff } else { 0 },
+        )?;
+        let mut samples = Vec::new();
+        for (line, swatch) in [3, 1, 2, 4, 0, 5, 6].into_iter().enumerate() {
+            let rect = select(&mut capture, line)?;
+            capture.command("highlighter")?;
+            capture.command(crate::controls::SWATCHES[swatch])?;
+            samples.push((rect, swatch));
+        }
+        let frame = capture.capture("highlight")?;
+        for (rect, swatch) in samples {
+            check(
+                &mut capture,
+                &frame,
+                rect,
+                highlight_color(COLORS[swatch]),
+                if swatch == 5 { 0xffffff } else { 0 },
+            )?;
         }
     }
     Ok(())

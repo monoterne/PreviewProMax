@@ -279,10 +279,17 @@ fn dark_pages_and_thumbnails_keep_image_colors_at_all_rotations() {
             assert_eq!(raster.text.is_none(), thumbnail);
             assert_eq!(raster.height, if rotation % 180 == 0 { 792 } else { 316 });
             let middle = ((raster.height / 2 * raster.width + raster.width / 2) * 4) as usize;
-            assert_eq!(raster.light[..4], [255; 4]);
+            assert_eq!(raster.light[..4], if thumbnail { [255; 4] } else { [0; 4] });
             assert_eq!(raster.light[middle..middle + 4], [0, 0, 255, 255]);
             let dark = raster.dark.unwrap();
-            assert_eq!(dark[..4], [40, 36, 35, 255]);
+            assert_eq!(
+                dark[..4],
+                if thumbnail {
+                    [40, 36, 35, 255]
+                } else {
+                    [255, 255, 255, 0]
+                }
+            );
             dark[middle..middle + 4].to_vec()
         };
         let red = [0, 0, 255, 255];
@@ -339,9 +346,17 @@ fn check_image_colors(pdf: String, probes: &[(u32, u32, bool)]) {
         for &(x, y, photo) in probes {
             let i = ((y * raster.height / 16 * width + x * width / 16) * 4) as usize;
             let red = [0, 0, 255, 255];
-            let paper = [40, 36, 35, 255];
-            assert_eq!(raster.light[i..i + 4], if photo { red } else { [255; 4] });
-            assert_eq!(dark[i..i + 4], if photo { red } else { paper });
+            let light_paper = if thumbnail { [255; 4] } else { [0; 4] };
+            let dark_paper = if thumbnail {
+                [40, 36, 35, 255]
+            } else {
+                [255, 255, 255, 0]
+            };
+            assert_eq!(
+                raster.light[i..i + 4],
+                if photo { red } else { light_paper }
+            );
+            assert_eq!(dark[i..i + 4], if photo { red } else { dark_paper });
         }
     }
 }
@@ -1117,7 +1132,7 @@ fn background_tabs_finish_edits_while_find_stays_paused() {
     engine.password("reader".into());
     opened(&events);
     assert!(
-        matches!(next(&events), Event::Markup(1, MarkupResult::Add(marks)) if marks.len() == 24)
+        matches!(next(&events), Event::Markup(1, MarkupResult::Add(marks, _)) if marks.len() == 24)
     );
     assert!(events.is_empty());
     engine.pause(false);
@@ -1130,7 +1145,7 @@ fn markup_returns_all_selected_pages_together_without_rendering() {
     opened(&events);
     let style = Style::Highlight(0xff87b9);
     engine.markup(1, (24, usize::MAX), (1, 0), style);
-    let Event::Markup(1, MarkupResult::Add(marks)) = next(&events) else {
+    let Event::Markup(1, MarkupResult::Add(marks, _)) = next(&events) else {
         panic!("Markup failed")
     };
     assert_eq!(marks.len(), 24);
@@ -1141,7 +1156,7 @@ fn markup_returns_all_selected_pages_together_without_rendering() {
         assert_eq!(mark.range.as_ref().unwrap().start, 0);
     }
     engine.markup(2, (1, 6), (2, 5), Style::Underline);
-    let Event::Markup(2, MarkupResult::Add(partial)) = next(&events) else {
+    let Event::Markup(2, MarkupResult::Add(partial, _)) = next(&events) else {
         panic!("Partial markup failed")
     };
     assert_eq!(partial.len(), 2);

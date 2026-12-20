@@ -1,13 +1,14 @@
-//! Composite page-local overlays after the paper raster. Page rotation applies
+//! Composite highlights, PDF ink and drawings in page space. Rotation applies
 //! to geometry only. Stroke widths remain in logical display pixels.
 use crate::{
-    annotations::{Annotations, Drawing, Shape, Style},
+    annotations::{Annotations, COLORS, Drawing, Shape, Style, highlight_color},
     layout::rotate,
-    pdf::Hit,
+    pdf::{Hit, PageText},
+    viewer::PageImages,
 };
 use gpui::{
-    Bounds, ContentMask, IntoElement, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Point,
-    StrokeOptions, Styled, Window, canvas, fill, point, px, rgb, rgba, size,
+    Bounds, ContentMask, CursorStyle, HitboxBehavior, IntoElement, LineCap, LineJoin, PathBuilder,
+    PathStyle, Pixels, Point, StrokeOptions, Styled, Window, canvas, fill, point, px, rgb, size,
 };
 
 #[derive(Clone, Copy)]
@@ -100,79 +101,153 @@ impl Paper {
     }
 }
 
-pub fn overlay(
-    page: usize,
-    rotation: u16,
-    annotations: Option<&Annotations>,
-    stroke: Option<&Drawing>,
-    selection: &[[f32; 4]],
-    hits: &[Hit],
-    selected: Option<usize>,
-) -> impl IntoElement + use<> {
-    // Capture only this page's geometry, without cloning search snippets or
-    // retaining any part of the full text layer in the paint callback.
-    let mut marks = Vec::new();
-    if let Some(annotations) = annotations {
-        for mark in annotations.markup().iter().filter(|m| m.page == page) {
-            marks.extend(mark.rects.iter().enumerate().map(|(i, r)| {
-                (
-                    *r,
-                    mark.style,
-                    mark.directions.get(i).copied().unwrap_or_default(),
-                )
-            }));
-        }
-    }
-    let mut shades = Vec::new();
-    let start = hits.partition_point(|h| h.page < page);
-    for (index, hit) in hits
-        .iter()
-        .enumerate()
-        .skip(start)
-        .take_while(|(_, h)| h.page == page)
-    {
-        let color = if selected == Some(index) {
-            0xff9d00d9
-        } else {
-            0xffc13980
-        };
-        shades.extend(hit.rects.iter().map(|r| (*r, color)));
-    }
-    shades.extend(selection.iter().map(|r| (*r, 0x2f6feb59)));
-    let drawings: Vec<_> = annotations
-        .into_iter()
-        .flat_map(Annotations::drawings)
-        .chain(stroke)
-        .filter(|d| d.page == page)
-        .cloned()
-        .collect();
-
+pub fn text_cursor(text: &PageText, rotation: u16) -> impl IntoElement + use<> {
+    let lines = text.rects(0..text.glyphs.len());
     canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
+        move |bounds, window, _| {
             let paper = Paper { bounds, rotation };
-            window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                for (rect, style, direction) in marks {
-                    let rect = paper.rect(rect);
-                    window.paint_quad(match style {
-                        Style::Highlight(rgb) => fill(rect, rgba((rgb << 8) | 0x8c)),
-                        Style::Underline => fill(paper.line(rect, direction, true), rgb(0xe98b28)),
-                        Style::Strike => fill(paper.line(rect, direction, false), rgb(0xdf6464)),
-                    });
+            let visible = window.content_mask().bounds;
+            lines
+                .into_iter()
+                .map(|line| paper.rect(line).intersect(&visible))
+                .filter(|rect| !rect.is_empty())
+                .map(|rect| window.insert_hitbox(rect, HitboxBehavior::Normal))
+                .collect::<Vec<_>>()
+        },
+        |_, lines, window, _| {
+            for line in lines {
+                window.set_cursor_style(CursorStyle::IBeam, &line);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+}
+
+pub struct PageContent<'a> {
+    pub page: usize,
+    pub rotation: u16,
+    pub dark: bool,
+    pub image: &'a PageImages,
+    pub annotations: Option<&'a Annotations>,
+    pub stroke: Option<&'a Drawing>,
+    pub selection: &'a [[f32; 4]],
+    pub hits: &'a [Hit],
+    pub selected: Option<usize>,
+}
+
+impl PageContent<'_> {
+    pub fn render(self) -> impl IntoElement + use<> {
+        let Self {
+            page,
+            rotation,
+            dark,
+            image,
+            annotations,
+            stroke,
+            selection,
+            hits,
+            selected,
+        } = self;
+        // Hold only this page's geometry and shared textures for the paint callback.
+        let image = image.clone();
+        let mut fills = Vec::new();
+        let mut lines = Vec::new();
+        if let Some(annotations) = annotations {
+            for mark in annotations.markup().iter().filter(|m| m.page == page) {
+                for (i, &rect) in mark.rects.iter().enumerate() {
+                    match mark.style {
+                        Style::Highlight(color) => {
+                            fills.push((rect, highlight_color(color), color == COLORS[5]))
+                        }
+                        Style::Underline | Style::Strike => lines.push((
+                            rect,
+                            mark.directions.get(i).copied().unwrap_or_default(),
+                            mark.style == Style::Underline,
+                        )),
+                    }
                 }
-                for (rect, color) in shades {
-                    window.paint_quad(fill(paper.rect(rect), rgba(color)));
+            }
+        }
+        let start = hits.partition_point(|h| h.page < page);
+        for (index, hit) in hits
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take_while(|(_, h)| h.page == page)
+        {
+            let color = if selected == Some(index) {
+                0xffab32
+            } else {
+                0xffdf8c
+            };
+            fills.extend(hit.rects.iter().map(|r| (*r, color, false)));
+        }
+        let blue = if dark { 0x2458a6 } else { 0x9acaff };
+        fills.extend(selection.iter().map(|r| (*r, blue, dark)));
+        let drawings: Vec<_> = annotations
+            .into_iter()
+            .flat_map(Annotations::drawings)
+            .chain(stroke)
+            .filter(|d| d.page == page)
+            .cloned()
+            .collect();
+
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let paper = Paper { bounds, rotation };
+                let ink = |window: &mut Window, white| {
+                    if let Err(error) = window.paint_image(
+                        bounds,
+                        bounds,
+                        Default::default(),
+                        image.paper(white),
+                        0,
+                        false,
+                    ) {
+                        eprintln!("Unable to paint PDF image: {error}");
+                    }
+                };
+                // Paint the background before the ink. Where the fill needs a
+                // different ink color, clip the other presentation of the same
+                // raster to the line, keeping its subpixel alignment unchanged.
+                // Allow a physical pixel for ascenders and overhanging glyphs
+                // that reach the very edge of MuPDF's character boxes.
+                let inset = px(1. / window.scale_factor());
+                let background = |rect| paper.rect(rect).dilate(inset);
+                let split = fills
+                    .iter()
+                    .position(|&(_, _, white)| white != dark)
+                    .unwrap_or(fills.len());
+                let (base, contrasting) = fills.split_at(split);
+                for &(rect, color, _) in base {
+                    window.paint_quad(fill(background(rect), rgb(color)));
+                }
+                ink(window, dark);
+                for &(rect, color, white) in contrasting {
+                    let rect = background(rect);
+                    if !window.content_mask().bounds.intersects(&rect) {
+                        continue;
+                    }
+                    window.paint_quad(fill(rect, rgb(color)));
+                    window.with_content_mask(Some(ContentMask { bounds: rect }), |w| ink(w, white));
+                }
+                for (rect, direction, underline) in lines {
+                    let color = if underline { 0xe98b28 } else { 0xdf6464 };
+                    window.paint_quad(fill(
+                        paper.line(paper.rect(rect), direction, underline),
+                        rgb(color),
+                    ));
                 }
                 for drawing in drawings {
                     paper.draw(&drawing, window);
                 }
-            });
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
+            },
+        )
+        .size_full()
+    }
 }
 
 #[cfg(test)]

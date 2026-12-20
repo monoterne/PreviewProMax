@@ -4,7 +4,7 @@ mod caption;
 pub(crate) mod prompt;
 
 use crate::{
-    annotations::{COLORS, Shape},
+    annotations::{COLORS, Shape, highlight_color},
     controls::{SWATCHES, WIDTHS},
     i18n::{plural, tr},
     icons::icon,
@@ -671,7 +671,13 @@ impl Viewer {
             .border_1()
             .border_color(rgb(t.strong))
             .justify_center()
-            .bg(rgb(self.color.unwrap_or(t.panel)))
+            .bg(rgb(self.color.map_or(t.panel, |color| {
+                if self.tool.is_none() && matches!(self.popup, None | Some(Popup::Markup)) {
+                    highlight_color(color)
+                } else {
+                    color
+                }
+            })))
             .when(self.color.is_none(), |el| {
                 el.shadow(t.control_shadow())
                     .border_color(rgb(t.border))
@@ -1175,6 +1181,11 @@ impl Viewer {
             if let Some(color) = self.color
                 && name != "eraser"
             {
+                let color = if name == "highlighter" {
+                    highlight_color(color)
+                } else {
+                    color
+                };
                 dot = dot.bg(rgb(color)).border_1().border_color(rgb(t.muted));
             }
             tools = tools.child(
@@ -1273,7 +1284,11 @@ impl Viewer {
                             .aria_toggled((self.color == Some(color)).into())
                             .size(px(24.))
                             .rounded_full()
-                            .bg(rgb(color))
+                            .bg(rgb(if markup {
+                                highlight_color(color)
+                            } else {
+                                color
+                            }))
                             .border_color(rgb(t.strong))
                             .when(self.color == Some(color), |el| {
                                 let ring = div()

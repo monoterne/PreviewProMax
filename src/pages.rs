@@ -7,7 +7,7 @@ use crate::{
     chrome::Theme,
     i18n::tr,
     layout::{Rect, ScrollChange, ZoomAnchor, rotate},
-    overlay::overlay,
+    overlay::{PageContent, text_cursor},
     pdf::{RenderKey, Target},
     sidebar,
     viewer::{Operation, PageImages, Selection, Tab, Tool, Viewer},
@@ -192,7 +192,7 @@ impl Tab {
     }
 }
 
-// MuPDF fills every page with opaque pixels. A gap gets the shadows of
+// Each page paints its own paper. A gap gets the shadows of
 // both adjoining pages, while each side margin gets only its own shadow.
 fn paint_margins(view: Bounds<Pixels>, pages: &[Bounds<Pixels>], theme: Theme, w: &mut Window) {
     let shadows = theme.page_shadow();
@@ -512,6 +512,7 @@ impl Viewer {
         let pinch = w.use_keyed_state(("pinch", t.id as usize), cx, |_, _| None::<ZoomAnchor>);
         let drag = cx.listener(|v, e: &MouseMoveEvent, w, cx| v.drag(e.position, w, cx));
         let release = cx.listener(Self::finish_drag);
+        let selecting = self.selecting.is_some();
         // Use GPUI's final, pixel-aligned rectangles for the background too.
         let paper = Rc::new(Cell::new(Vec::new()));
         let measured = paper.clone();
@@ -551,6 +552,9 @@ impl Viewer {
                     |_, _, _| (),
                     move |bounds, _, w, _| {
                         paint_margins(bounds, &paper.take(), theme, w);
+                        if selecting {
+                            w.set_window_cursor_style(CursorStyle::IBeam);
+                        }
                         w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
                             if phase.capture() && e.dragging() {
                                 drag(e, w, cx);
@@ -620,9 +624,7 @@ impl Viewer {
                 .w(px(p.w))
                 .h(px(p.h))
                 .overflow_hidden()
-                .when(displayed.image.is_none(), |page| {
-                    page.bg(PageImages::background(dark))
-                })
+                .bg(PageImages::background(dark))
                 .when(!t.holding, |page| {
                     let frame = self.page_frame(n, w);
                     page.on_mouse_down(
@@ -631,7 +633,26 @@ impl Viewer {
                     )
                 });
             if let Some(image) = &displayed.image {
-                page = page.child(image.render(dark, ObjectFit::Fill));
+                page = page.child(
+                    PageContent {
+                        page: n,
+                        rotation: displayed.rotation,
+                        dark,
+                        image,
+                        annotations: self.edits(),
+                        stroke: self.stroke.as_ref().map(|s| &s.drawing),
+                        selection: &displayed.selection,
+                        hits: &t.hits,
+                        selected: displayed.selected,
+                    }
+                    .render(),
+                );
+                if !t.holding
+                    && self.tool.is_none()
+                    && let Some(text) = t.text.get(&n)
+                {
+                    page = page.child(text_cursor(text, displayed.rotation));
+                }
             } else if t.failed.iter().any(|k| k.page == n && !k.thumbnail) {
                 page = page.child(tr("unableToRenderPage"));
             }
@@ -680,15 +701,7 @@ impl Viewer {
                     );
                 }
             }
-            sheets = sheets.child(page.child(overlay(
-                n,
-                displayed.rotation,
-                self.edits(),
-                self.stroke.as_ref().map(|s| &s.drawing),
-                &displayed.selection,
-                &t.hits,
-                displayed.selected,
-            )));
+            sheets = sheets.child(page);
             container = container.child(
                 div()
                     .absolute()

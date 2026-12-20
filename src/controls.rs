@@ -1,5 +1,5 @@
 use crate::{
-    annotations::{COLORS, Markup, Shape, Style},
+    annotations::{COLORS, Shape, Style},
     i18n::tr,
     sidebar,
     storage::SavedWindow,
@@ -156,18 +156,11 @@ impl Viewer {
             w.focus(&self.tools_button, cx);
         }
         let tab = self.tab();
-        let page = sel.start.0;
         if style.is_none()
             && sel.start == (1, 0)
             && sel.end == (tab.info.as_ref().unwrap().pages.len(), usize::MAX)
         {
             self.edit(Operation::Clear, w, cx);
-        } else if page == sel.end.0
-            && let Some(text) = tab.text.get(&page)
-            && let Some(range) = sel.range(page, text.glyphs.len())
-        {
-            let item = Markup::from_text(page, style.unwrap_or_default(), text, range);
-            self.edit(Operation::Mark(vec![item], style.is_none()), w, cx);
         } else {
             self.edit(Operation::Resolve(sel, style), w, cx);
         }

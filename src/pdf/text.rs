@@ -3,7 +3,7 @@ use crate::annotations::{Markup, Removal, Style};
 use anyhow::Result;
 use mupdf::{Page, Point, Quad, Rect, TextCharFlags, TextPageFlags, pdf::PdfDocument};
 use regex::Regex;
-use std::{ops::Range, sync::LazyLock};
+use std::{collections::HashMap, ops::Range, sync::LazyLock};
 use unicode_normalization::{
     UnicodeNormalization,
     char::{decompose_compatible, is_combining_mark},
@@ -536,14 +536,14 @@ impl Search {
 
 pub(super) enum Output {
     Copy(String),
-    Markup(Style, Vec<Markup>),
-    Remove([bool; 2], Removal),
+    Markup(Style, Vec<Markup>, HashMap<usize, PageText>),
+    Remove(Removal),
 }
 
 pub(super) struct Selection {
     id: u64,
     pub output: Output,
-    next: (usize, usize),
+    pub(super) next: (usize, usize),
     end: (usize, usize),
 }
 
@@ -557,11 +557,19 @@ impl Selection {
         }
     }
 
-    pub fn step(&mut self, document: &PdfDocument, page_count: usize) -> Result<bool> {
+    pub fn step(
+        &mut self,
+        document: &PdfDocument,
+        page_count: usize,
+        imported: bool,
+    ) -> Result<bool> {
         let (page, start) = self.next;
         anyhow::ensure!(page > 0 && self.end.0 <= page_count, "Invalid page range");
         let last = page == self.end.0;
-        let legacy = matches!(&self.output, Output::Remove(legacy, _) if legacy[usize::from(last)]);
+        let legacy = imported
+            && (matches!(self.output, Output::Remove(_))
+                || ((start > 0 || last)
+                    && matches!(self.output, Output::Markup(Style::Highlight(_), ..))));
         let text = PageText::read(&document.load_page((page - 1) as i32)?, legacy)?;
         let end = if last {
             self.end.1.saturating_add(1).min(text.glyphs.len())
@@ -570,7 +578,7 @@ impl Selection {
         };
         self.next = (page + 1, 0);
         match &mut self.output {
-            Output::Remove(_, removal) => {
+            Output::Remove(removal) => {
                 removal.endpoint(page, text, start..end);
                 self.next = (self.end.0, 0);
             }
@@ -581,10 +589,16 @@ impl Selection {
                 }
                 value.push_str(&text.copy(start..end));
             }
-            Output::Markup(style, marks) => {
+            Output::Markup(style, marks, partial) => {
                 let mark = Markup::from_text(page, *style, &text, start..end);
                 if !mark.rects.is_empty() {
                     marks.push(mark);
+                    // Only the two partial ends can split an existing highlight.
+                    if matches!(style, Style::Highlight(_))
+                        && (start > 0 || end < text.glyphs.len())
+                    {
+                        partial.insert(page, text);
+                    }
                 }
             }
         }
@@ -594,8 +608,10 @@ impl Selection {
     pub fn finish(self, result: Result<bool>) -> Event {
         match (self.output, result) {
             (Output::Copy(value), Ok(_)) => Event::Copied(self.id, value),
-            (Output::Markup(_, marks), Ok(_)) => Event::Markup(self.id, MarkupResult::Add(marks)),
-            (Output::Remove(_, removal), Ok(_)) => {
+            (Output::Markup(_, marks, partial), Ok(_)) => {
+                Event::Markup(self.id, MarkupResult::Add(marks, partial))
+            }
+            (Output::Remove(removal), Ok(_)) => {
                 Event::Markup(self.id, MarkupResult::Remove(removal))
             }
             (Output::Copy(_), Err(error)) => Event::CopyFailed(self.id, error.to_string()),

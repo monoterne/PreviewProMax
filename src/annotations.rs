@@ -6,12 +6,28 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ops::Range;
 
 pub const COLORS: [u32; 7] = [
     0xe24b46, 0x23834b, 0x2672d9, 0xd8a600, 0xdf6399, 0x252525, 0xffffff,
 ];
+
+// Keep the saved swatch IDs shared with drawing tools. Both generations of
+// highlighter colors get the same bright paper fills without changing ink.
+pub fn highlight_color(color: u32) -> u32 {
+    match color {
+        0xe24b46 => 0xff615b,
+        0x23834b | 0x6ed78f => 0x46f584,
+        0x2672d9 | 0x69b4ff => 0x51c4ff,
+        0xd8a600 | 0xffdd3d => 0xffed28,
+        0xdf6399 | 0xff87b9 => 0xff70bc,
+        0x252525 => 0x101114,
+        0xffffff => 0xeff2fa,
+        _ => color,
+    }
+}
+
 const HISTORY_LIMIT: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +171,78 @@ impl Markup {
     }
 }
 
+/// A page's pending highlights. Only marks from before this edit have indices.
+#[derive(Default)]
+struct Highlights {
+    current: Vec<(Option<usize>, Markup)>,
+    incoming: Vec<Markup>,
+}
+
+impl Highlights {
+    fn replace(
+        &mut self,
+        item: Markup,
+        text: Option<&PageText>,
+        removed: &mut Vec<(usize, Markup)>,
+    ) -> Result<()> {
+        let overlaps: Vec<_> = self
+            .current
+            .extract_if(.., |(_, old)| {
+                old.overlaps(&item)
+                    || (text.is_none() && old.legacy.is_some() && old.range.is_none())
+            })
+            .collect();
+
+        let same_fill = |old: &Markup| match (old.style, item.style) {
+            (Style::Highlight(a), Style::Highlight(b)) => highlight_color(a) == highlight_color(b),
+            _ => false,
+        };
+        // Extending a highlight with its own swatch produces one continuous
+        // run. Repeating the swatch inside it leaves the undo stack untouched.
+        if let [(_, old)] = overlaps.as_slice()
+            && same_fill(old)
+            && match (&old.range, &item.range) {
+                (Some(a), Some(b)) => a.start <= b.start && a.end >= b.end,
+                _ => old.rects == item.rects,
+            }
+        {
+            self.current.extend(overlaps);
+            return Ok(());
+        }
+        let mut range = item.range.clone();
+        let fragment = |style, range| -> Result<Markup> {
+            let text = text.context("missing text for partial highlight")?;
+            Ok(Markup::from_text(item.page, style, text, range))
+        };
+        for (index, old) in overlaps {
+            if let (Some(r), Some(selection)) = (&old.range, &mut range) {
+                if same_fill(&old) {
+                    selection.start = selection.start.min(r.start);
+                    selection.end = selection.end.max(r.end);
+                } else {
+                    for tail in [r.start..selection.start, selection.end..r.end] {
+                        if !tail.is_empty() {
+                            let mark = fragment(old.style, tail)?;
+                            if !mark.rects.is_empty() {
+                                self.current.push((None, mark));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(i) = index {
+                removed.push((i, old));
+            }
+        }
+        let mark = match range {
+            Some(r) if item.range.as_ref() != Some(&r) => fragment(item.style, r)?,
+            _ => item,
+        };
+        self.current.push((None, mark));
+        Ok(())
+    }
+}
+
 /// The interior includes all imported marks, even those without geometry.
 /// Only partial endpoints need glyph comparisons and possibly PDF.js offsets.
 #[derive(Debug)]
@@ -247,36 +335,43 @@ impl Layers {
 
 // Keep only the changed strokes/ranges in history. Indices let undo put an
 // erased stroke back in its original stacking order.
-enum Change {
-    Drawing(usize, Drawing),
-    Markup(Vec<(usize, Markup)>),
-}
-
-struct Edit {
-    adding: bool,
-    change: Change,
+enum Edit {
+    Drawing {
+        index: usize,
+        drawing: Drawing,
+        adding: bool,
+    },
+    Markup {
+        removed: Vec<(usize, Markup)>,
+        added: Vec<Markup>,
+    },
 }
 
 impl Edit {
     fn apply(&self, layers: &mut Layers, undo: bool) {
-        let insert = self.adding != undo;
-        match &self.change {
-            Change::Drawing(i, drawing) => {
-                if insert {
-                    layers.drawings.insert(*i, drawing.clone());
+        match self {
+            Edit::Drawing {
+                index,
+                drawing,
+                adding,
+            } => {
+                if *adding != undo {
+                    layers.drawings.insert(*index, drawing.clone());
                 } else {
-                    layers.drawings.remove(*i);
+                    layers.drawings.remove(*index);
                 }
             }
-            Change::Markup(items) => {
-                if insert {
-                    for (i, mark) in items {
+            Edit::Markup { removed, added } => {
+                if undo {
+                    layers.markup.truncate(layers.markup.len() - added.len());
+                    for (i, mark) in removed {
                         layers.markup.insert(*i, mark.clone());
                     }
                 } else {
-                    for (i, _) in items.iter().rev() {
+                    for (i, _) in removed.iter().rev() {
                         layers.markup.remove(*i);
                     }
+                    layers.markup.extend_from_slice(added);
                 }
             }
         }
@@ -377,7 +472,11 @@ impl Annotations {
             return Ok(false);
         }
         self.sync()?;
-        self.record(true, Change::Drawing(self.drawings().len(), drawing))
+        self.record(Edit::Drawing {
+            index: self.drawings().len(),
+            drawing,
+            adding: true,
+        })
     }
 
     pub fn erase(&mut self, page: usize, point: [f32; 2], page_size: [f32; 2]) -> Result<bool> {
@@ -389,13 +488,24 @@ impl Annotations {
         else {
             return Ok(false);
         };
-        self.record(false, Change::Drawing(i, self.drawings()[i].clone()))
+        self.record(Edit::Drawing {
+            index: i,
+            drawing: self.drawings()[i].clone(),
+            adding: false,
+        })
     }
 
     pub fn mark(&mut self, items: Vec<Markup>) -> Result<bool> {
-        if items.is_empty() {
-            return Ok(false);
-        }
+        self.mark_with_text(items, |_| None)
+    }
+
+    /// The selection worker supplies glyphs for partial pages only. A complete
+    /// page replaces all its highlights, including unresolved imported ones.
+    pub fn mark_with_text<'a>(
+        &mut self,
+        items: Vec<Markup>,
+        partial: impl Fn(usize) -> Option<&'a PageText>,
+    ) -> Result<bool> {
         ensure!(
             items.iter().all(|m| m.page > 0
                 && !m.rects.is_empty()
@@ -403,8 +513,49 @@ impl Annotations {
             "invalid markup"
         );
         self.sync()?;
-        let new = (self.markup().len()..).zip(items).collect();
-        self.record(true, Change::Markup(new))
+        let mut removed = Vec::new();
+        let mut added = Vec::new();
+        let mut pages = BTreeMap::new();
+        for item in items {
+            if matches!(item.style, Style::Highlight(_)) {
+                pages
+                    .entry(item.page)
+                    .or_insert_with(Highlights::default)
+                    .incoming
+                    .push(item);
+            } else {
+                added.push(item);
+            }
+        }
+        // Work only on affected pages. A single undo restores every original
+        // range in its old position, including any imported selection offsets.
+        for (i, old) in self.layers.markup.iter_mut().enumerate() {
+            if matches!(old.style, Style::Highlight(_))
+                && let Some(page) = pages.get_mut(&old.page)
+            {
+                if let Some(text) = partial(old.page) {
+                    old.resolve_legacy(text);
+                }
+                page.current.push((Some(i), old.clone()));
+            }
+        }
+        for (page, mut highlights) in pages {
+            let text = partial(page);
+            for item in std::mem::take(&mut highlights.incoming) {
+                highlights.replace(item, text, &mut removed)?;
+            }
+            added.extend(
+                highlights
+                    .current
+                    .into_iter()
+                    .filter_map(|(i, m)| i.is_none().then_some(m)),
+            );
+        }
+        if added.is_empty() {
+            return Ok(false);
+        }
+        removed.sort_unstable_by_key(|(i, _)| *i);
+        self.record(Edit::Markup { removed, added })
     }
 
     pub fn remove(&mut self, selection: &[Markup]) -> Result<bool> {
@@ -442,7 +593,10 @@ impl Annotations {
         if removed.is_empty() {
             return Ok(false);
         }
-        self.record(false, Change::Markup(removed))
+        self.record(Edit::Markup {
+            removed,
+            added: Vec::new(),
+        })
     }
 
     fn apply(&mut self, edit: &Edit, undo: bool) -> Result<()> {
@@ -462,8 +616,7 @@ impl Annotations {
         Ok(())
     }
 
-    fn record(&mut self, adding: bool, change: Change) -> Result<bool> {
-        let edit = Edit { adding, change };
+    fn record(&mut self, edit: Edit) -> Result<bool> {
         self.apply(&edit, false)?;
         self.redo.clear();
         self.undo.push_back(edit);
@@ -487,9 +640,7 @@ impl Annotations {
         let Some(mut edit) = self.undo.pop_back() else {
             return Ok(false);
         };
-        if !edit.adding
-            && let Change::Markup(removed) = &mut edit.change
-        {
+        if let Edit::Markup { removed, .. } = &mut edit {
             for (_, mark) in removed {
                 if mark.rects.is_empty()
                     && let Some(text) = loaded(mark.page)

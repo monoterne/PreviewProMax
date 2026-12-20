@@ -21,6 +21,62 @@ fn highlight(page: usize, range: Range<usize>) -> Markup {
 }
 
 #[test]
+fn overlapping_highlights_replace_only_the_selected_glyphs_in_one_edit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let storage = Storage::isolated(dir.path().into())?;
+    let mut edits = Annotations::open(&storage, "fills")?;
+    let text = PageText {
+        glyphs: (0..10)
+            .map(|i| {
+                let x = (i % 5) as f32 * 0.1;
+                let y = (i / 5) as f32 * 0.2;
+                crate::pdf::Glyph {
+                    ch: 'a',
+                    line: i / 5,
+                    suppressed: false,
+                    space_before: false,
+                    rect: [x, y, x + 0.1, y + 0.1],
+                }
+            })
+            .collect(),
+        directions: vec![0, 180],
+        ..Default::default()
+    };
+    let yellow = Style::Highlight(COLORS[3]);
+    let pink = Style::Highlight(COLORS[4]);
+    let mark = |style, range| Markup::from_text(1, style, &text, range);
+    let apply = |edits: &mut Annotations, style, range| {
+        edits.mark_with_text(vec![mark(style, range)], |_| Some(&text))
+    };
+    let underline = mark(Style::Underline, 0..10);
+    edits.mark(vec![underline.clone()])?;
+    assert!(apply(&mut edits, yellow, 0..6)?);
+    assert!(apply(&mut edits, yellow, 3..10)?);
+    let original = [underline.clone(), mark(yellow, 0..10)];
+    assert_eq!(edits.markup(), original);
+    assert!(apply(&mut edits, pink, 2..8)?);
+    let split = [
+        underline,
+        mark(yellow, 0..2),
+        mark(yellow, 8..10),
+        mark(pink, 2..8),
+    ];
+    assert_eq!(edits.markup(), split);
+    assert_eq!(Annotations::open(&storage, "fills")?.markup(), split);
+    assert!(edits.undo()?);
+    assert_eq!(edits.markup(), original);
+    let revision = edits.revision;
+    assert!(!apply(&mut edits, yellow, 0..10)?);
+    assert!(!apply(&mut edits, yellow, 3..7)?);
+    assert_eq!(edits.revision, revision);
+    assert!(edits.redo()?);
+    assert_eq!(edits.markup(), split);
+    assert!(apply(&mut edits, pink, 0..10)?);
+    assert_eq!(edits.markup(), [original[0].clone(), mark(pink, 0..10)]);
+    Ok(())
+}
+
+#[test]
 fn edits_in_both_layers_share_a_history_and_preserve_order() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let storage = Storage::isolated(dir.path().into())?;

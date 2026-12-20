@@ -25,6 +25,27 @@ fn hold(cx: &mut VisualTestContext, ticks: usize) {
 }
 
 #[gpui::test]
+fn text_cursor_follows_lines_and_stays_during_a_drag(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    let cursor = |cx: &VisualTestContext| {
+        cx.cx
+            .read(|app| app.debug_state()["windows"][0]["cursor_style"].clone())
+    };
+    let start = view.read_with(cx, |v, _| first_glyph(v));
+    let blank = start + point(px(320.), px(0.));
+    cx.simulate_mouse_move(start, None, Modifiers::none());
+    assert_eq!(cursor(cx), "IBeam");
+    cx.simulate_mouse_down(start, Left, Modifiers::none());
+    cx.simulate_mouse_move(blank, Left, Modifiers::none());
+    assert_eq!(cursor(cx), "IBeam");
+    cx.simulate_mouse_up(blank, Left, Modifiers::none());
+    assert_ne!(cursor(cx), "IBeam");
+    cx.simulate_keystrokes("p 1");
+    cx.simulate_mouse_move(start, None, Modifiers::none());
+    assert_ne!(cursor(cx), "IBeam");
+}
+
+#[gpui::test]
 fn drawing_tracks_moves_and_release_over_the_sidebar(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
     cx.simulate_keystrokes("r 1");
