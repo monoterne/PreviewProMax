@@ -19,6 +19,7 @@ public static class ViewerFrame {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] static extern bool SystemParametersInfoW(uint action, uint param, out Rect rect, uint flags);
     [DllImport("user32.dll")] static extern bool MoveWindow(IntPtr window, int x, int y, int width, int height, bool repaint);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
 
@@ -55,7 +56,16 @@ public static class ViewerFrame {
     public static void Move(IntPtr window) {
         IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
         try {
-            if (!MoveWindow(window, 90, 100, 900, 640, true)) throw new Exception("MoveWindow failed");
+            // Restore clamps the client area to the desktop above the taskbar.
+            // Keep the whole test window inside it, even with a hidden title bar.
+            const uint SPI_GETWORKAREA = 0x0030;
+            Rect work;
+            if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, out work, 0)) throw new Exception("Cannot read desktop work area");
+            const int inset = 32;
+            int width = Math.Min(900, work.Right - work.Left - 2 * inset);
+            int height = Math.Min(640, work.Bottom - work.Top - 2 * inset);
+            Console.WriteLine($"Desktop work area: {work.Left} {work.Top} {work.Right} {work.Bottom}");
+            if (!MoveWindow(window, work.Left + inset, work.Top + inset, width, height, true)) throw new Exception("MoveWindow failed");
         } finally { SetThreadDpiAwarenessContext(previous); }
     }
 }
