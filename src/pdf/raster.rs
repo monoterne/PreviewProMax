@@ -58,13 +58,12 @@ fn transform(bounds: Rect, key: RenderKey) -> Result<(Matrix, u32, u32)> {
     Ok((ctm, width, height))
 }
 
-// Replay clips on the mask's own draw device. Replace each photo with its
-// transformed unit square so MuPDF clips it without decoding it a second time.
+// Replay clips on the mask's draw device. A solid image uses MuPDF's image
+// grid fitting and lets us measure coverage without decoding the photo again.
 struct ImageMask {
     draw: Device,
     pixels: Pixmap,
-    gray: Colorspace,
-    square: Path,
+    white: Image,
 }
 
 impl ImageMask {
@@ -73,13 +72,12 @@ impl ImageMask {
         let mut pixels = Pixmap::new_with_w_h(&gray, width as i32, height as i32, false)?;
         pixels.clear_with(0)?;
         let draw = Device::from_pixmap(&pixels)?;
-        let mut square = Path::new()?;
-        square.rect(0., 0., 1., 1.)?;
+        let mut white = Pixmap::new_with_w_h(&gray, 1, 1, false)?;
+        white.clear_with(255)?;
         Ok(Self {
             draw,
             pixels,
-            gray,
-            square,
+            white: Image::from_pixmap(&white)?,
         })
     }
 }
@@ -110,10 +108,7 @@ impl NativeDevice for Images {
     fn fill_image(&mut self, _: &Image, matrix: Matrix, alpha: f32, cp: ColorParams) {
         if alpha > 0. {
             self.painted = true;
-            self.paint(|m| {
-                m.draw
-                    .fill_path(&m.square, false, &matrix, &m.gray, &[1.], 1., cp)
-            });
+            self.paint(|m| m.draw.fill_image(&m.white, &matrix, alpha, cp));
         }
     }
 
@@ -192,7 +187,12 @@ fn image_mask(list: &DisplayList, ctm: &Matrix, width: u32, height: u32) -> Resu
 fn paper_ink(light: &mut [u8], dark: &mut [u8], mask: Option<&[u8]>, thumbnail: bool) {
     let light = light.as_chunks_mut::<4>().0;
     for (index, pixel) in dark.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        if mask.is_some_and(|mask| mask[index] != 0) {
+        let image_coverage = mask.map_or(0, |mask| mask[index]);
+        if image_coverage == 255 {
+            continue;
+        }
+        if image_coverage != 0 {
+            *pixel = blend_image_edge(*pixel, image_coverage, thumbnail);
             continue;
         }
         // Separate neutral ink from white paper, including antialiased edges.
@@ -220,22 +220,53 @@ fn paper_ink(light: &mut [u8], dark: &mut [u8], mask: Option<&[u8]>, thumbnail: 
 
         // Invert, hue-rotate, brighten, then screen over #232428. Factor out
         // the largest channel's coverage to retain the same color on dark paper.
-        let [b, g, r] = [b, g, r].map(|v| f32::from(255 - v));
-        let sum = 0.426 * r + 1.43 * g + 0.144 * b;
-        let coverage = |v: f32| ((sum - v) * 1.15).clamp(0., 255.);
+        let coverage = inverted_ink([b, g, r].map(|v| 255 - v), 255);
         let alpha = if thumbnail {
             255.
         } else {
-            coverage(b.min(g).min(r)).ceil().max(1.)
+            coverage[0].max(coverage[1]).max(coverage[2]).ceil().max(1.)
         };
-        let channel = |v, bg: f32| (bg + coverage(v) * ((255. - bg) / alpha)).round() as u8;
+        let channel = |v: f32, bg: f32| (bg + v * ((255. - bg) / alpha)).round() as u8;
         *pixel = [
-            channel(b, 40.),
-            channel(g, 36.),
-            channel(r, 35.),
+            channel(coverage[0], 40.),
+            channel(coverage[1], 36.),
+            channel(coverage[2], 35.),
             alpha as u8,
         ];
     }
+}
+
+fn inverted_ink(ink: [u8; 3], limit: u8) -> [f32; 3] {
+    let [b, g, r] = ink.map(f32::from);
+    let sum = 0.426 * r + 1.43 * g + 0.144 * b;
+    [b, g, r].map(|v| ((sum - v) * 1.15).clamp(0., f32::from(limit)))
+}
+
+fn blend_image_edge([b, g, r, _]: [u8; 4], coverage: u8, thumbnail: bool) -> [u8; 4] {
+    // The light render includes white paper in each partially covered pixel.
+    // Subtract that white to recover premultiplied image color. Any additional
+    // darkness is treated as page ink, e.g. a line under a transparent stamp.
+    let uncovered = 255 - coverage;
+    let color = [b, g, r];
+    let image = color.map(|v| f32::from(v.saturating_sub(uncovered)));
+    let ink = inverted_ink(color.map(|v| uncovered.saturating_sub(v)), uncovered);
+    let coverage = f32::from(coverage);
+    let alpha = if thumbnail {
+        255.
+    } else {
+        coverage + ink[0].max(ink[1]).max(ink[2]).ceil()
+    };
+    let channel = |i: usize, paper: f32| {
+        let premultiplied =
+            image[i] + (ink[i] * (255. - paper) + (alpha - coverage) * paper) / 255.;
+        (premultiplied * (255. / alpha)).round() as u8
+    };
+    [
+        channel(0, 40.),
+        channel(1, 36.),
+        channel(2, 35.),
+        alpha as u8,
+    ]
 }
 
 #[test]
@@ -300,7 +331,7 @@ pub(super) fn render(
     let mut light = Vec::with_capacity(bytes);
     let preserved_scan = mask
         .as_ref()
-        .is_some_and(|mask| !mask.samples().contains(&0));
+        .is_some_and(|mask| mask.samples().iter().all(|&coverage| coverage == 255));
     let mut dark = (!preserved_scan).then(|| Vec::with_capacity(bytes));
     let rows = (1_048_576 / width).min(height);
     for y in (0..height).step_by(rows as usize) {

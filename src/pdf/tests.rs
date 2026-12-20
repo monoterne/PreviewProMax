@@ -327,9 +327,66 @@ fn dark_pages_and_thumbnails_preserve_repeated_image_tiles() {
     );
     let stream = "/Pattern cs /Im scn 0 0 612 792 re f";
     check_image_colors(
-        sample_pdf(stream, 0, Some(("Pattern", &pattern))),
+        sample_pdf(stream, 0, Some(("Pattern", &[&pattern]))),
         &[(1, 15, true), (5, 15, true), (5, 11, true), (7, 11, false)],
     );
+}
+
+#[test]
+fn dark_pages_and_thumbnails_blend_translucent_image_edges_over_dark_paper() {
+    let rgb = "ff0000 ff0000 ff0000 ff0000 ffffff>";
+    // Every pixel has coverage, so this also exercises the full-page scan shortcut.
+    let alpha = "20 40 80 ff ff>";
+    let image = format!(
+        "<< /Type /XObject /Subtype /Image /Width 5 /Height 1 /ColorSpace /DeviceRGB
+         /BitsPerComponent 8 /SMask 9 0 R /Filter /ASCIIHexDecode /Length {} >>
+         stream\n{rgb}\nendstream",
+        rgb.len()
+    );
+    let mask = format!(
+        "<< /Type /XObject /Subtype /Image /Width 5 /Height 1 /ColorSpace /DeviceGray
+         /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length {} >>
+         stream\n{alpha}\nendstream",
+        alpha.len()
+    );
+    let pdf = sample_pdf(
+        "q 612 0 0 792 0 0 cm /Im Do Q",
+        0,
+        Some(("XObject", &[&image, &mask])),
+    );
+    let (_dir, engine, events) = open_sample(pdf);
+    for (width, thumbnail) in [(612, false), (128, true)] {
+        let raster = render(
+            &engine,
+            &events,
+            RenderKey {
+                width,
+                thumbnail,
+                ..key(1)
+            },
+        );
+        let dark = raster.dark.expect("a translucent image needs dark paper");
+        for (index, coverage) in [32, 64, 128, 255, 255].into_iter().enumerate() {
+            let x = width as usize * (index * 2 + 1) / 10;
+            let i = (raster.height as usize / 2 * width as usize + x) * 4;
+            let color = if index == 4 { [255; 3] } else { [0, 0, 255] };
+            for (pixels, paper) in [(&raster.light, [255; 3]), (&dark, [40, 36, 35])] {
+                let blend = |fg: u8, coverage: u8, bg: u8| {
+                    (f32::from(fg) * f32::from(coverage)
+                        + f32::from(bg) * (255. - f32::from(coverage)))
+                        / 255.
+                };
+                for channel in 0..3 {
+                    let shown = blend(pixels[i + channel], pixels[i + 3], paper[channel]);
+                    let expected = blend(color[channel], coverage, paper[channel]);
+                    assert!(
+                        (shown - expected).abs() <= 2.,
+                        "thumbnail={thumbnail}, column={index}, channel={channel}: {shown} != {expected}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 // Probe a 16-by-16 grid from the top left at both render sizes.
@@ -550,8 +607,8 @@ fn sample_rotated_pdf(stream: &str, rotation: u16) -> String {
     sample_pdf(stream, rotation, None)
 }
 
-fn sample_pdf(stream: &str, rotation: u16, object: Option<(&str, &str)>) -> String {
-    let resource = object
+fn sample_pdf(stream: &str, rotation: u16, extra: Option<(&str, &[&str])>) -> String {
+    let resource = extra
         .map(|(kind, _)| format!("/{kind} << /Im 8 0 R >> "))
         .unwrap_or_default();
     let mut objects = vec![
@@ -569,8 +626,8 @@ fn sample_pdf(stream: &str, rotation: u16, object: Option<(&str, &str)>) -> Stri
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
             .to_string(),
     ];
-    if let Some((_, object)) = object {
-        objects.push(object.to_string());
+    if let Some((_, extra_objects)) = extra {
+        objects.extend(extra_objects.iter().map(|object| object.to_string()));
     }
     let size = objects.len() + 1;
     let mut data = "%PDF-1.6\n".to_string();
@@ -820,7 +877,7 @@ fn legacy_object_boundaries_require_aligned_text() {
         let stream = format!(
             "BT /F1 10 Tf 40 700 Td (First) Tj ET {draw} 40 655 Td (Second) Tj 0 -45 Td (Third) Tj ET"
         );
-        let text = legacy_text(sample_pdf(&stream, 0, Some(("XObject", image))));
+        let text = legacy_text(sample_pdf(&stream, 0, Some(("XObject", &[image]))));
         assert_eq!(text.legacy_offsets.len(), 4, "{draw}");
         assert_eq!(text.legacy_offsets[1], [None]);
         assert_eq!(text.copy(text.legacy_range(2, 0, 2, 4).unwrap()), "Seco");
@@ -835,7 +892,7 @@ fn legacy_object_boundaries_require_aligned_text() {
     );
     let stream =
         "BT /F1 10 Tf 40 700 Td (First) Tj ET /Im Do BT /F1 10 Tf 40 655 Td (Second) Tj ET";
-    let text = legacy_text(sample_pdf(stream, 0, Some(("XObject", &form))));
+    let text = legacy_text(sample_pdf(stream, 0, Some(("XObject", &[&form]))));
     assert!(text.copy(0..text.glyphs.len()).contains("From form"));
     assert!(text.legacy_offsets.is_empty());
 }
