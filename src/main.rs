@@ -127,7 +127,7 @@ fn open_window(mut session: SavedWindow, paths: Vec<PathBuf>, test: Option<PathB
         titlebar: Some(TitlebarOptions {
             title: Some(TITLE.into()),
             appears_transparent: cfg!(any(target_os = "macos", windows)),
-            traffic_light_position: cfg!(target_os = "macos").then_some(point(px(16.), px(16.))),
+            traffic_light_position: None,
         }),
         #[cfg(target_os = "linux")]
         window_decorations: std::env::var("XDG_CURRENT_DESKTOP")

@@ -4,6 +4,9 @@ use crate::storage::{LegacyFrame, Storage, WindowFrame};
 use gpui::{App, Bounds, DisplayId, Pixels, PlatformDisplay, Window, point, px, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+#[cfg(target_os = "macos")]
+pub(crate) use platform::native;
+
 fn uuid(display: &dyn PlatformDisplay) -> Option<[u8; 16]> {
     display.uuid().ok().map(|id| *id.as_bytes())
 }
@@ -107,7 +110,7 @@ mod platform {
     use objc2_app_kit::{NSScreen, NSView, NSWindow};
     use objc2_foundation::{NSNumber, ns_string};
 
-    fn native(w: &Window) -> Option<Retained<NSWindow>> {
+    pub(crate) fn native(w: &Window) -> Option<Retained<NSWindow>> {
         let handle = HasWindowHandle::window_handle(w).ok()?;
         let RawWindowHandle::AppKit(raw) = handle.as_raw() else {
             return None;

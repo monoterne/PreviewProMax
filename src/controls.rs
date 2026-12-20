@@ -11,6 +11,21 @@ pub const SWATCHES: [&str; 7] = ["red", "green", "blue", "yellow", "pink", "blac
 pub const WIDTHS: [&str; 3] = ["thin", "medium", "thick"];
 
 impl Viewer {
+    pub(crate) fn has_native_toolbar(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.native_toolbar.is_some();
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
+    pub(crate) fn tools_return_focus(&self) -> &FocusHandle {
+        if self.has_native_toolbar() {
+            &self.focus
+        } else {
+            &self.tools_button
+        }
+    }
+
     pub(crate) fn navigation_available(&self, command: &str) -> bool {
         let tab = self.tab();
         match command {
@@ -153,7 +168,7 @@ impl Viewer {
             return;
         };
         if self.popup.take().is_some() {
-            w.focus(&self.tools_button, cx);
+            w.focus(self.tools_return_focus(), cx);
         }
         let tab = self.tab();
         if style.is_none()
@@ -318,7 +333,7 @@ impl Viewer {
             }
             "drawingTools" if self.popup.is_some() => {
                 self.popup = None;
-                w.focus(&self.tools_button, cx);
+                w.focus(self.tools_return_focus(), cx);
             }
             "drawingTools" => {
                 self.popup = Some(Popup::Drawing);
@@ -358,7 +373,7 @@ impl Viewer {
             "resetColor" => {
                 self.color = None;
                 self.popup = None;
-                w.focus(&self.tools_button, cx);
+                w.focus(self.tools_return_focus(), cx);
             }
             "undo" | "redo" => {
                 // Mouse-up must not commit a new edit after history changed.
@@ -459,7 +474,7 @@ impl Viewer {
         }
         if k == "tab" && !m.control {
             if m.shift && self.popup.is_some() && self.first_tool.is_focused(w) {
-                w.focus(&self.tools_button, cx);
+                w.focus(self.tools_return_focus(), cx);
             } else if m.shift {
                 w.focus_prev(cx)
             } else {
@@ -470,7 +485,7 @@ impl Viewer {
                 // A deferred panel renders after the rest of the window. Resume
                 // the toolbar's order when leaving its last control.
                 if !m.shift {
-                    w.focus(&self.tools_button, cx);
+                    w.focus(self.tools_return_focus(), cx);
                     w.focus_next(cx);
                 }
                 self.popup = None;
@@ -485,7 +500,7 @@ impl Viewer {
         }
         if k == "escape" {
             if self.popup.take().is_some() {
-                w.focus(&self.tools_button, cx);
+                w.focus(self.tools_return_focus(), cx);
                 cx.notify();
                 return;
             }

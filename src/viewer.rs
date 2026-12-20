@@ -267,6 +267,8 @@ impl Restore {
     }
 }
 pub struct Viewer {
+    #[cfg(target_os = "macos")]
+    pub(crate) native_toolbar: Option<objc2::rc::Retained<crate::chrome::macos::Toolbar>>,
     pub store: Storage,
     pub tabs: Vec<Tab>,
     histories: HashMap<String, History>,
@@ -422,6 +424,8 @@ impl Viewer {
             .map(FileRequest::Open)
             .collect();
         let mut v = Self {
+            #[cfg(target_os = "macos")]
+            native_toolbar: crate::chrome::macos::Toolbar::install(w, cx, test.is_some()),
             store,
             focus,
             tab_focus: cx.focus_handle().tab_stop(true),
@@ -515,6 +519,8 @@ impl Viewer {
         self.dark = cx.global::<Appearance>().dark;
         #[cfg(windows)]
         crate::appearance::set_title_bar(w, self.dark);
+        #[cfg(target_os = "macos")]
+        cx.global::<Appearance>().apply_to_window(w, cx);
         let dark_paper = self.dark && !p.light_pages;
         if self.dark_paper != dark_paper {
             // Only the active paper needs a place in the GPU atlas.
@@ -691,7 +697,9 @@ impl Viewer {
             });
         }
         let tab = self.tab();
-        let title = if tab.info.is_some() {
+        let title = if tab.info.is_some() && self.has_native_toolbar() {
+            tab.name()
+        } else if tab.info.is_some() {
             format!("{} — {}", tab.name(), crate::TITLE)
         } else {
             crate::TITLE.into()
@@ -921,7 +929,7 @@ impl Viewer {
                     }
                     if self.before_password.is_none() {
                         self.before_password = if self.popup.is_some() {
-                            Some(self.tools_button.clone())
+                            Some(self.tools_return_focus().clone())
                         } else {
                             w.focused(cx)
                         };

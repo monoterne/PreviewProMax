@@ -55,6 +55,8 @@ cargo xtask dist legacy      # macOS 15 icon even on macOS 26+
 
 Downloads appear in `target/release/bundle/`. macOS 26+ builds use the adaptive icon by default. The [publishing guide](packaging/README.md) covers release sources and package channels.
 
+To preview the classic AppKit toolbar on a newer Mac with the macOS 15.2 SDK installed, run `SDKROOT="$(xcrun --sdk macosx15.2 --show-sdk-path)" cargo xtask dist legacy`. The `legacy` option selects the icon. AppKit uses the linked SDK and the running macOS version to choose the toolbar appearance.
+
 | GitHub Actions artifact | Contents |
 | --- | --- |
 | `PreviewProMax-mac-legacy.app.zip` | macOS 15 app |
@@ -73,10 +75,22 @@ cargo xtask test-native      # builds and tests the release on a graphical deskt
 
 ## Keyboard shortcuts
 
-The viewer follows the system theme. The moon button or `D` switches all windows until the system theme changes or the app restarts.
+The viewer follows the system theme. Press `D` to switch all windows until the system theme changes or the app restarts. On macOS, the **More actions** (…) menu also contains the theme and page color options. On Windows and Linux, use the moon button to switch themes.
+
+On macOS, click the page count to jump to a page or the zoom percentage to fit the page width. The tab strip appears when you have more than one tab.
+
+Use Command (⌘) for Mod on macOS and Ctrl on Windows and Linux.
 
 | Action | Shortcut |
 | --- | --- |
+| Open PDF | Mod+O |
+| New tab / window | Mod+T / Mod+N |
+| Close tab / window | Mod+W / Mod+Shift+W |
+| Switch to next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab |
+| Find in document | Mod+F |
+| Next / previous match | F3 / Shift+F3 |
+| Previous / next page | Left / Right or Page Up / Page Down |
+| Zoom in / out | Mod+Plus / Mod+Minus |
 | Toggle sidebar | B |
 | Show page thumbnails | T |
 | Show table of contents | O |

@@ -92,6 +92,29 @@ fn render(engine: &Engine, events: &Receiver<Event>, key: RenderKey) -> Raster {
 }
 
 #[test]
+fn tide_atlas_vector_waves_remain_colored_on_both_papers() {
+    let (engine, events) = Engine::open(fixture().with_file_name("tide-atlas.pdf"));
+    let info = opened(&events);
+    assert_eq!(info.pages, [[612., 460.]; 4]);
+    for page in 1..=4 {
+        let raster = render(&engine, &events, key(page));
+        // The middle third contains the wave paths, clear of titles and rules.
+        for dark in [false, true] {
+            let mut colored = 0;
+            for y in raster.height / 3..2 * raster.height / 3 {
+                for x in (0..raster.width).step_by(4) {
+                    let [b, g, r] = displayed(&raster, x, y, dark);
+                    if b.max(g).max(r) - b.min(g).min(r) > 30 {
+                        colored += 1;
+                    }
+                }
+            }
+            assert!(colored > 500, "page {page}, dark={dark}, colored={colored}");
+        }
+    }
+}
+
+#[test]
 fn reference_fixture() {
     let (engine, events) = Engine::open(fixture());
     let info = opened(&events);

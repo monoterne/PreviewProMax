@@ -1,5 +1,7 @@
 #[cfg(any(windows, target_os = "linux"))]
 mod caption;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod prompt;
 
@@ -374,6 +376,17 @@ fn track_hover(
     (el, state)
 }
 
+fn label_key(name: &'static str) -> &'static str {
+    match name {
+        "undo" => "menu.undo",
+        "redo" => "menu.redo",
+        "find" => "findInDocument",
+        "open" => "openPdf",
+        "submit" => "open",
+        _ => name,
+    }
+}
+
 fn control(
     id: &'static str,
     name: &'static str,
@@ -382,15 +395,7 @@ fn control(
     w: &mut Window,
     cx: &mut Context<Viewer>,
 ) -> (Stateful<Div>, f32) {
-    let label = match name {
-        "undo" => "menu.undo",
-        "redo" => "menu.redo",
-        "find" => "findInDocument",
-        "open" => "openPdf",
-        "submit" => "open",
-        _ => name,
-    };
-    let title = tr(label);
+    let title = tr(label_key(name));
     let el = row()
         .id(id)
         .role(Role::Button)
@@ -578,6 +583,10 @@ impl Viewer {
                 .aria_label(label.clone())
                 .tooltip(tooltip("drawingTools", label, t)),
         );
+        self.with_palette(control, t, w, cx)
+    }
+
+    fn with_palette(&self, control: Div, t: Theme, w: &mut Window, cx: &mut Context<Self>) -> Div {
         if self.popup.is_none() || self.modal.is_some() {
             return control;
         }
@@ -588,7 +597,7 @@ impl Viewer {
         control
             .child(deferred(self.popup(t, w, cx)))
             .on_children_prepainted(move |children, _, _| {
-                panel.set(children.get(1).copied());
+                panel.set(children.last().copied());
             })
             .on_mouse_down_out(cx.listener(move |v, e: &MouseDownEvent, w, cx| {
                 if !bounds.get().is_some_and(|b| b.contains(&e.position)) {
@@ -1503,11 +1512,18 @@ impl Render for Viewer {
             }
             self.reveal_tab = true;
         }
-        self.top = if width <= 800. && self.tab().info.is_some() {
-            135.
-        } else {
-            89.
-        };
+        #[cfg(target_os = "macos")]
+        let native_height = self.native_toolbar.as_ref().and_then(|bar| bar.height(w));
+        #[cfg(not(target_os = "macos"))]
+        let native_height: Option<f32> = None;
+        let show_tabs = native_height.is_none() || self.tabs.len() > 1;
+        let toolbar_height =
+            native_height.unwrap_or(if width <= 800. && self.tab().info.is_some() {
+                94.
+            } else {
+                48.
+            });
+        self.top = toolbar_height + if show_tabs { 41. } else { 0. };
         self.side = if self.tab().info.is_none() || !self.tab().state.sidebar {
             0.
         } else if width <= 960. {
@@ -1584,9 +1600,19 @@ impl Render for Viewer {
                 .inset_0(),
             );
         {
-            root = root
-                .child(self.toolbar(width, t, w, cx).bg(rgb(t.viewer)))
-                .child(self.tab_bar(width, t, w, cx).bg(rgb(t.viewer)));
+            if native_height.is_some() {
+                root = root.child(
+                    div()
+                        .flex_shrink_0()
+                        .h(px(toolbar_height))
+                        .bg(rgb(t.viewer)),
+                );
+            } else {
+                root = root.child(self.toolbar(width, t, w, cx).bg(rgb(t.viewer)));
+            }
+            if show_tabs {
+                root = root.child(self.tab_bar(width, t, w, cx).bg(rgb(t.viewer)));
+            }
             let (side, view) = (self.side, self.view);
             let mut content = row().w_full().h(px(view[1])).gap(px(0.)).overflow_hidden();
             if self.tab().info.is_some() {
@@ -1599,6 +1625,53 @@ impl Render for Viewer {
                 content = content.child(self.welcome(t, w, cx));
             }
             root = root.child(content);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(bar) = &self.native_toolbar {
+            // Page layout can change both the current page and fit-width zoom.
+            bar.update(self, w);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(top) = native_height
+            && self.modal.is_none()
+            && let Some(info) = &self.tab().info
+        {
+            if self.popup.is_some() {
+                let anchor = div().absolute().top(px(top - 36.)).right(px(12.));
+                root = root.child(self.with_palette(anchor, t, w, cx));
+            } else if self.number.read(cx).focus_handle.is_focused(w) {
+                let field = row()
+                    .id("page-field")
+                    .role(Role::TextInput)
+                    .aria_label(tr("pageNumber"))
+                    .occlude()
+                    .p(px(8.))
+                    .gap(px(8.))
+                    .bg(rgb(t.panel))
+                    .rounded(px(12.))
+                    .shadow(t.panel_shadow())
+                    .on_mouse_down_out(cx.listener(|v, _, w, cx| w.focus(&v.focus, cx)))
+                    .child(tr("pageNumber"))
+                    .child(
+                        row()
+                            .w(px(52.))
+                            .h(px(26.))
+                            .px(px(4.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(rgb(t.accent))
+                            .child(self.number.clone()),
+                    )
+                    .child(format!("/ {}", info.pages.len()));
+                root = root.child(
+                    row()
+                        .absolute()
+                        .top(px(top + 4.))
+                        .w_full()
+                        .justify_center()
+                        .child(field),
+                );
+            }
         }
         #[cfg(target_os = "linux")]
         if !w.is_fullscreen()

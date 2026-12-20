@@ -56,8 +56,12 @@ incremental = false
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAccessibility", "NSApplication", "NSResponder", "NSView", "NSWindow", "NSScreen", "NSGraphics", "NSWorkspace"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSAccessibility", "NSAppearance", "NSApplication", "NSCell", "NSGraphics",
+    "NSEvent", "NSImage", "NSMenu", "NSMenuItem", "NSMenuToolbarItem", "NSResponder",
+    "NSScreen", "NSToolbar", "NSToolbarItem", "NSView", "NSWindow", "NSWorkspace",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSSet", "NSString"] }
 
 [features]
 visual = ["gpui_platform/test-support"]

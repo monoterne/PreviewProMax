@@ -79,23 +79,69 @@ impl Viewer {
         if !ready {
             return;
         }
+        if self.test_step == 1 {
+            assert!(self.search.read(cx).focus_handle.is_focused(w));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let bar = crate::frame::native(w)
+                .and_then(|window| window.toolbar())
+                .expect("missing AppKit toolbar");
+            assert!(bar.isVisible());
+            let item = |name: &str| {
+                bar.items()
+                    .into_iter()
+                    .find(|i| i.itemIdentifier().to_string() == name)
+                    .unwrap_or_else(|| panic!("missing toolbar item {name}"))
+            };
+            assert_eq!(
+                item("pageNumber").title().to_string(),
+                format!("{} / 24", tab.state.page)
+            );
+            assert_eq!(
+                item("fitWidth").title().to_string(),
+                format!("{:.0}%", tab.state.zoom * 100.)
+            );
+            for name in ["previousPage", "nextPage", "zoomIn", "zoomOut"] {
+                assert_eq!(
+                    item(name).isEnabled(),
+                    self.navigation_available(name),
+                    "{name}"
+                );
+            }
+        }
         self.test_step += 1;
         println!(
             "UI check {} passed on page {}",
             self.test_step,
             self.tab().state.page
         );
+        let step = self.test_step;
         let weak = cx.weak_entity();
         let advance = move |w: &mut Window, cx: &mut App| {
-            let _ = weak.update(cx, |v, cx| match v.test_step {
+            // Dispatch through the real window's current focus path. A hidden
+            // or removed toolbar must not strand focus on a missing element.
+            let find = if cfg!(target_os = "macos") {
+                "cmd-f"
+            } else {
+                "ctrl-f"
+            };
+            let keys: &[&str] = match step {
+                1 => &["end", find],
+                2 => &["escape", "d", "shift-r"],
+                _ => &[],
+            };
+            let dark = cx.global::<crate::appearance::Appearance>().dark;
+            for key in keys {
+                w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+            }
+            let _ = weak.update(cx, |v, cx| match step {
                 1 => {
-                    v.go(24, None, w, cx);
-                    v.command("find", w, cx);
                     v.search.update(cx, |i, cx| i.set("target".into(), w, cx));
                 }
                 2 => {
-                    v.command("darkMode", w, cx);
-                    v.command("rotatePages", w, cx);
+                    assert_ne!(cx.global::<crate::appearance::Appearance>().dark, dark);
+                    assert_eq!(v.tab().state.rotation, 90);
                     v.move_hit(1, w, cx);
                 }
                 3 => {

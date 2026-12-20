@@ -34,6 +34,35 @@ impl Appearance {
         let mode = cx.global_mut::<Self>();
         mode.dark = !mode.dark;
     }
+
+    #[cfg(target_os = "macos")]
+    pub fn apply_to_window(&self, w: &gpui::Window, cx: &App) {
+        use objc2_app_kit::{
+            NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+        };
+        let Some(window) = crate::frame::native(w) else {
+            return;
+        };
+        let appearance = if self.system_dark == self.dark {
+            None
+        } else {
+            // SAFETY: Both are immutable AppKit appearance names.
+            let name = unsafe {
+                if self.dark {
+                    NSAppearanceNameDarkAqua
+                } else {
+                    NSAppearanceNameAqua
+                }
+            };
+            NSAppearance::appearanceNamed(name)
+        };
+        // AppKit synchronously notifies GPUI when the effective appearance changes.
+        cx.foreground_executor()
+            .spawn(async move {
+                window.setAppearance(appearance.as_deref());
+            })
+            .detach();
+    }
 }
 
 // GPUI's Win32 window cache depends on WM_SETTINGCHANGE/ImmersiveColorSet.

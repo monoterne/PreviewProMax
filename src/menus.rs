@@ -240,6 +240,55 @@ mod tests {
     }
 
     #[gpui::test]
+    fn file_shortcuts_open_a_picker_and_a_separate_window(cx: &mut TestAppContext) {
+        let (_dir, view, cx) = mount(cx);
+        cx.update(|_, cx| cx.set_global(crate::Profile(view.read(cx).store.clone())));
+        cx.simulate_keystrokes(primary!("o"));
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && options.multiple && !options.directories);
+            None
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.tab().info.is_some()));
+        cx.simulate_keystrokes(primary!("n"));
+        assert_eq!(cx.cx.update(|app| app.windows().len()), 2);
+        cx.simulate_keystrokes(primary!("shift-w"));
+        assert_eq!(cx.cx.update(|app| app.windows().len()), 1);
+    }
+
+    #[gpui::test]
+    fn toolbar_shortcuts_resume_after_typing_in_find(cx: &mut TestAppContext) {
+        let (_dir, view, cx) = mount(cx);
+        let dark = view.read_with(cx, |v, _| v.dark);
+        cx.simulate_keystrokes(primary!("f"));
+        cx.simulate_keystrokes("d l i a v b g");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.tab().state.query, "dliavbg");
+            assert_eq!(v.dark, dark);
+            assert!(v.popup.is_none());
+        });
+        cx.simulate_keystrokes("escape b g 3 enter right pageup left pagedown");
+        view.read_with(cx, |v, _| {
+            assert!(!v.tab().state.sidebar);
+            assert_eq!(v.tab().state.page, 3);
+        });
+        let zoom = view.read_with(cx, |v, _| v.tab().state.zoom);
+        cx.simulate_keystrokes(primary!("+"));
+        assert!(view.read_with(cx, |v, _| v.tab().state.zoom > zoom));
+        cx.simulate_keystrokes(primary!("-"));
+        assert!(view.read_with(cx, |v, _| (v.tab().state.zoom - zoom).abs() < 0.001));
+        cx.simulate_keystrokes("v shift-r a");
+        view.read_with(cx, |v, _| {
+            assert!(v.tab().state.fit);
+            assert_eq!(v.tab().state.rotation, 90);
+            assert!(v.popup.is_some());
+        });
+        cx.simulate_keystrokes("escape d");
+        assert!(view.read_with(cx, |v, _| v.popup.is_none() && v.dark != dark));
+    }
+
+    #[gpui::test]
     fn text_editing_keeps_repeat_without_repeating_viewer_commands(cx: &mut TestAppContext) {
         let (_dir, view, cx) = mount(cx);
         held(cx, primary!("a"));
