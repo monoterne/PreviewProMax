@@ -1,10 +1,10 @@
+mod images;
+
 use super::{Link, PageText, document};
 use anyhow::{Result, ensure};
-use mupdf::{
-    ColorParams, Colorspace, Device, DisplayList, Image, Matrix, NativeDevice, Path, Pixmap, Rect,
-    StrokeState, Text, pdf::PdfDocument,
-};
-use std::{cell::RefCell, num::NonZeroI32, rc::Rc};
+use images::Band;
+use mupdf::{Colorspace, Device, IRect, Matrix, Pixmap, Rect, pdf::PdfDocument};
+use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct RenderKey {
@@ -24,7 +24,7 @@ pub struct Raster {
     /// Two presentations of the same MuPDF draw, with identical glyph geometry.
     /// Main pages use straight alpha for ink over the viewer's paper color.
     pub light: Vec<u8>,
-    /// Full-page scans with preserved image colors reuse the original.
+    /// Image-only pages can use the same straight-alpha pixels over either paper.
     pub dark: Option<Vec<u8>>,
     pub text: Option<PageText>,
     pub links: Vec<Link>,
@@ -58,182 +58,104 @@ fn transform(bounds: Rect, key: RenderKey) -> Result<(Matrix, u32, u32)> {
     Ok((ctm, width, height))
 }
 
-// Replay clips on the mask's draw device. A solid image uses MuPDF's image
-// grid fitting and lets us measure coverage without decoding the photo again.
-struct ImageMask {
-    draw: Device,
-    pixels: Pixmap,
-    white: Image,
-}
+type Pixel = [u8; 4];
+const DARK_PAPER: Pixel = [40, 36, 35, 255];
+const CLEAR_INK: Pixel = [255, 255, 255, 0];
 
-impl ImageMask {
-    fn new(width: u32, height: u32) -> Result<Self> {
-        let gray = Colorspace::device_gray();
-        let mut pixels = Pixmap::new_with_w_h(&gray, width as i32, height as i32, false)?;
-        pixels.clear_with(0)?;
-        let draw = Device::from_pixmap(&pixels)?;
-        let mut white = Pixmap::new_with_w_h(&gray, 1, 1, false)?;
-        white.clear_with(255)?;
-        Ok(Self {
-            draw,
-            pixels,
-            white: Image::from_pixmap(&white)?,
-        })
-    }
-}
-
-struct Images {
-    width: u32,
-    height: u32,
-    mask: Option<Result<ImageMask>>,
-    painted: bool,
-}
-
-impl Images {
-    // Text-only pages normally need no mask. The callbacks can't return an
-    // error, so keep the first draw failure for the caller of list.run().
-    fn paint(&mut self, f: impl FnOnce(&ImageMask) -> Result<(), mupdf::Error>) {
-        let state = self
-            .mask
-            .get_or_insert_with(|| ImageMask::new(self.width, self.height));
-        if let Ok(mask) = state
-            && let Err(error) = f(mask)
-        {
-            *state = Err(error.into());
-        }
-    }
-}
-
-impl NativeDevice for Images {
-    fn fill_image(&mut self, _: &Image, matrix: Matrix, alpha: f32, cp: ColorParams) {
-        if alpha > 0. {
-            self.painted = true;
-            self.paint(|m| m.draw.fill_image(&m.white, &matrix, alpha, cp));
-        }
-    }
-
-    fn clip_path(&mut self, path: &Path, even_odd: bool, matrix: Matrix, _: Rect) {
-        self.paint(|m| m.draw.clip_path(path, even_odd, &matrix));
-    }
-
-    fn clip_stroke_path(&mut self, path: &Path, stroke: &StrokeState, matrix: Matrix, _: Rect) {
-        self.paint(|m| m.draw.clip_stroke_path(path, stroke, &matrix));
-    }
-
-    fn clip_text(&mut self, text: &Text, matrix: Matrix, _: Rect) {
-        self.paint(|m| m.draw.clip_text(text, &matrix));
-    }
-
-    fn clip_stroke_text(&mut self, text: &Text, stroke: &StrokeState, matrix: Matrix, _: Rect) {
-        self.paint(|m| m.draw.clip_stroke_text(text, stroke, &matrix));
-    }
-
-    fn clip_image_mask(&mut self, image: &Image, matrix: Matrix, _: Rect) {
-        self.paint(|m| m.draw.clip_image_mask(image, &matrix));
-    }
-
-    fn begin_mask(&mut self, area: Rect, _: bool, _: &Colorspace, _: &[f32], _: ColorParams) {
-        // A soft mask also consumes a pop_clip. Limit it to its bounds here.
-        self.paint(|m| {
-            let mut path = Path::new()?;
-            path.rect(area.x0, area.y0, area.x1, area.y1)?;
-            m.draw.clip_path(&path, false, &Matrix::IDENTITY)
-        });
-    }
-
-    fn pop_clip(&mut self) {
-        self.paint(|m| m.draw.pop_clip());
-    }
-
-    fn begin_tile(
-        &mut self,
-        area: Rect,
-        view: Rect,
-        x_step: f32,
-        y_step: f32,
-        ctm: Matrix,
-        _: Option<NonZeroI32>,
-        _: Option<NonZeroI32>,
-    ) -> Option<NonZeroI32> {
-        // Omit cache IDs so the mask never shares tiles with the color draw.
-        self.paint(|m| {
-            m.draw
-                .begin_tile(area, view, x_step, y_step, &ctm, None, None)
-                .map(|_| ())
-        });
-        None
-    }
-
-    fn end_tile(&mut self) {
-        self.paint(|m| m.draw.end_tile());
-    }
-}
-
-fn image_mask(list: &DisplayList, ctm: &Matrix, width: u32, height: u32) -> Result<Option<Pixmap>> {
-    let images = Rc::new(RefCell::new(Images {
-        width,
-        height,
-        mask: None,
-        painted: false,
-    }));
-    let device = Device::from_native(images.clone())?;
-    list.run(&device, ctm, Rect::new(0., 0., width as f32, height as f32))?;
-    drop(device);
-    let mut images = images.borrow_mut();
-    let mask = images.mask.take().transpose()?;
-    Ok(mask.filter(|_| images.painted).map(|m| m.pixels))
-}
-
-fn paper_ink(light: &mut [u8], dark: &mut [u8], mask: Option<&[u8]>, thumbnail: bool) {
-    let light = light.as_chunks_mut::<4>().0;
-    for (index, pixel) in dark.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let image_coverage = mask.map_or(0, |mask| mask[index]);
-        if image_coverage == 255 {
-            continue;
-        }
-        if image_coverage != 0 {
-            *pixel = blend_image_edge(*pixel, image_coverage, thumbnail);
-            continue;
-        }
-        // Separate neutral ink from white paper, including antialiased edges.
-        // GPUI can then put any solid fill behind the same glyphs without a
-        // new page render or a third texture.
-        if !thumbnail && pixel[0] == pixel[1] && pixel[1] == pixel[2] {
-            let ink = 255 - pixel[0];
-            light[index] = [0, 0, 0, ink];
-            *pixel = [255, 255, 255, (f32::from(ink) * 1.15).round() as u8];
-            continue;
-        }
-        if *pixel == [255; 4] {
-            *pixel = [40, 36, 35, 255];
-            continue;
-        }
-        // Remove the shared white component from colored edges too. Otherwise
-        // the original paper leaves a white outline around colored lettering.
-        let [b, g, r, _] = *pixel;
-        if !thumbnail {
-            let paper = b.min(g).min(r);
-            let alpha = 255 - paper;
-            let ink = |c: u8| (u16::from(c - paper) * 255 / u16::from(alpha)) as u8;
-            light[index] = [ink(b), ink(g), ink(r), alpha];
-        }
-
-        // Invert, hue-rotate, brighten, then screen over #232428. Factor out
-        // the largest channel's coverage to retain the same color on dark paper.
-        let coverage = inverted_ink([b, g, r].map(|v| 255 - v), 255);
-        let alpha = if thumbnail {
-            255.
+// Most text pages are blank paper. Handle 64 bytes of white at a time
+// outside image bounds, where white cannot be part of a photo.
+fn paper_ink(light: &mut [Pixel], dark: &mut [Pixel], thumbnail: bool) {
+    let (light, remaining_light) = light.as_chunks_mut::<16>();
+    let (dark, remaining_dark) = dark.as_chunks_mut::<16>();
+    for (paper, pixels) in light.iter_mut().zip(dark) {
+        if pixels.as_flattened() == [255; 64] {
+            if thumbnail {
+                pixels.copy_from_slice(&[DARK_PAPER; 16]);
+            } else {
+                paper.as_flattened_mut().fill(0);
+                pixels.copy_from_slice(&[CLEAR_INK; 16]);
+            }
         } else {
-            coverage[0].max(coverage[1]).max(coverage[2]).ceil().max(1.)
-        };
-        let channel = |v: f32, bg: f32| (bg + v * ((255. - bg) / alpha)).round() as u8;
-        *pixel = [
-            channel(coverage[0], 40.),
-            channel(coverage[1], 36.),
-            channel(coverage[2], 35.),
-            alpha as u8,
-        ];
+            convert_pixels(paper, pixels, None, thumbnail);
+        }
     }
+    convert_pixels(remaining_light, remaining_dark, None, thumbnail);
+}
+
+fn convert_pixels(
+    light: &mut [Pixel],
+    dark: &mut [Pixel],
+    images: Option<&[Pixel]>,
+    thumbnail: bool,
+) {
+    let mut previous = None;
+    for (index, pixel) in dark.iter_mut().enumerate() {
+        let image = images.map_or([0; 4], |layer| layer[index]);
+        if image[3] == 255 {
+            continue;
+        }
+        // Flat fills and repeated image samples often span a whole run.
+        let source = (*pixel, image);
+        if let Some((key, light_pixel, dark_pixel)) = previous
+            && source == key
+        {
+            light[index] = light_pixel;
+            *pixel = dark_pixel;
+            continue;
+        }
+        if image[3] != 0 {
+            *pixel = blend_image_edge(*pixel, image, thumbnail);
+        } else {
+            page_ink(&mut light[index], pixel, thumbnail);
+        }
+        previous = Some((source, light[index], *pixel));
+    }
+}
+
+fn page_ink(light: &mut Pixel, pixel: &mut Pixel, thumbnail: bool) {
+    if *pixel == [255; 4] {
+        if thumbnail {
+            *pixel = DARK_PAPER;
+        } else {
+            *light = [0; 4];
+            *pixel = CLEAR_INK;
+        }
+        return;
+    }
+    // Separate neutral ink from white paper, including antialiased edges.
+    // GPUI can then put any solid fill behind the same glyphs without a
+    // new page render or a third texture.
+    if !thumbnail && pixel[0] == pixel[1] && pixel[1] == pixel[2] {
+        let ink = 255 - pixel[0];
+        *light = [0, 0, 0, ink];
+        *pixel = [255, 255, 255, (f32::from(ink) * 1.15).round() as u8];
+        return;
+    }
+    // Remove the shared white component from colored edges too. Otherwise
+    // the original paper leaves a white outline around colored lettering.
+    let [b, g, r, _] = *pixel;
+    if !thumbnail {
+        let paper = b.min(g).min(r);
+        let alpha = 255 - paper;
+        let ink = |c: u8| (u16::from(c - paper) * 255 / u16::from(alpha)) as u8;
+        *light = [ink(b), ink(g), ink(r), alpha];
+    }
+
+    // Invert, hue-rotate, brighten, then screen over #232428. Factor out
+    // the largest channel's coverage to retain the same color on dark paper.
+    let coverage = inverted_ink([b, g, r].map(|v| 255 - v), 255);
+    let alpha = if thumbnail {
+        255.
+    } else {
+        coverage[0].max(coverage[1]).max(coverage[2]).ceil().max(1.)
+    };
+    let channel = |v: f32, bg: f32| (bg + v * ((255. - bg) / alpha)).round() as u8;
+    *pixel = [
+        channel(coverage[0], 40.),
+        channel(coverage[1], 36.),
+        channel(coverage[2], 35.),
+        alpha as u8,
+    ];
 }
 
 fn inverted_ink(ink: [u8; 3], limit: u8) -> [f32; 3] {
@@ -242,14 +164,16 @@ fn inverted_ink(ink: [u8; 3], limit: u8) -> [f32; 3] {
     [b, g, r].map(|v| ((sum - v) * 1.15).clamp(0., f32::from(limit)))
 }
 
-fn blend_image_edge([b, g, r, _]: [u8; 4], coverage: u8, thumbnail: bool) -> [u8; 4] {
-    // The light render includes white paper in each partially covered pixel.
-    // Subtract that white to recover premultiplied image color. Any additional
-    // darkness is treated as page ink, e.g. a line under a transparent stamp.
+fn blend_image_edge(pixel: Pixel, image: Pixel, thumbnail: bool) -> Pixel {
+    let coverage = image[3];
     let uncovered = 255 - coverage;
-    let color = [b, g, r];
-    let image = color.map(|v| f32::from(v.saturating_sub(uncovered)));
-    let ink = inverted_ink(color.map(|v| uncovered.saturating_sub(v)), uncovered);
+    // Subtract the actual image contribution before inverting underlying ink.
+    let background =
+        std::array::from_fn(|i| uncovered.saturating_sub(pixel[i].saturating_sub(image[i])));
+    if !thumbnail && background.iter().all(|&v| v <= 1) {
+        return straight_alpha(image);
+    }
+    let ink = inverted_ink(background, uncovered);
     let coverage = f32::from(coverage);
     let alpha = if thumbnail {
         255.
@@ -258,7 +182,7 @@ fn blend_image_edge([b, g, r, _]: [u8; 4], coverage: u8, thumbnail: bool) -> [u8
     };
     let channel = |i: usize, paper: f32| {
         let premultiplied =
-            image[i] + (ink[i] * (255. - paper) + (alpha - coverage) * paper) / 255.;
+            f32::from(image[i]) + (ink[i] * (255. - paper) + (alpha - coverage) * paper) / 255.;
         (premultiplied * (255. / alpha)).round() as u8
     };
     [
@@ -269,32 +193,144 @@ fn blend_image_edge([b, g, r, _]: [u8; 4], coverage: u8, thumbnail: bool) -> [u8
     ]
 }
 
+fn straight_alpha([b, g, r, a]: Pixel) -> Pixel {
+    let alpha = u16::from(a);
+    let channel = |v: u8| ((u16::from(v.min(a)) * 255 + alpha / 2) / alpha) as u8;
+    [channel(b), channel(g), channel(r), a]
+}
+
+fn painted_span(row: &[Pixel]) -> Option<Range<usize>> {
+    let first = row.iter().position(|p| p[3] != 0)?;
+    let last = row.iter().rposition(|p| p[3] != 0)?;
+    Some(first..last + 1)
+}
+
+// GPUI supplies both paper colors, including behind thumbnails. Leave
+// opaque scans alone and convert translucent samples to straight alpha.
+fn image_pixels(pixels: &mut [Pixel], width: usize) {
+    for row in (0..pixels.len()).step_by(width) {
+        let line = &mut pixels[row..row + width];
+        let mut clear = false;
+        for pixel in line.iter_mut() {
+            match pixel[3] {
+                255 => (),
+                0 => clear = true,
+                _ => *pixel = straight_alpha(*pixel),
+            }
+        }
+        if clear && let Some(span) = painted_span(line) {
+            extend_edges(pixels, width, row, span);
+        }
+    }
+}
+
+// GPUI filters straight RGB before applying alpha during a zoom. Extend
+// the image color one texel into transparent paper so white ink at zero
+// opacity cannot leak into a neighboring image sample.
+fn extend_edges(pixels: &mut [Pixel], width: usize, row: usize, range: Range<usize>) {
+    for x in range {
+        let i = row + x;
+        let [b, g, r, a] = pixels[i];
+        if a == 0 {
+            continue;
+        }
+        let mut extend = |index: usize| {
+            if let Some(pixel) = pixels.get_mut(index)
+                && pixel[3] == 0
+            {
+                *pixel = [b, g, r, 0];
+            }
+        };
+        if x > 0 {
+            extend(i - 1);
+        }
+        if x + 1 < width {
+            extend(i + 1);
+        }
+        if row > 0 {
+            extend(i - width);
+        }
+        extend(i + width);
+    }
+}
+
+// Stamps and logos can be far apart. Keep all blank rows and margins
+// on the text-only path, including the space between images.
+fn mixed_band(
+    light: &mut [Pixel],
+    dark: &mut [Pixel],
+    bounds: IRect,
+    images: &Pixmap,
+    thumbnail: bool,
+) {
+    let rect = images.rect();
+    let width = bounds.width() as usize;
+    let left = rect.x0 as usize;
+    let start = (rect.y0 - bounds.y0) as usize * width;
+    let image_rows = images
+        .samples()
+        .as_chunks::<4>()
+        .0
+        .chunks_exact(rect.width() as usize);
+    let mut previous_end = 0;
+    let mut edges = Vec::new();
+    for (y, image) in image_rows.enumerate() {
+        let Some(span) = painted_span(image) else {
+            continue;
+        };
+        let row = start + y * width;
+        let from = row + left + span.start;
+        let to = row + left + span.end;
+        if !thumbnail && (span.len() < image.len() || image.iter().any(|p| p[3] == 0)) {
+            edges.push((row, left + span.start..left + span.end));
+        }
+        paper_ink(
+            &mut light[previous_end..from],
+            &mut dark[previous_end..from],
+            thumbnail,
+        );
+        convert_pixels(
+            &mut light[from..to],
+            &mut dark[from..to],
+            Some(&image[span]),
+            thumbnail,
+        );
+        previous_end = to;
+    }
+    paper_ink(
+        &mut light[previous_end..],
+        &mut dark[previous_end..],
+        thumbnail,
+    );
+    for (row, range) in edges {
+        extend_edges(dark, width, row, range);
+    }
+}
+
 #[test]
 fn paper_separates_from_black_and_colored_edges_without_changing_photos() {
     // BGRA pixels for half-covered black and red, solid red, and a photo.
     let original = [
-        127, 127, 127, 255, 127, 127, 255, 255, 0, 0, 255, 255, 150, 150, 150, 255,
+        [127, 127, 127, 255],
+        [127, 127, 255, 255],
+        [0, 0, 255, 255],
+        [150, 150, 150, 255],
     ];
     let mut light = original;
     let mut dark = original;
-    let mask = Some(&[0, 0, 0, 255][..]);
-    paper_ink(&mut light, &mut dark, mask, false);
-    assert_eq!(light[..8], [0, 0, 0, 128, 0, 0, 255, 128]);
-    assert_eq!(light[8..], original[8..]);
-    assert_eq!(dark[12..], original[12..]);
+    let images = [[0; 4], [0; 4], [0; 4], original[3]];
+    convert_pixels(&mut light, &mut dark, Some(&images), false);
+    assert_eq!(light[..2], [[0, 0, 0, 128], [0, 0, 255, 128]]);
+    assert_eq!(light[2..], original[2..]);
+    assert_eq!(dark[3], original[3]);
 
     // Compositing the transparent page over ordinary dark paper should still
     // match the thumbnail, which has its paper baked in.
     let mut thumbnail = original;
     let mut opaque = original;
-    paper_ink(&mut opaque, &mut thumbnail, mask, true);
+    convert_pixels(&mut opaque, &mut thumbnail, Some(&images), true);
     assert_eq!(opaque, original);
-    for (ink, expected) in dark
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(thumbnail.as_chunks::<4>().0)
-    {
+    for (ink, expected) in dark.iter().zip(thumbnail) {
         let alpha = f32::from(ink[3]) / 255.;
         for (i, paper) in [40., 36., 35.].into_iter().enumerate() {
             let displayed = f32::from(ink[i]) * alpha + paper * (1. - alpha);
@@ -318,41 +354,55 @@ pub(super) fn render(
     if !wanted() {
         return Ok(None);
     }
-    let mask = if key.invert_images {
-        None
-    } else {
-        image_mask(&list, &ctm, width, height)?
-    };
 
     // The worker exclusively owns MuPDF. Replay in bands for bounded scratch
     // memory and cancellation points without sharing a raw fz_cookie pointer.
     let colorspace = Colorspace::device_bgr();
     let bytes = (width * height * 4) as usize;
     let mut light = Vec::with_capacity(bytes);
-    let preserved_scan = mask
-        .as_ref()
-        .is_some_and(|mask| mask.samples().iter().all(|&coverage| coverage == 255));
-    let mut dark = (!preserved_scan).then(|| Vec::with_capacity(bytes));
+    let mut dark: Option<Vec<u8>> = None;
     let rows = (1_048_576 / width).min(height);
     for y in (0..height).step_by(rows as usize) {
         if !wanted() {
             return Ok(None);
         }
         let count = rows.min(height - y);
-        let mut band = Pixmap::new(&colorspace, 0, y as i32, width as i32, count as i32, true)?;
-        band.clear_with(255)?;
+        let bounds = IRect::new(0, y as i32, width as i32, (y + count) as i32);
+        let content = if key.invert_images {
+            Band::Ink
+        } else {
+            images::classify(&list, &ctm, bounds)?
+        };
+        let mut band = Pixmap::new_with_rect(&colorspace, bounds, true)?;
+        if matches!(content, Band::Images) {
+            band.clear()?;
+        } else {
+            band.clear_with(255)?;
+        }
         let draw = Device::from_pixmap(&band)?;
-        list.run(&draw, &ctm, band.rect().into())?;
+        list.run(&draw, &ctm, bounds.into())?;
         drop(draw);
+        if matches!(content, Band::Images) {
+            image_pixels(band.samples_mut().as_chunks_mut::<4>().0, width as usize);
+        }
+        let start = light.len();
         light.extend_from_slice(band.samples());
+        if !matches!(content, Band::Images | Band::Opaque) {
+            // Allocate on the first band that differs and copy any shared prefix.
+            dark.get_or_insert_with(|| {
+                let mut pixels = Vec::with_capacity(bytes);
+                pixels.extend_from_slice(&light[..start]);
+                pixels
+            });
+            let light = light[start..].as_chunks_mut::<4>().0;
+            let dark = band.samples_mut().as_chunks_mut::<4>().0;
+            if let Band::Mixed(images) = &content {
+                mixed_band(light, dark, bounds, images, key.thumbnail);
+            } else {
+                paper_ink(light, dark, key.thumbnail);
+            }
+        }
         if let Some(dark) = &mut dark {
-            let start = (y * width) as usize;
-            paper_ink(
-                &mut light[start * 4..],
-                band.samples_mut(),
-                mask.as_ref().map(|mask| &mask.samples()[start..]),
-                key.thumbnail,
-            );
             dark.extend_from_slice(band.samples());
         }
     }

@@ -332,10 +332,22 @@ fn dark_pages_and_thumbnails_preserve_repeated_image_tiles() {
     );
 }
 
-#[test]
-fn dark_pages_and_thumbnails_blend_translucent_image_edges_over_dark_paper() {
+// Composite the raster as GPUI does, including pages that share one texture.
+fn displayed(raster: &Raster, x: u32, y: u32, dark: bool) -> [u8; 3] {
+    let (pixels, paper) = if dark {
+        (raster.dark.as_ref().unwrap_or(&raster.light), [40, 36, 35])
+    } else {
+        (&raster.light, [255; 3])
+    };
+    let i = (y * raster.width + x) as usize * 4;
+    let alpha = u16::from(pixels[i + 3]);
+    std::array::from_fn(|c| {
+        ((u16::from(pixels[i + c]) * alpha + paper[c] * (255 - alpha) + 127) / 255) as u8
+    })
+}
+
+fn translucent_image(underlay: &str) -> String {
     let rgb = "ff0000 ff0000 ff0000 ff0000 ffffff>";
-    // Every pixel has coverage, so this also exercises the full-page scan shortcut.
     let alpha = "20 40 80 ff ff>";
     let image = format!(
         "<< /Type /XObject /Subtype /Image /Width 5 /Height 1 /ColorSpace /DeviceRGB
@@ -349,11 +361,115 @@ fn dark_pages_and_thumbnails_blend_translucent_image_edges_over_dark_paper() {
          stream\n{alpha}\nendstream",
         alpha.len()
     );
-    let pdf = sample_pdf(
-        "q 612 0 0 792 0 0 cm /Im Do Q",
+    sample_pdf(
+        &format!("{underlay} q 612 0 0 792 0 0 cm /Im Do Q"),
         0,
         Some(("XObject", &[&image, &mask])),
+    )
+}
+
+#[test]
+fn translucent_images_share_one_surface_and_blend_over_both_papers() {
+    let (_dir, engine, events) = open_sample(translucent_image(""));
+    for (width, thumbnail) in [(612, false), (128, true)] {
+        let raster = render(
+            &engine,
+            &events,
+            RenderKey {
+                width,
+                thumbnail,
+                ..key(1)
+            },
+        );
+        assert!(raster.dark.is_none());
+        for (index, coverage) in [32, 64, 128, 255, 255].into_iter().enumerate() {
+            let x = width * (index as u32 * 2 + 1) / 10;
+            let color = if index == 4 { [255; 3] } else { [0, 0, 255] };
+            for (dark, paper) in [(false, [255; 3]), (true, [40, 36, 35])] {
+                let shown = displayed(&raster, x, raster.height / 2, dark);
+                for channel in 0..3 {
+                    let expected =
+                        (color[channel] * coverage + paper[channel] * (255 - coverage) + 127) / 255;
+                    assert!(
+                        (i32::from(shown[channel]) - expected).abs() <= 2,
+                        "thumbnail={thumbnail}, dark={dark}, column={index}, channel={channel}: {shown:?} != {expected}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ink_stays_visible_through_a_translucent_stamp() {
+    // At 1600 px the rule lies between two image-only bands. Check that the
+    // earlier band is copied when the dark texture is first needed.
+    let (_dir, engine, events) = open_sample(translucent_image("0 g 0 380 612 32 re f"));
+    for (width, thumbnail) in [(1600, false), (128, true)] {
+        let raster = render(
+            &engine,
+            &events,
+            RenderKey {
+                width,
+                thumbnail,
+                ..key(1)
+            },
+        );
+        let mid = raster.height / 2;
+        for (dark, expected) in [(false, [0u8, 0, 128]), (true, [127, 127, 255])] {
+            let shown = displayed(&raster, width / 2, mid, dark);
+            for (got, want) in shown.into_iter().zip(expected) {
+                assert!(got.abs_diff(want) <= 2, "{thumbnail} {dark} {shown:?}");
+            }
+            assert_eq!(
+                displayed(&raster, width / 2, mid / 2, dark),
+                displayed(&raster, width / 2, mid + mid / 2, dark)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_luminosity_mask_preserves_the_shape_and_color_of_a_stamp() {
+    // The soft mask paints half gray in the center and leaves the rest clear.
+    let gray = "0.5 g 153 198 306 396 re f";
+    let group = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << >>
+         /Group << /S /Transparency /CS /DeviceGray >> /Length {} >>
+         stream\n{gray}\nendstream",
+        gray.len()
     );
+    let state = "<< /Type /ExtGState /SMask << /S /Luminosity /G 9 0 R >> >>";
+    let stream = "0 g 0 380 612 32 re f q /Im gs 612 0 0 792 0 0 cm
+                  BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID ff0000> EI Q";
+    let (_dir, engine, events) =
+        open_sample(sample_pdf(stream, 0, Some(("ExtGState", &[state, &group]))));
+    for (width, thumbnail) in [(612, false), (128, true)] {
+        let raster = render(
+            &engine,
+            &events,
+            RenderKey {
+                width,
+                thumbnail,
+                ..key(1)
+            },
+        );
+        let y = raster.height / 2;
+        assert_eq!(displayed(&raster, width / 8, y, true), [255; 3]);
+        let [b, g, r] = displayed(&raster, width / 2, y, true);
+        assert!(b.abs_diff(128) <= 2 && g.abs_diff(128) <= 2 && r >= 253);
+        if !thumbnail {
+            // A linear sample across the edge should mix red with dark paper.
+            let i = ((y * 3 / 4 * width + width / 4 - 1) * 4) as usize;
+            let dark = raster.dark.unwrap();
+            assert_eq!(dark[i + 3], 0);
+            assert_eq!(dark[i..i + 3], dark[i + 4..i + 7]);
+        }
+    }
+}
+
+// Probe a 16-by-16 grid from the top left at both render sizes.
+fn check_image_colors(pdf: String, probes: &[(u32, u32, bool)]) {
     let (_dir, engine, events) = open_sample(pdf);
     for (width, thumbnail) in [(612, false), (128, true)] {
         let raster = render(
@@ -365,55 +481,11 @@ fn dark_pages_and_thumbnails_blend_translucent_image_edges_over_dark_paper() {
                 ..key(1)
             },
         );
-        let dark = raster.dark.expect("a translucent image needs dark paper");
-        for (index, coverage) in [32, 64, 128, 255, 255].into_iter().enumerate() {
-            let x = width as usize * (index * 2 + 1) / 10;
-            let i = (raster.height as usize / 2 * width as usize + x) * 4;
-            let color = if index == 4 { [255; 3] } else { [0, 0, 255] };
-            for (pixels, paper) in [(&raster.light, [255; 3]), (&dark, [40, 36, 35])] {
-                let blend = |fg: u8, coverage: u8, bg: u8| {
-                    (f32::from(fg) * f32::from(coverage)
-                        + f32::from(bg) * (255. - f32::from(coverage)))
-                        / 255.
-                };
-                for channel in 0..3 {
-                    let shown = blend(pixels[i + channel], pixels[i + 3], paper[channel]);
-                    let expected = blend(color[channel], coverage, paper[channel]);
-                    assert!(
-                        (shown - expected).abs() <= 2.,
-                        "thumbnail={thumbnail}, column={index}, channel={channel}: {shown} != {expected}"
-                    );
-                }
-            }
-        }
-    }
-}
-
-// Probe a 16-by-16 grid from the top left at both render sizes.
-fn check_image_colors(pdf: String, probes: &[(u32, u32, bool)]) {
-    let (_dir, engine, events) = open_sample(pdf);
-    for (width, thumbnail) in [(612, false), (128, true)] {
-        let request = RenderKey {
-            width,
-            thumbnail,
-            ..key(1)
-        };
-        let raster = render(&engine, &events, request);
-        let dark = raster.dark.expect("photos do not cover the page");
         for &(x, y, photo) in probes {
-            let i = ((y * raster.height / 16 * width + x * width / 16) * 4) as usize;
-            let red = [0, 0, 255, 255];
-            let light_paper = if thumbnail { [255; 4] } else { [0; 4] };
-            let dark_paper = if thumbnail {
-                [40, 36, 35, 255]
-            } else {
-                [255, 255, 255, 0]
-            };
-            assert_eq!(
-                raster.light[i..i + 4],
-                if photo { red } else { light_paper }
-            );
-            assert_eq!(dark[i..i + 4], if photo { red } else { dark_paper });
+            for (dark, paper) in [(false, [255; 3]), (true, [40, 36, 35])] {
+                let shown = displayed(&raster, x * width / 16, y * raster.height / 16, dark);
+                assert_eq!(shown, if photo { [0, 0, 255] } else { paper });
+            }
         }
     }
 }
