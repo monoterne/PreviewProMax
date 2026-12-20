@@ -125,6 +125,15 @@ fn open_window(mut session: SavedWindow, paths: Vec<PathBuf>, test: Option<PathB
             traffic_light_position: cfg!(target_os = "macos").then_some(point(px(16.), px(16.))),
         }),
         #[cfg(target_os = "linux")]
+        window_decorations: std::env::var("XDG_CURRENT_DESKTOP")
+            .ok()
+            .filter(|desktops| {
+                desktops
+                    .split(':')
+                    .any(|name| matches!(name, "GNOME" | "KDE"))
+            })
+            .map(|_| WindowDecorations::Client),
+        #[cfg(target_os = "linux")]
         icon: ::image::load_from_memory(include_bytes!("../packaging/icons/128x128.png"))
             .ok()
             .map(|img| std::sync::Arc::new(img.into_rgba8())),

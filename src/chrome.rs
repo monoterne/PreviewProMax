@@ -1,7 +1,7 @@
+#[cfg(any(windows, target_os = "linux"))]
+mod caption;
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod prompt;
-#[cfg(windows)]
-mod windows;
 
 use crate::{
     annotations::{COLORS, Shape},
@@ -17,12 +17,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(any(windows, target_os = "linux"))]
 const CAPTION_BUTTON_WIDTH: f32 = 46.;
-pub(crate) const WINDOW_CONTROLS_WIDTH: f32 = if cfg!(windows) {
-    3. * CAPTION_BUTTON_WIDTH
-} else {
-    0.
-};
+#[cfg(windows)]
+pub(crate) const WINDOW_CONTROLS_WIDTH: f32 = 3. * CAPTION_BUTTON_WIDTH;
+#[cfg(all(not(windows), any(not(target_os = "linux"), test)))]
+pub(crate) const WINDOW_CONTROLS_WIDTH: f32 = 0.;
 
 #[derive(Clone, Copy)]
 pub struct Theme {
@@ -603,12 +603,19 @@ impl Viewer {
         let tab = self.tab();
         let doc = tab.info.is_some();
         let narrow = width <= 800.;
+        #[cfg(target_os = "linux")]
+        let caption_width = if w.is_fullscreen() {
+            0.
+        } else {
+            caption::width(w)
+        };
+        #[cfg(not(target_os = "linux"))]
         let caption_width = if w.is_fullscreen() {
             0.
         } else {
             WINDOW_CONTROLS_WIDTH
         };
-        let windows_caption = caption_width > 0.;
+        let client_caption = caption_width > 0.;
         let padding = if width <= 960. { 12. } else { 16. };
         let left = if cfg!(target_os = "macos") && !w.is_fullscreen() {
             padding + 80.
@@ -682,19 +689,14 @@ impl Viewer {
         } else {
             (right + 158. - width / 2.).max(0.)
         };
-        let mut bar = row()
+        let bar = row()
             .relative()
             .w_full()
             .h(px(self.top - 41.))
-            .flex_shrink_0()
-            .when(windows_caption, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .window_control_area(WindowControlArea::Drag),
-                )
-            })
+            .flex_shrink_0();
+        #[cfg(any(windows, target_os = "linux"))]
+        let bar = bar.when(client_caption, |el| el.child(caption::drag_area()));
+        let mut bar = bar
             .child(
                 row()
                     .absolute()
@@ -710,7 +712,7 @@ impl Viewer {
                             w,
                             cx,
                         )
-                        .when(windows_caption, |el| el.occlude()),
+                        .when(client_caption, |el| el.occlude()),
                     )
                     .when(doc, |el| {
                         el.child(
@@ -726,7 +728,7 @@ impl Viewer {
                     .absolute()
                     .right(px(padding + caption_width))
                     .top(px(8.))
-                    .when(windows_caption, |el| el.occlude())
+                    .when(client_caption, |el| el.occlude())
                     .when(doc, |el| {
                         el.child(swatch)
                             .child(self.drawing_control(
@@ -781,13 +783,13 @@ impl Viewer {
                         .justify_center()
                         .child(
                             self.navigation(t, w, cx)
-                                .when(windows_caption, |el| el.occlude()),
+                                .when(client_caption, |el| el.occlude()),
                         ),
                 )
             });
-        #[cfg(windows)]
-        if windows_caption {
-            bar = bar.child(windows::buttons(t, w));
+        #[cfg(any(windows, target_os = "linux"))]
+        if client_caption {
+            bar = bar.child(caption::buttons(t, w, cx));
         }
         if cfg!(target_os = "macos") {
             bar = bar.on_mouse_down(MouseButton::Left, |e, w, _| {
@@ -1582,6 +1584,13 @@ impl Render for Viewer {
                 content = content.child(self.welcome(t, w, cx));
             }
             root = root.child(content);
+        }
+        #[cfg(target_os = "linux")]
+        if !w.is_fullscreen()
+            && !w.is_maximized()
+            && let Decorations::Client { tiling } = w.window_decorations()
+        {
+            root = root.children(caption::resize_edges(tiling));
         }
         if let Some(wrong) = self.modal {
             root = root.child(self.dialog(t, wrong, w, cx));
