@@ -1,26 +1,13 @@
 # Preview Pro Max
 
-## Workflow
+- Run MuPDF on one worker per document. Render lazily, limit raster memory and cancel stale work.
+- Keep state per tab and open queues per window. Preserve the active PDF on failed opens. Store annotations separately and keep older saves readable.
+- Translate UI text in every locale. Sync shortcuts with hints, macOS menus and the [README](README.md#keyboard-shortcuts).
+- Use synthetic PDFs with redistributable fonts. Never commit user documents or extracted pages.
 
-- Use Cargo for builds and tests. Use Node 24-based GitHub Actions and short, lowercase `type: summary` commit subjects and workflow run names. Keep CI read-only, run production builds for pushes and PRs to `main` including Dependabot, and inspect Actions runs or artifacts only when asked.
-- Use GPUI and MuPDF. Preserve size-optimized Rust releases, and the [download formats](README.md#build). Ship without development runtimes.
-- Keep the README brief. Sync shortcut changes with UI hints, macOS menus, and the README's app-specific shortcuts. Translate new UI text in every locale.
+## Checks and releases
 
-## Verification
-
-- Run `cargo check --locked --workspace --all-targets`, `cargo fmt --all --check` and `cargo test --locked --workspace`. For viewer changes run `cargo xtask test-native` to build and test the release on a desktop with graphics support.
-- For native, packaging, or dependency changes, run `cargo xtask dist` on the host and verify the artifacts.
-- Check bundle size and long-PDF scrolling after rendering changes. Check pages and thumbnails in both themes, narrow windows, and keyboard access after visual changes.
-- Keep user PDFs and extracted pages out of Git. Use synthetic fixtures with redistributable fonts.
-
-## Compatibility
-
-- Keep each document on its own worker. Render pages and thumbnails lazily. Cap rasters, cancel stale work, and evict offscreen textures. Preserve image colors on dark pages when requested.
-- Keep text selection and search offsets aligned with the same glyphs. Report extraction errors, cancel stale searches and navigation, and resolve matches before scrolling.
-- Keep document state per tab and the file-open queue per window. Release inactive surfaces and destroy closed documents. Use native drops and open OS files as tabs in the focused window.
-- Let MuPDF validate files and preserve the current document if an open fails. Keep annotations separate from source PDFs and compatible with older saves.
-
-## Releases
-
-- When cutting a release, sync the viewer version in `Cargo.toml` and `Cargo.lock`. Push to `main` and verify the build artifacts before pushing the `vVERSION` tag.
-- Publish the artifacts, corresponding source archive and changes since the last release on GitHub. Follow the [publishing guide](packaging/README.md) to publish and verify the same version on every package channel.
+- Run `cargo fmt --all --check` and the [workspace checks](README.md#tests). For viewer changes, run `cargo xtask test-native` on a graphical desktop. Check both themes, narrow windows and keyboard access.
+- Use short, lowercase `type: summary` commit subjects and workflow names. Keep CI read-only. Inspect Actions runs and artifacts only when asked.
+- For native, packaging or dependency changes, run `cargo xtask dist` and verify the [host packages](README.md#build).
+- Before tagging `vVERSION`, sync `Cargo.toml` and `Cargo.lock` and verify builds on `main`. Follow the [publishing guide](packaging/README.md) for source and package channels.

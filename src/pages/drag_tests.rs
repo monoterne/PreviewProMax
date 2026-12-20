@@ -1,6 +1,6 @@
 use crate::viewer::{
     Viewer,
-    tests::{mount, wait},
+    tests::{mount, type_target_query, wait},
 };
 use gpui::{
     Modifiers, MouseButton::Left, Pixels, Point, TestAppContext, VisualTestContext, point, px,
@@ -204,8 +204,7 @@ fn undo_and_redo_cancel_an_unfinished_stroke(cx: &mut TestAppContext) {
 fn a_stroke_cannot_span_changes_of_page_coordinates(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
     view.update_in(cx, |v, w, cx| v.command("find", w, cx));
-    cx.simulate_keystrokes("t a r g e t");
-    crate::viewer::tests::wait(&view, cx, "find", |v| v.tab().hits.len() == 72);
+    type_target_query(&view, cx);
     cx.simulate_keystrokes("escape p 1");
     let start = point(px(450.), px(320.));
     for action in ["shift-f3", "shift-r", "ctrl-=", "down", "b", "resize"] {

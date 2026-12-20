@@ -63,6 +63,14 @@ pub(crate) fn wait_until(
     }
 }
 
+#[track_caller]
+pub(crate) fn type_target_query(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("t a r g e t");
+    wait(view, cx, "72 matches for 'target'", |v| {
+        v.tab().hits.len() == 72
+    });
+}
+
 fn primary(cx: &mut VisualTestContext, key: &str) {
     let modifier = if cfg!(target_os = "macos") {
         "cmd"
@@ -179,8 +187,7 @@ fn closing_find_keeps_a_visible_match_but_respects_later_scrolling(cx: &mut Test
     cx.simulate_resize(size(px(760.), px(900.)));
     cx.simulate_keystrokes("shift-r shift-r");
     primary(cx, "f");
-    cx.simulate_keystrokes("t a r g e t");
-    wait(&view, cx, "rotated search", |v| v.tab().hits.len() == 72);
+    type_target_query(&view, cx);
     view.update_in(cx, |v, w, cx| {
         v.tab().engine.as_ref().unwrap().pause(true);
         v.select_hit(69, w, cx);
@@ -230,8 +237,7 @@ fn find_focus_wrapping_and_tab_restoration(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
     primary(cx, "f");
     assert!(view.read_with(cx, |v, _| v.tab().saved_state().results_view.is_none()));
-    cx.simulate_keystrokes("t a r g e t");
-    wait(&view, cx, "all occurrences", |v| v.tab().hits.len() == 72);
+    type_target_query(&view, cx);
     assert!(view.read_with(cx, |v, _| v.tool.is_none() && v.popup.is_none()));
     cx.simulate_keystrokes("enter");
     assert_eq!(view.read_with(cx, |v, _| v.tab().state.selected), Some(0));
@@ -387,8 +393,7 @@ fn password_protected_find_state_stays_in_memory(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("r e a d e r enter");
     wait(&view, cx, "unlocked PDF", |v| v.tabs.len() == 2);
     primary(cx, "f");
-    cx.simulate_keystrokes("t a r g e t");
-    wait(&view, cx, "private search", |v| v.tab().hits.len() == 72);
+    type_target_query(&view, cx);
     view.update_in(cx, |v, w, cx| {
         v.select_hit(69, w, cx);
         v.save(false);
@@ -1148,8 +1153,7 @@ fn panning_an_offscreen_foldout_does_not_cancel_queued_find(cx: &mut TestAppCont
 fn find_and_page_entry_follow_the_last_requested_destination(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
     primary(cx, "f");
-    cx.simulate_keystrokes("t a r g e t");
-    wait(&view, cx, "find", |v| v.tab().hits.len() == 72);
+    type_target_query(&view, cx);
     cx.simulate_keystrokes("escape g 1 2 shift-f3 tab");
     view.read_with(cx, |v, cx| {
         assert_eq!(v.tab().state.page, 24);
@@ -1327,8 +1331,7 @@ fn shortcuts_survive_palette_undo_and_color_reset(cx: &mut TestAppContext) {
 fn scrolling_the_focused_result_away_keeps_shortcuts(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
     primary(cx, "f");
-    cx.simulate_keystrokes("t a r g e t");
-    wait(&view, cx, "find results", |v| v.tab().hits.len() == 72);
+    type_target_query(&view, cx);
     cx.simulate_keystrokes("shift-enter");
     wait(&view, cx, "final page", |v| {
         v.tab().image(24, false).is_some()
@@ -1535,8 +1538,7 @@ fn inactive_tabs_drop_large_and_unfinished_searches_and_resume_at_the_same_hit(
 ) {
     let (_dir, view, cx) = mount(cx);
     primary(cx, "f");
-    cx.simulate_keystrokes("t a r g e t");
-    wait(&view, cx, "initial results", |v| v.tab().hits.len() == 72);
+    type_target_query(&view, cx);
     view.update_in(cx, |v, w, cx| {
         let tab = v.tab_mut();
         let id = tab.id;

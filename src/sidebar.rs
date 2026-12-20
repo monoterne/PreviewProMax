@@ -986,8 +986,10 @@ impl Viewer {
 
 #[cfg(test)]
 mod tests {
-    use super::{Hit, Outline, Tab, reveal, thumbnails, toggle_outline, visit_outline};
+    use super::{Hit, Outline, Tab, Viewer, reveal, thumbnails, toggle_outline, visit_outline};
     use crate::pdf::Info;
+    use crate::viewer::tests::{exceed_search_budget, mount, type_target_query, wait};
+    use gpui::{Modifiers, MouseButton, point, px, size};
 
     fn tab() -> Tab {
         let pages = [[612., 792.], [500., 792.]].repeat(120);
@@ -1099,10 +1101,18 @@ mod tests {
         }
     }
 
+    #[track_caller]
+    fn assert_selected_result_visible(v: &Viewer, index: usize) {
+        let tab = v.tab();
+        assert_eq!(tab.state.selected, Some(index));
+        let row = super::hit_rows(tab)[index];
+        let top = tab.state.results_top;
+        assert!(row.y >= top && row.y + row.h <= top + v.view[1] - super::RESULTS_TOP);
+    }
+
     #[gpui::test]
     fn resizing_find_retains_visible_matches_and_independent_scroll(cx: &mut gpui::TestAppContext) {
-        use gpui::{px, size};
-        let (_dir, view, cx) = crate::viewer::tests::mount(cx);
+        let (_dir, view, cx) = mount(cx);
         view.update_in(cx, |v, w, cx| {
             let t = v.tab_mut();
             t.state.panel = "search".into();
@@ -1114,10 +1124,8 @@ mod tests {
         for (width, h) in [(960., 99.), (975., 81.), (1000., 81.)] {
             cx.simulate_resize(size(px(width), px(760.)));
             view.read_with(cx, |v, _| {
-                let top = v.tab().state.results_top;
-                let row = super::hit_rows(v.tab())[50];
-                assert_eq!(row.h, h);
-                assert!(row.y >= top && row.y + row.h <= top + v.view[1] - super::RESULTS_TOP);
+                assert_eq!(super::hit_rows(v.tab())[50].h, h);
+                assert_selected_result_visible(v, 50);
             });
         }
         view.update(cx, |v, cx| {
@@ -1133,23 +1141,14 @@ mod tests {
 
     #[gpui::test]
     fn reopening_find_reveals_matches_selected_while_hidden(cx: &mut gpui::TestAppContext) {
-        use crate::viewer::tests::{mount, wait};
-        use gpui::{px, size};
         let (_dir, view, cx) = mount(cx);
         cx.simulate_resize(size(px(1000.), px(480.)));
         view.update_in(cx, |v, w, cx| v.command("find", w, cx));
-        cx.simulate_keystrokes("t a r g e t");
-        wait(&view, cx, "initial results", |v| v.tab().hits.len() == 72);
+        type_target_query(&view, cx);
         let reopen = |cx: &mut gpui::VisualTestContext, selected: usize| {
             view.update_in(cx, |v, w, cx| v.command("find", w, cx));
             cx.run_until_parked();
-            view.read_with(cx, |v, _| {
-                let tab = v.tab();
-                assert_eq!(tab.state.selected, Some(selected));
-                let row = super::hit_rows(tab)[selected];
-                let top = tab.state.results_top;
-                assert!(row.y >= top && row.y + row.h <= top + v.view[1] - super::RESULTS_TOP);
-            });
+            view.read_with(cx, |v, _| assert_selected_result_visible(v, selected));
         };
         activate(cx, "escape");
         cx.simulate_resize(size(px(960.), px(760.)));
@@ -1166,12 +1165,9 @@ mod tests {
 
     #[gpui::test]
     fn evicted_find_results_follow_sidebar_resize(cx: &mut gpui::TestAppContext) {
-        use crate::viewer::tests::{exceed_search_budget, mount, wait};
-        use gpui::{px, size};
         let (_dir, view, cx) = mount(cx);
         view.update_in(cx, |v, w, cx| v.command("find", w, cx));
-        cx.simulate_keystrokes("t a r g e t");
-        wait(&view, cx, "initial results", |v| v.tab().hits.len() == 72);
+        type_target_query(&view, cx);
         view.update_in(cx, |v, w, cx| v.select_hit(50, w, cx));
         let resize_while_inactive = |cx: &mut gpui::VisualTestContext, width| {
             view.update_in(cx, |v, w, cx| {
@@ -1185,12 +1181,8 @@ mod tests {
         };
         resize_while_inactive(cx, 1000.);
         view.update(cx, |v, _| {
-            let top = v.tab().state.results_top;
-            let rows = super::hit_rows(v.tab());
-            assert_eq!(v.tab().state.selected, Some(50));
-            let row = rows[50];
-            assert!(row.y >= top && row.y + row.h <= top + v.view[1] - super::RESULTS_TOP);
-            v.tab_mut().state.results_top = rows[10].y + 23.;
+            assert_selected_result_visible(v, 50);
+            v.tab_mut().state.results_top = super::hit_rows(v.tab())[10].y + 23.;
         });
         resize_while_inactive(cx, 960.);
         view.read_with(cx, |v, _| {
@@ -1203,15 +1195,10 @@ mod tests {
 
     #[gpui::test]
     fn reopening_after_an_inactive_resize_keeps_the_find_position(cx: &mut gpui::TestAppContext) {
-        use crate::viewer::tests::{exceed_search_budget, mount, wait};
-        use gpui::{px, size};
         for manual in [false, true] {
             let (dir, view, source) = mount(cx);
             view.update_in(source, |v, w, cx| v.command("find", w, cx));
-            source.simulate_keystrokes("t a r g e t");
-            wait(&view, source, "initial results", |v| {
-                v.tab().hits.len() == 72
-            });
+            type_target_query(&view, source);
             view.update_in(source, |v, w, cx| {
                 v.select_hit(50, w, cx);
                 if manual {
@@ -1234,14 +1221,12 @@ mod tests {
                 v.tab().hits.len() == 72
             });
             view.read_with(target, |v, _| {
-                let top = v.tab().state.results_top;
-                let rows = super::hit_rows(v.tab());
-                assert_eq!(v.tab().state.selected, Some(50));
                 if manual {
-                    assert_eq!(top, rows[10].y + 23.);
+                    let tab = v.tab();
+                    assert_eq!(tab.state.selected, Some(50));
+                    assert_eq!(tab.state.results_top, super::hit_rows(tab)[10].y + 23.);
                 } else {
-                    let row = rows[50];
-                    assert!(row.y >= top && row.y + row.h <= top + v.view[1] - super::RESULTS_TOP);
+                    assert_selected_result_visible(v, 50);
                 }
             });
         }
@@ -1255,20 +1240,24 @@ mod tests {
         });
     }
 
+    fn chapters(count: usize) -> Vec<Outline> {
+        (1..=count)
+            .map(|page| Outline {
+                title: format!("Chapter {page}"),
+                page: Some(page),
+                position: None,
+                children: vec![],
+                open: false,
+            })
+            .collect()
+    }
+
     #[gpui::test]
     fn keyboard_reaches_unmounted_chapters(cx: &mut gpui::TestAppContext) {
-        let (_dir, view, cx) = crate::viewer::tests::mount(cx);
+        let (_dir, view, cx) = mount(cx);
         view.update(cx, |v, cx| {
             let tab = v.tab_mut();
-            tab.info.as_mut().unwrap().outline = (1..=24)
-                .map(|page| Outline {
-                    title: format!("Chapter {page}"),
-                    page: Some(page),
-                    position: None,
-                    children: vec![],
-                    open: false,
-                })
-                .collect();
+            tab.info.as_mut().unwrap().outline = chapters(24);
             tab.links.clear();
             cx.notify();
         });
@@ -1294,8 +1283,6 @@ mod tests {
 
     #[gpui::test]
     fn thumbnail_clicks_keep_one_frame_and_skip_superseded_pages(cx: &mut gpui::TestAppContext) {
-        use crate::viewer::tests::{mount, wait};
-        use gpui::{Modifiers, point, px};
         let (_dir, view, cx) = mount(cx);
         view.update(cx, |v, cx| {
             let tab = v.tab_mut();
@@ -1341,8 +1328,6 @@ mod tests {
 
     #[gpui::test]
     fn closing_sidebar_keeps_the_whole_search_result(cx: &mut gpui::TestAppContext) {
-        use crate::viewer::tests::{mount, wait};
-        use gpui::{px, size};
         let (_dir, view, cx) = mount(cx);
         cx.simulate_resize(size(px(760.), px(900.)));
         let lines = [[0.10, 0.76, 0.40, 0.78], [0.10, 0.84, 0.30, 0.86]];
@@ -1373,8 +1358,6 @@ mod tests {
 
     #[gpui::test]
     fn closing_sidebar_keeps_the_rotated_last_page_in_view(cx: &mut gpui::TestAppContext) {
-        use crate::viewer::tests::{mount, wait};
-        use gpui::{px, size};
         let (_dir, view, cx) = mount(cx);
         cx.simulate_resize(size(px(580.), px(1080.)));
         cx.simulate_keystrokes("shift-r");
@@ -1411,7 +1394,7 @@ mod tests {
 
     #[gpui::test]
     fn keyboard_reaches_unmounted_thumbnails_and_results(cx: &mut gpui::TestAppContext) {
-        let (_dir, view, cx) = crate::viewer::tests::mount(cx);
+        let (_dir, view, cx) = mount(cx);
         view.update(cx, |v, cx| {
             v.tab_mut().links.clear();
             cx.notify();
@@ -1459,20 +1442,11 @@ mod tests {
     fn growing_the_outline_view_restores_entries_above_the_old_offset(
         cx: &mut gpui::TestAppContext,
     ) {
-        use gpui::{px, size};
-        let (_dir, view, cx) = crate::viewer::tests::mount(cx);
+        let (_dir, view, cx) = mount(cx);
         cx.simulate_resize(size(px(760.), px(480.)));
         view.update_in(cx, |v, w, cx| {
             let t = v.tab_mut();
-            t.info.as_mut().unwrap().outline = (1..=15)
-                .map(|page| Outline {
-                    title: format!("Chapter {page}"),
-                    page: Some(page),
-                    position: None,
-                    children: vec![],
-                    open: false,
-                })
-                .collect();
+            t.info.as_mut().unwrap().outline = chapters(15);
             t.outline_top = 201.;
             v.command("contents", w, cx);
         });
@@ -1483,10 +1457,19 @@ mod tests {
         assert_eq!(view.read_with(cx, |v, _| v.tab().outline_top), 0.);
     }
 
+    #[track_caller]
+    fn assert_active_thumbnail_visible(v: &Viewer, page: usize) {
+        let t = v.tab();
+        assert_eq!(t.state.page, page);
+        let (_, [_, h], y) = super::page_cards(t, v.view[1], 0.)
+            .find(|row| row.0 == page)
+            .unwrap();
+        assert!(y >= 0. && y + h + super::CARD_EXTRA <= v.view[1] - super::PAGES_TOP);
+    }
+
     #[gpui::test]
     fn zoom_and_initial_layout_reveal_the_active_thumbnail(cx: &mut gpui::TestAppContext) {
-        use gpui::{px, size};
-        let (_dir, view, cx) = crate::viewer::tests::mount(cx);
+        let (_dir, view, cx) = mount(cx);
         cx.simulate_resize(size(px(760.), px(480.)));
         view.update_in(cx, |v, w, cx| {
             v.go(5, None, w, cx);
@@ -1497,16 +1480,8 @@ mod tests {
             v.zoom(3., anchor, cx);
         });
         cx.run_until_parked();
-        let visible = |v: &super::Viewer, page| {
-            let t = v.tab();
-            assert_eq!(t.state.page, page);
-            let (_, [_, h], y) = super::page_cards(t, v.view[1], 0.)
-                .find(|row| row.0 == page)
-                .unwrap();
-            assert!(y >= 0. && y + h + super::CARD_EXTRA <= v.view[1] - super::PAGES_TOP);
-        };
         view.update(cx, |v, cx| {
-            visible(v, 6);
+            assert_active_thumbnail_visible(v, 6);
             let t = v.tab_mut();
             t.layout = Default::default();
             t.state.top = 0.;
@@ -1516,7 +1491,7 @@ mod tests {
         });
         cx.run_until_parked();
         view.update(cx, |v, cx| {
-            visible(v, 24);
+            assert_active_thumbnail_visible(v, 24);
             v.tab_mut().state.thumbnail_top = 300.;
             cx.notify();
         });
@@ -1526,7 +1501,7 @@ mod tests {
 
     #[gpui::test]
     fn rotating_a_middle_page_keeps_its_thumbnail_in_view(cx: &mut gpui::TestAppContext) {
-        let (_dir, view, cx) = crate::viewer::tests::mount(cx);
+        let (_dir, view, cx) = mount(cx);
         view.update_in(cx, |v, w, cx| v.go(12, None, w, cx));
         cx.run_until_parked();
         for rotation in [90, 180] {
@@ -1537,24 +1512,20 @@ mod tests {
             });
             view.read_with(cx, |v, _| {
                 let t = v.tab();
-                assert_eq!((t.state.page, t.state.rotation), (12, rotation));
+                assert_eq!(t.state.rotation, rotation);
                 assert!(
                     t.wanted
                         .iter()
                         .any(|k| k.thumbnail && k.page == 12 && k.rotation == rotation)
                 );
-                let (_, [_, h], y) = super::page_cards(t, v.view[1], 0.)
-                    .find(|row| row.0 == 12)
-                    .unwrap();
-                assert!(y >= 0. && y + h + super::CARD_EXTRA <= v.view[1] - super::PAGES_TOP);
+                assert_active_thumbnail_visible(v, 12);
             });
         }
     }
 
     #[gpui::test]
     fn scrollbar_tracks_drag_outside_track(cx: &mut gpui::TestAppContext) {
-        use gpui::{Modifiers, MouseButton, point, px};
-        let (_dir, view, cx) = crate::viewer::tests::mount(cx);
+        let (_dir, view, cx) = mount(cx);
         let start = view.read_with(cx, |v, _| {
             point(px(v.side - 5.), px(v.top + super::PAGES_TOP + 10.))
         });

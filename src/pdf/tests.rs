@@ -35,6 +35,44 @@ fn opened(events: &Receiver<Event>) -> Info {
     }
 }
 
+fn open_sample(pdf: String) -> (tempfile::TempDir, Engine, Receiver<Event>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.pdf");
+    std::fs::write(&path, pdf).unwrap();
+    let (engine, events) = Engine::open(path);
+    opened(&events);
+    (dir, engine, events)
+}
+
+#[track_caller]
+fn search(engine: &Engine, events: &Receiver<Event>, id: u64, query: &str) -> Vec<Hit> {
+    engine.find(id, query.into());
+    match next(events) {
+        Event::Found(actual, hits) if actual == id => hits,
+        other => panic!("Expected results for {query:?} (id {id}), got {other:?}"),
+    }
+}
+
+#[track_caller]
+fn assert_match(
+    text: &PageText,
+    hits: &[Hit],
+    query: &str,
+    expected: std::ops::Range<usize>,
+    original: &str,
+) {
+    assert_eq!(hits.len(), 1, "{query}");
+    let hit = &hits[0];
+    assert_eq!(hit.range, expected, "{query}");
+    assert_eq!(hit.rects, text.rects(expected), "{query}");
+    assert_eq!(text.copy(hit.range.clone()), original, "{query}");
+    assert_eq!(
+        &hit.snippet[hit.matched.clone()],
+        original.replace('\n', " "),
+        "{query}"
+    );
+}
+
 fn render(engine: &Engine, events: &Receiver<Event>, key: RenderKey) -> Raster {
     engine.request(vec![key]);
     match next(events) {
@@ -110,14 +148,7 @@ fn reference_fixture() {
 fn search_preserves_occurrences_and_line_breaks() {
     let (engine, events) = Engine::open(fixture());
     opened(&events);
-    let search = |id, query: &str| {
-        engine.find(id, query.into());
-        match next(&events) {
-            Event::Found(actual, hits) if actual == id => hits,
-            other => panic!("Expected query {id}, got {other:?}"),
-        }
-    };
-    let hits = search(1, "TÁRGET");
+    let hits = search(&engine, &events, 1, "TÁRGET");
     assert_eq!(hits.len(), 72);
     for (index, hit) in hits.iter().enumerate() {
         assert_eq!(hit.page, index / 3 + 1);
@@ -129,7 +160,7 @@ fn search_preserves_occurrences_and_line_breaks() {
         ("split   target", "split target"),
         ("international", "inter- national"),
     ] {
-        let hits = search(2, query);
+        let hits = search(&engine, &events, 2, query);
         assert_eq!(hits.len(), 24);
         assert_eq!(&hits[0].snippet[hits[0].matched.clone()], expected);
         assert_eq!(hits[0].rects.len(), 2);
@@ -144,28 +175,17 @@ fn search_preserves_occurrences_and_line_breaks() {
     );
     let text = rotated.text.unwrap();
     assert_eq!(text.rects(hits[0].range.clone()), hits[0].rects);
-    assert!(search(3, "no-such-word").is_empty());
+    assert!(search(&engine, &events, 3, "no-such-word").is_empty());
 }
 
 #[test]
 fn search_respects_compound_hyphens_and_ignores_accents() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("normalization.pdf");
     let stream = r"BT /F3 20 Tf 40 700 Td (non-) Tj 0 -35 Td (English) Tj
         0 -35 Td (inter-) Tj 0 -35 Td (national) Tj
         0 -35 Td (fran\347ais re\347u) Tj
         0 -35 Td (UP-) Tj 0 -35 Td (PER) Tj ET";
-    std::fs::write(&path, sample_text_pdf(stream)).unwrap();
-    let (engine, events) = Engine::open(path);
-    opened(&events);
+    let (_dir, engine, events) = open_sample(sample_text_pdf(stream));
     let text = render(&engine, &events, key(1)).text.unwrap();
-    let search = |query: &str| {
-        engine.find(1, query.into());
-        match next(&events) {
-            Event::Found(1, hits) => hits,
-            other => panic!("Expected results for {query}, got {other:?}"),
-        }
-    };
     for (query, expected, original) in [
         ("non-English", 0..11, "non-\nEnglish"),
         ("international", 11..25, "inter-\nnational"),
@@ -175,19 +195,11 @@ fn search_respects_compound_hyphens_and_ignores_accents() {
         ("rec\u{327}u", 34..38, "reçu"),
         ("upper", 38..44, "UP-\nPER"),
     ] {
-        let hits = search(query);
-        assert_eq!(hits.len(), 1, "{query}");
-        let hit = &hits[0];
-        assert_eq!(hit.range, expected, "{query}");
-        assert_eq!(hit.rects, text.rects(expected));
-        assert_eq!(text.copy(hit.range.clone()), original);
-        assert_eq!(
-            &hit.snippet[hit.matched.clone()],
-            original.replace('\n', " ")
-        );
+        let hits = search(&engine, &events, 1, query);
+        assert_match(&text, &hits, query, expected, original);
     }
     for query in ["nonEnglish", "inter-national", "up-per"] {
-        assert!(search(query).is_empty(), "{query}");
+        assert!(search(&engine, &events, 1, query).is_empty(), "{query}");
     }
 }
 
@@ -203,25 +215,14 @@ fn search_keeps_pdfjs_significant_marks() {
 
 #[test]
 fn search_optional_spaces_keep_original_glyphs_and_snippets() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("punctuation.pdf");
     let stream = r"BT /F1 20 Tf 40 700 Td (A - B code: 123) Tj
         0 -35 Td (label:) Tj 0 -35 Td (456) Tj
         0 -35 Td (C \320 D) Tj 0 -35 Td (C + +) Tj
         0 -35 Td (X -- Y X - - Y X = Y X-Y) Tj
         0 -35 Td (foo .* bar foo bar) Tj 0 -35 Td (aaa : z) Tj
         0 -35 Td (! a ! ! a! ID : 8 id:8) Tj ET";
-    std::fs::write(&path, sample_text_pdf(stream)).unwrap();
-    let (engine, events) = Engine::open(path);
-    opened(&events);
+    let (_dir, engine, events) = open_sample(sample_text_pdf(stream));
     let text = render(&engine, &events, key(1)).text.unwrap();
-    let search = |query: &str| {
-        engine.find(1, query.into());
-        match next(&events) {
-            Event::Found(1, hits) => hits,
-            other => panic!("Expected results for {query}, got {other:?}"),
-        }
-    };
     // Checked against the PDF.js 6.5.438 find controller, including queries
     // beginning and ending with punctuation. Line breaks don't count as glyphs.
     for (query, expected, original) in [
@@ -237,16 +238,8 @@ fn search_optional_spaces_keep_original_glyphs_and_snippets() {
         ("C—D", 24..29, "C — D"),
         ("C++", 29..34, "C + +"),
     ] {
-        let hits = search(query);
-        assert_eq!(hits.len(), 1, "{query}");
-        let hit = &hits[0];
-        assert_eq!(hit.range, expected, "{query}");
-        assert_eq!(hit.rects, text.rects(expected));
-        assert_eq!(text.copy(hit.range.clone()), original);
-        assert_eq!(
-            &hit.snippet[hit.matched.clone()],
-            original.replace('\n', " ")
-        );
+        let hits = search(&engine, &events, 1, query);
+        assert_match(&text, &hits, query, expected, original);
     }
 
     for (query, expected) in [
@@ -255,11 +248,11 @@ fn search_optional_spaces_keep_original_glyphs_and_snippets() {
         ("aa:z", "aa : z"),
         ("!a!", "! a!"),
     ] {
-        let hits = search(query);
+        let hits = search(&engine, &events, 1, query);
         assert_eq!(hits.len(), 1, "{query}");
         assert_eq!(text.copy(hits[0].range.clone()), expected);
     }
-    let hits = search("id:8");
+    let hits = search(&engine, &events, 1, "id:8");
     assert_eq!(hits.len(), 2);
     for (index, original) in ["ID : 8", "id:8"].iter().enumerate() {
         assert_eq!(hits[index].occurrence, index + 1);
@@ -267,7 +260,7 @@ fn search_optional_spaces_keep_original_glyphs_and_snippets() {
     }
     // Explicit spaces are required. Equals is a symbol, not punctuation.
     for query in ["X - Y", "X=Y", "foo.bar", &"C+".repeat(50_000)] {
-        assert!(search(query).is_empty(), "{query}");
+        assert!(search(&engine, &events, 1, query).is_empty(), "{query}");
     }
 }
 
@@ -334,11 +327,7 @@ fn dark_pages_and_thumbnails_preserve_repeated_image_tiles() {
 
 // Probe a 16-by-16 grid from the top left at both render sizes.
 fn check_image_colors(pdf: String, probes: &[(u32, u32, bool)]) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("photos.pdf");
-    std::fs::write(&path, pdf).unwrap();
-    let (engine, events) = Engine::open(path);
-    opened(&events);
+    let (_dir, engine, events) = open_sample(pdf);
     for (width, thumbnail) in [(612, false), (128, true)] {
         let request = RenderKey {
             width,
@@ -359,12 +348,8 @@ fn check_image_colors(pdf: String, probes: &[(u32, u32, bool)]) {
 
 #[test]
 fn preserved_full_page_scans_share_one_surface() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("scan.pdf");
     let stream = "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID ff0000> EI Q";
-    std::fs::write(&path, sample_text_pdf(stream)).unwrap();
-    let (engine, events) = Engine::open(path);
-    opened(&events);
+    let (_dir, engine, events) = open_sample(sample_text_pdf(stream));
     for thumbnail in [false, true] {
         let mut request = RenderKey {
             thumbnail,
@@ -684,13 +669,7 @@ fn legacy_items_match_pdfjs_for_spaces_empty_items_and_position_changes() {
         (r"(First \256Second) Tj", 0, 7), // StandardEncoding fi ligature.
     ] {
         let stream = format!("BT /F1 20 Tf 40 700 Td {operators} 0 -35 Td (Other line) Tj ET");
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("text.pdf");
-        std::fs::write(&path, sample_text_pdf(&stream)).unwrap();
-        let (engine, events) = Engine::open(path);
-        opened(&events);
-        engine.legacy_pages([1]);
-        let text = render(&engine, &events, key(1)).text.unwrap();
+        let text = legacy_text(sample_text_pdf(&stream));
         assert_eq!(text.legacy_offsets.len(), item + 2, "{operators}");
         let second = text.legacy_range(item, offset, item, offset + 6).unwrap();
         assert_eq!(text.copy(second), "Second", "{operators}");
@@ -805,13 +784,7 @@ fn legacy_item_two_tracks_transforms_and_explicit_spaces() {
         let stream = format!(
             "BT /F1 20 Tf 40 700 Td {operators} 0 -35 Td (Other line) Tj 0 -35 Td (Last part) Tj ET"
         );
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("spacing.pdf");
-        std::fs::write(&path, sample_text_pdf(&stream)).unwrap();
-        let (engine, events) = Engine::open(path);
-        opened(&events);
-        engine.legacy_pages([1]);
-        let text = render(&engine, &events, key(1)).text.unwrap();
+        let text = legacy_text(sample_text_pdf(&stream));
         let range = text.legacy_range(2, 0, 2, 4).unwrap();
         assert_eq!(text.copy(range), saved, "{operators}");
         assert_eq!(text.legacy_offsets[0].len(), first.len() + 1, "{operators}");
@@ -819,11 +792,7 @@ fn legacy_item_two_tracks_transforms_and_explicit_spaces() {
 }
 
 fn legacy_text(pdf: String) -> PageText {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("legacy.pdf");
-    std::fs::write(&path, pdf).unwrap();
-    let (engine, events) = Engine::open(path);
-    opened(&events);
+    let (_dir, engine, events) = open_sample(pdf);
     engine.legacy_pages([1]);
     render(&engine, &events, key(1)).text.unwrap()
 }
@@ -891,17 +860,11 @@ fn legacy_balanced_literals_do_not_hide_marks_or_create_boundaries() {
 
 #[test]
 fn legacy_ambiguous_scaling_does_not_guess_item_indices() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("ambiguous.pdf");
     // Both Tz and Tm could explain a 1.2-wide span, with different splits.
     let stream = "BT /F1 20 Tf 40 700 Td 120 Tz (Heading) Tj
         100 Tz 1.2 0 0 1 40 665 Tm [(First) -550 (Second)] TJ
         0 -35 Td (Other line) Tj 0 -35 Td (Last part) Tj ET";
-    std::fs::write(&path, sample_text_pdf(stream)).unwrap();
-    let (engine, events) = Engine::open(path);
-    opened(&events);
-    engine.legacy_pages([1]);
-    let text = render(&engine, &events, key(1)).text.unwrap();
+    let text = legacy_text(sample_text_pdf(stream));
     assert!(text.legacy_range(3, 0, 3, 4).is_none());
     assert_eq!(text.copy(0..7), "Heading");
 }
@@ -914,16 +877,10 @@ fn legacy_unaligned_text_never_guesses_marked_or_scaled_boundaries() {
         "(First) Tj /P BMC (Second) Tj EMC",
         "(First) Tj 0.8 0 0 0.8 40 665 Tm (Second) Tj",
     ] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("unaligned.pdf");
         let stream = format!(
             r"BT /F1 20 Tf 40 700 Td {operators} 0 -35 Td (Other line) Tj 0 -35 Td (\256) Tj ET"
         );
-        std::fs::write(&path, sample_text_pdf(&stream)).unwrap();
-        let (engine, events) = Engine::open(path);
-        opened(&events);
-        engine.legacy_pages([1]);
-        let text = render(&engine, &events, key(1)).text.unwrap();
+        let text = legacy_text(sample_text_pdf(&stream));
         assert!(text.legacy_offsets.is_empty(), "{operators}");
         assert!(text.copy(0..text.glyphs.len()).ends_with("Other line\nfi"));
     }
@@ -938,16 +895,10 @@ fn legacy_marked_content_flushes_items_and_keeps_empty_line_breaks() {
         ("<4669727374> Tj /P BMC <5365636F6E64> Tj", "(Last part)"),
         ("(First) Tj /P BMC (Second) Tj", r"(He said \(test\))"),
     ] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("marked.pdf");
         let stream = format!(
             "BT /F1 20 Tf 40 700 Td {marked} EMC 0 -35 Td (Other line) Tj 0 -35 Td {tail} Tj ET"
         );
-        std::fs::write(&path, sample_text_pdf(&stream)).unwrap();
-        let (engine, events) = Engine::open(path);
-        opened(&events);
-        engine.legacy_pages([1]);
-        let text = render(&engine, &events, key(1)).text.unwrap();
+        let text = legacy_text(sample_text_pdf(&stream));
         assert_eq!(text.legacy_offsets.len(), 5);
         assert_eq!(text.copy(text.legacy_range(1, 0, 1, 4).unwrap()), "Seco");
         assert_eq!(text.copy(text.legacy_range(1, 0, 1, 6).unwrap()), "Second");
@@ -958,15 +909,9 @@ fn legacy_marked_content_flushes_items_and_keeps_empty_line_breaks() {
 
 #[test]
 fn legacy_scaled_text_keeps_the_highlight_on_the_third_line() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("scaled.pdf");
     let stream = "BT /F1 20 Tf 40 700 Td 90 Tz [(First:) -650 (Name)] TJ
         0 -35 Td (Other line) Tj 0 -35 Td (The end) Tj ET";
-    std::fs::write(&path, sample_text_pdf(stream)).unwrap();
-    let (engine, events) = Engine::open(path);
-    opened(&events);
-    engine.legacy_pages([1]);
-    let text = render(&engine, &events, key(1)).text.unwrap();
+    let text = legacy_text(sample_text_pdf(stream));
     // PDF.js returned three items: "First: Name", "Other line", "The end".
     let saved = text.legacy_range(2, 0, 2, 4).unwrap();
     assert_eq!(text.copy(saved), "The ");
@@ -980,12 +925,7 @@ fn legacy_items_split_on_font_or_size_without_adding_line_breaks() {
         let stream = format!(
             "BT /F1 20 Tf 40 700 Td (First:) Tj {font} Tf (BOLD) Tj 0 -35 Td (Other line) Tj ET"
         );
-        let data = sample_text_pdf(&stream);
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("runs.pdf");
-        std::fs::write(&path, data).unwrap();
-        let (engine, events) = Engine::open(path);
-        opened(&events);
+        let (_dir, engine, events) = open_sample(sample_text_pdf(&stream));
         engine.legacy_pages([1]);
         let text = render(&engine, &events, key(1)).text.unwrap();
         assert_eq!(text.legacy_offsets.len(), 3);
@@ -996,10 +936,9 @@ fn legacy_items_split_on_font_or_size_without_adding_line_breaks() {
         );
         assert!(text.legacy_range(1, 0, 1, 5).is_none());
         assert_eq!(text.copy(0..20), "First:BOLD\nOther line");
-        engine.find(1, "first:bold".into());
-        assert!(
-            matches!(next(&events), Event::Found(1, hits) if hits.len() == 1 && hits[0].rects.len() == 1)
-        );
+        let hits = search(&engine, &events, 1, "first:bold");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].rects.len(), 1);
     }
 }
 
@@ -1239,15 +1178,10 @@ fn copy_includes_offscreen_pages_and_reversed_ranges_without_rasters() {
 
 #[test]
 fn markup_follows_the_intrinsic_text_direction_after_reopening() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("rotated.pdf");
-    std::fs::write(
-        &path,
-        sample_rotated_pdf("BT /F1 20 Tf 40 400 Td (Words Along The Page) Tj ET", 90),
-    )
-    .unwrap();
-    let (engine, events) = Engine::open(path);
-    opened(&events);
+    let (_dir, engine, events) = open_sample(sample_rotated_pdf(
+        "BT /F1 20 Tf 40 400 Td (Words Along The Page) Tj ET",
+        90,
+    ));
     let text = render(&engine, &events, key(1)).text.unwrap();
     for style in [Style::Underline, Style::Strike] {
         let mark = Markup::from_text(1, style, &text, 0..text.glyphs.len());
@@ -1260,15 +1194,9 @@ fn markup_follows_the_intrinsic_text_direction_after_reopening() {
 
 #[test]
 fn find_and_copy_respect_positioned_word_gaps_without_shifting_ranges() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("word-gap.pdf");
-    std::fs::write(
-        &path,
-        sample_text_pdf("BT /F1 20 Tf 40 700 Td [(First) -130 (Second)] TJ ET"),
-    )
-    .unwrap();
-    let (engine, events) = Engine::open(path);
-    opened(&events);
+    let (_dir, engine, events) = open_sample(sample_text_pdf(
+        "BT /F1 20 Tf 40 700 Td [(First) -130 (Second)] TJ ET",
+    ));
     let text = render(&engine, &events, key(1)).text.unwrap();
     assert_eq!(text.word_at(6), 5..11);
     for (id, query, expected) in [
@@ -1276,10 +1204,7 @@ fn find_and_copy_respect_positioned_word_gaps_without_shifting_ranges() {
         (2, "FirstSecond", 0),
         (3, "Second", 1),
     ] {
-        engine.find(id, query.into());
-        let Event::Found(_, hits) = next(&events) else {
-            panic!("expected search results")
-        };
+        let hits = search(&engine, &events, id, query);
         assert_eq!(hits.len(), expected, "{query}");
         for hit in hits {
             assert_eq!(text.copy(hit.range.clone()), query);
@@ -1317,12 +1242,8 @@ fn transformed_word_gaps_match_pdfjs_for_copy_find_and_selection() {
         ("(First Second) Tj", true),
         ("(First   Second) Tj", true),
     ] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("word-gap.pdf");
         let stream = format!("BT /F1 20 Tf 40 700 Td {operators} ET");
-        std::fs::write(&path, sample_text_pdf(&stream)).unwrap();
-        let (engine, events) = Engine::open(path);
-        opened(&events);
+        let (_dir, engine, events) = open_sample(sample_text_pdf(&stream));
         let text = render(&engine, &events, key(1)).text.unwrap();
         let full = 0..text.glyphs.len();
         let second = full.end - 6..full.end;
@@ -1351,10 +1272,7 @@ fn transformed_word_gaps_match_pdfjs_for_copy_find_and_selection() {
             .into_iter()
             .enumerate()
         {
-            engine.find(id as u64, query.into());
-            let Event::Found(_, hits) = next(&events) else {
-                panic!("expected search results");
-            };
+            let hits = search(&engine, &events, id as u64, query);
             assert_eq!(
                 hits.len(),
                 usize::from(query == expected || query == "Second"),
@@ -1377,20 +1295,13 @@ fn transformed_word_gaps_match_pdfjs_for_copy_find_and_selection() {
 fn ligature_components_have_visible_hits_and_keep_their_item_offset() {
     for rotation in [0, 90, 180, 270] {
         let pdf = sample_rotated_pdf(r"BT /F1 20 Tf 40 700 Td (\256le \257) Tj ET", rotation);
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("ligatures.pdf");
-        std::fs::write(&path, pdf).unwrap();
-        let (engine, events) = Engine::open(path);
-        opened(&events);
+        let (_dir, engine, events) = open_sample(pdf);
         engine.legacy_pages([1]);
         let text = render(&engine, &events, key(1)).text.unwrap();
         assert_eq!(text.copy(0..7), "file fl");
         assert_eq!(text.legacy_range(0, 4, 0, 5), Some(5..7));
         for (index, query) in [(1, "i"), (1, "ile"), (6, "l")] {
-            engine.find(index as u64, query.into());
-            let Event::Found(_, hits) = next(&events) else {
-                panic!("expected ligature")
-            };
+            let hits = search(&engine, &events, index as u64, query);
             assert_eq!(hits.len(), if query == "l" { 2 } else { 1 });
             let hit = hits.last().unwrap();
             assert_eq!(text.copy(hit.range.clone()), query);
@@ -1407,15 +1318,9 @@ fn ligature_components_have_visible_hits_and_keep_their_item_offset() {
 
 #[test]
 fn words_stop_at_punctuation_and_keep_internal_apostrophes() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("words.pdf");
-    std::fs::write(
-        &path,
-        sample_text_pdf(r"BT /F1 20 Tf 40 700 Td (alpha,beta!) Tj 0 -35 Td (can\047t stop.) Tj ET"),
-    )
-    .unwrap();
-    let (engine, events) = Engine::open(path);
-    opened(&events);
+    let (_dir, engine, events) = open_sample(sample_text_pdf(
+        r"BT /F1 20 Tf 40 700 Td (alpha,beta!) Tj 0 -35 Td (can\047t stop.) Tj ET",
+    ));
     let text = render(&engine, &events, key(1)).text.unwrap();
     for (index, word) in [
         (0, "alpha"),
@@ -1436,27 +1341,17 @@ fn find_ignores_padding_at_hyphenated_line_breaks() {
         ("inter-", " national"),
         ("inter-  ", "  national"),
     ] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("padding.pdf");
         let stream = format!("BT /F1 14 Tf 40 700 Td ({first}) Tj 0 -35 Td ({second}) Tj ET");
-        std::fs::write(&path, sample_text_pdf(&stream)).unwrap();
-        let (engine, events) = Engine::open(path);
-        opened(&events);
+        let (_dir, engine, events) = open_sample(sample_text_pdf(&stream));
         let text = render(&engine, &events, key(1)).text.unwrap();
-        engine.find(1, "international".into());
-        let Event::Found(1, hits) = next(&events) else {
-            panic!("expected results")
-        };
+        let hits = search(&engine, &events, 1, "international");
         assert_eq!(hits.len(), 1, "{first:?} {second:?}");
         let hit = &hits[0];
         assert_eq!(hit.range, 0..text.glyphs.len());
         assert_eq!(hit.rects.len(), 2);
         assert_eq!(hit.rects, text.rects(hit.range.clone()));
         assert_eq!(&hit.snippet[hit.matched.clone()], "inter- national");
-        engine.find(2, "national".into());
-        let Event::Found(2, hits) = next(&events) else {
-            panic!("expected result on line 2")
-        };
+        let hits = search(&engine, &events, 2, "national");
         assert_eq!(text.copy(hits[0].range.clone()), "national");
     }
 }
