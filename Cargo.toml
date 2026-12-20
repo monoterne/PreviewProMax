@@ -17,7 +17,7 @@ regex = "1"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
-md-5 = "0.10"
+md-5 = "0.11"
 mupdf = { git = "https://github.com/messense/mupdf-rs", rev = "d03a17106e0164fe84c6e7fbe415cda20297825f", default-features = false, features = ["base14-fonts", "system-fonts"] }
 notify = "8"
 same-file = "1"
