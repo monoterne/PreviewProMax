@@ -136,6 +136,8 @@
     "window": "Window",
     "minimize": "Minimize",
     "maximize": "Zoom",
+    "maximizeWindow": "Maximize",
+    "restoreWindow": "Restore Down",
     "fullscreen": "Toggle Full Screen"
   }
 }

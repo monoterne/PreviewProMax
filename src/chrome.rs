@@ -1,5 +1,7 @@
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod prompt;
+#[cfg(windows)]
+mod windows;
 
 use crate::{
     annotations::{COLORS, Shape},
@@ -13,6 +15,13 @@ use gpui::{prelude::*, *};
 use std::{
     sync::LazyLock,
     time::{Duration, Instant},
+};
+
+const CAPTION_BUTTON_WIDTH: f32 = 46.;
+pub(crate) const WINDOW_CONTROLS_WIDTH: f32 = if cfg!(windows) {
+    3. * CAPTION_BUTTON_WIDTH
+} else {
+    0.
 };
 
 #[derive(Clone, Copy)]
@@ -594,6 +603,12 @@ impl Viewer {
         let tab = self.tab();
         let doc = tab.info.is_some();
         let narrow = width <= 800.;
+        let caption_width = if w.is_fullscreen() {
+            0.
+        } else {
+            WINDOW_CONTROLS_WIDTH
+        };
+        let windows_caption = caption_width > 0.;
         let padding = if width <= 960. { 12. } else { 16. };
         let left = if cfg!(target_os = "macos") && !w.is_fullscreen() {
             padding + 80.
@@ -656,12 +671,12 @@ impl Viewer {
                     .child(icon("noColor").text_color(rgb(t.muted)).size(px(24.)))
             });
         let title_width = if narrow {
-            width - left - 350.
+            width - left - 350. - caption_width
         } else {
             width / 2. - left - 215.
         };
         // Leave room for the localized Open button on mid-sized windows.
-        let right = if width <= 960. { 304. } else { 386. };
+        let right = (if width <= 960. { 304. } else { 386. }) + caption_width;
         let shift = if narrow {
             0.
         } else {
@@ -672,20 +687,31 @@ impl Viewer {
             .w_full()
             .h(px(self.top - 41.))
             .flex_shrink_0()
+            .when(windows_caption, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .window_control_area(WindowControlArea::Drag),
+                )
+            })
             .child(
                 row()
                     .absolute()
                     .left(px(left))
                     .top(px(8.))
                     .gap(px(8.))
-                    .child(control(
-                        "toggleSidebar",
-                        "panel",
-                        doc && tab.state.sidebar,
-                        doc,
-                        w,
-                        cx,
-                    ))
+                    .child(
+                        control(
+                            "toggleSidebar",
+                            "panel",
+                            doc && tab.state.sidebar,
+                            doc,
+                            w,
+                            cx,
+                        )
+                        .when(windows_caption, |el| el.occlude()),
+                    )
                     .when(doc, |el| {
                         el.child(
                             div()
@@ -698,8 +724,9 @@ impl Viewer {
             .child(
                 row()
                     .absolute()
-                    .right(px(padding))
+                    .right(px(padding + caption_width))
                     .top(px(8.))
+                    .when(windows_caption, |el| el.occlude())
                     .when(doc, |el| {
                         el.child(swatch)
                             .child(self.drawing_control(
@@ -752,9 +779,16 @@ impl Viewer {
                         .top(px(if narrow { 48. } else { 5. }))
                         .w_full()
                         .justify_center()
-                        .child(self.navigation(t, w, cx)),
+                        .child(
+                            self.navigation(t, w, cx)
+                                .when(windows_caption, |el| el.occlude()),
+                        ),
                 )
             });
+        #[cfg(windows)]
+        if windows_caption {
+            bar = bar.child(windows::buttons(t, w));
+        }
         if cfg!(target_os = "macos") {
             bar = bar.on_mouse_down(MouseButton::Left, |e, w, _| {
                 if e.click_count == 2 {

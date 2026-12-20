@@ -27,6 +27,8 @@ pub fn icon(name: &str) -> Svg {
         "window" => {
             r#"<rect x="7" y="7" width="14" height="14" rx="2"/><path d="M16 7V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h3"/>"#
         }
+        "windowMaximize" => r#"<rect x="4" y="4" width="16" height="16"/>"#,
+        "windowClose" => r#"<path d="m4 4 16 16M20 4 4 20"/>"#,
         "folder" => {
             r#"<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>"#
         }

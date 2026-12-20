@@ -121,7 +121,7 @@ fn open_window(mut session: SavedWindow, paths: Vec<PathBuf>, test: Option<PathB
         window_min_size: Some(frame::minimum_size()),
         titlebar: Some(TitlebarOptions {
             title: Some(TITLE.into()),
-            appears_transparent: cfg!(target_os = "macos"),
+            appears_transparent: cfg!(any(target_os = "macos", windows)),
             traffic_light_position: cfg!(target_os = "macos").then_some(point(px(16.), px(16.))),
         }),
         #[cfg(target_os = "linux")]

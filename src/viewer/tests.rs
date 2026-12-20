@@ -4,6 +4,7 @@
 use super::{Duration, SavedWindow, Shape, Storage, Viewer};
 use crate::{
     annotations::{COLORS, Style},
+    chrome::WINDOW_CONTROLS_WIDTH,
     menus,
     smoke::PDF,
 };
@@ -847,28 +848,42 @@ fn dismiss_palette_and_activate_the_clicked_control(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
     let dark = view.read_with(cx, |v, _| v.dark);
     cx.simulate_keystrokes("a");
-    cx.simulate_click(point(px(820.), px(24.)), Modifiers::none());
+    cx.simulate_click(
+        point(px(820. - WINDOW_CONTROLS_WIDTH), px(24.)),
+        Modifiers::none(),
+    );
     view.read_with(cx, |v, _| {
         assert!(v.popup.is_none());
         assert_ne!(v.dark, dark);
     });
     cx.simulate_keystrokes("a");
-    cx.simulate_click(point(px(712.), px(24.)), Modifiers::none());
+    cx.simulate_click(
+        point(px(712. - WINDOW_CONTROLS_WIDTH), px(24.)),
+        Modifiers::none(),
+    );
     assert!(view.read_with(cx, |v, _| v.popup.is_none()));
 }
 
 #[gpui::test]
 fn compact_toolbar_drawing_button_accepts_clicks(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
-    for width in [480., 640., 801., 820., 960.] {
+    let widths = if cfg!(windows) {
+        [680., 740., 801., 820., 960.]
+    } else {
+        [480., 640., 801., 820., 960.]
+    };
+    for width in widths {
         cx.simulate_resize(size(px(width), px(760.)));
-        cx.simulate_click(point(px(width - 248.), px(24.)), Modifiers::none());
+        cx.simulate_click(
+            point(px(width - 248. - WINDOW_CONTROLS_WIDTH), px(24.)),
+            Modifiers::none(),
+        );
         assert!(
             view.read_with(cx, |v, _| v.popup.is_some()),
             "toolbar width {width}"
         );
         // Six compact controls separate the palette's right edge from the window margin.
-        let left = width - 12. - 6. * 36. - 248.;
+        let left = width - 12. - WINDOW_CONTROLS_WIDTH - 6. * 36. - 248.;
         cx.simulate_click(point(px(left + 25.), px(167.)), Modifiers::none());
         assert_eq!(view.read_with(cx, |v, _| v.color), Some(COLORS[0]));
         cx.simulate_click(point(px(left + 53.), px(167.)), Modifiers::none());
@@ -1053,7 +1068,10 @@ fn palette_opens_on_the_keyboard_target_and_disarms_eraser(cx: &mut TestAppConte
     });
     cx.simulate_keystrokes("a shift-tab");
     assert!(view.read_with(cx, |v, _| v.popup.is_none()));
-    cx.simulate_click(point(px(676.), px(24.)), Modifiers::none());
+    cx.simulate_click(
+        point(px(676. - WINDOW_CONTROLS_WIDTH), px(24.)),
+        Modifiers::none(),
+    );
     assert!(view.read_with(cx, |v, _| v.popup.is_none()));
 }
 

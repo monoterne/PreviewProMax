@@ -140,6 +140,8 @@
     "window": "Okno",
     "minimize": "Minimalizovať",
     "maximize": "Zväčšiť",
+    "maximizeWindow": "Maximalizovať",
+    "restoreWindow": "Obnoviť veľkosť okna",
     "fullscreen": "Prepnúť režim celej obrazovky"
   }
 }

@@ -1091,7 +1091,8 @@ mod tests {
         let field = view.read_with(cx, |v, _| v.number.clone());
         let position = field.read_with(cx, |input, _| {
             assert_eq!(input.selected_range, 0..2);
-            caret(input, 1)
+            // Stay inside the caret's hit area when the field has a fractional origin.
+            caret(input, 1) - point(px(0.25), px(0.))
         });
         cx.simulate_click(position, gpui::Modifiers::none());
         assert_eq!(field.read_with(cx, |f, _| f.selected_range.clone()), 1..1);
