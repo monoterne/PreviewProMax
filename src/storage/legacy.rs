@@ -133,7 +133,6 @@ pub(super) fn import(root: Option<&Path>, db: &mut Connection) -> Result<Prefere
     }
     tx.commit()?;
     Ok(Preferences {
-        dark: None,
         light_pages: items.get("light-pages").is_some_and(|s| s == "true"),
         invert_images: items.get("invert-images").is_none_or(|s| s != "false"),
     })

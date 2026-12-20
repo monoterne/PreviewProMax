@@ -4,6 +4,7 @@ pub use edits::Operation;
 
 use crate::{
     annotations::{Annotations, Drawing, Shape},
+    appearance::Appearance,
     i18n::{plural, tr},
     input::TextInput,
     layout::Layout,
@@ -375,14 +376,17 @@ impl Viewer {
             }
         })
         .detach();
-        cx.observe_window_appearance(w, |v, w, cx| {
-            v.appearance(w);
+        Appearance::refresh(cx);
+        cx.observe_window_appearance(w, |_, _, cx| Appearance::refresh(cx))
+            .detach();
+        cx.observe_global_in::<Appearance>(w, |v, w, cx| {
+            v.appearance(w, cx);
             cx.notify()
         })
         .detach();
         cx.observe_window_activation(w, |v, w, cx| {
             if w.is_window_active() {
-                v.appearance(w);
+                Appearance::refresh(cx);
                 v.sync(w, cx);
             } else {
                 v.deactivate();
@@ -474,7 +478,7 @@ impl Viewer {
             save_timer: None,
             toast_timer: None,
         };
-        v.appearance(w);
+        v.appearance(w, cx);
         v.open_paths(paths, w, cx);
         v
     }
@@ -506,12 +510,11 @@ impl Viewer {
         self.tab_mut().cancel_copy();
         self.save(false);
     }
-    pub fn appearance(&mut self, w: &mut Window) {
+    pub fn appearance(&mut self, w: &mut Window, cx: &App) {
         let p = self.store.preferences();
-        self.dark = p.dark.unwrap_or(matches!(
-            w.appearance(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        ));
+        self.dark = cx.global::<Appearance>().dark;
+        #[cfg(windows)]
+        crate::appearance::set_title_bar(w, self.dark);
         let dark_paper = self.dark && !p.light_pages;
         if self.dark_paper != dark_paper {
             // Only the active paper needs a place in the GPU atlas.

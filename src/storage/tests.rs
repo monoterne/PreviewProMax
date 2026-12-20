@@ -15,6 +15,26 @@ fn window(name: &str) -> SavedWindow {
 }
 
 #[test]
+fn old_theme_overrides_expire_without_losing_page_preferences() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("sessions.json");
+    for dark in [true, false] {
+        let session = serde_json::json!({
+            "imported": true,
+            "preferences": { "dark": dark, "lightPages": true, "invertImages": false }
+        });
+        fs::write(&path, session.to_string())?;
+        let store = Storage::isolated(dir.path().into())?;
+        let prefs = store.preferences();
+        assert!(prefs.light_pages && !prefs.invert_images);
+        store.save_preferences(prefs)?;
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        assert!(saved["preferences"].get("dark").is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn restores_open_windows_in_launch_order_and_archives_last_nonempty_tabs() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let storage = Storage::load(dir.path().into(), None, None)?;
@@ -54,7 +74,6 @@ fn restores_open_windows_in_launch_order_and_archives_last_nonempty_tabs() -> Re
     a.frame = Some(frame);
     storage.save(a.clone())?;
     let prefs = Preferences {
-        dark: Some(false),
         light_pages: true,
         invert_images: false,
     };
@@ -85,7 +104,7 @@ fn non_utf8_paths_keep_the_whole_session_writable() -> Result<()> {
     });
     storage.save(saved.clone())?;
     let prefs = Preferences {
-        dark: Some(true),
+        light_pages: true,
         ..Default::default()
     };
     storage.save_preferences(prefs)?;
@@ -218,7 +237,6 @@ fn a_retried_webkit_import_preserves_explicit_native_preferences() -> Result<()>
     assert_eq!(
         retry.preferences(),
         Preferences {
-            dark: None,
             light_pages: true,
             invert_images: false
         }
@@ -266,7 +284,6 @@ fn imports_webkit_wal_utf16_legacy_palette_and_rotated_strokes_once() -> Result<
     assert_eq!(
         storage.preferences(),
         Preferences {
-            dark: None,
             light_pages: true,
             invert_images: false
         }
@@ -459,7 +476,6 @@ fn imports_only_the_webkitgtk_viewer_origin() -> Result<()> {
     assert_eq!(
         storage.preferences(),
         Preferences {
-            dark: None,
             light_pages: true,
             invert_images: false,
         }

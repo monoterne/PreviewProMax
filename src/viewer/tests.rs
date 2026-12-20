@@ -4,12 +4,13 @@
 use super::{Duration, SavedWindow, Shape, Storage, Viewer};
 use crate::{
     annotations::{COLORS, Style},
+    appearance::Appearance,
     chrome::WINDOW_CONTROLS_WIDTH,
     menus,
     smoke::PDF,
 };
 use gpui::{Entity, Modifiers, MouseButton, Pixels, Point, point, px, size};
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{TestAppContext, VisualTestContext, WindowAppearance};
 use std::time::Instant;
 use tempfile::TempDir;
 
@@ -1614,6 +1615,33 @@ fn theme_shortcuts_reuse_pages_and_thumbnails(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn system_theme_resumes_after_a_manual_toggle(cx: &mut TestAppContext) {
+    use WindowAppearance::{Dark, Light, VibrantDark, VibrantLight};
+
+    let (_dir, view, cx) = mount(cx);
+    let system = |cx: &mut VisualTestContext, appearance, dark, paper| {
+        cx.cx.update(|cx| Appearance::follow(appearance, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert_eq!((v.dark, v.dark_paper), (dark, paper)));
+    };
+    system(cx, Dark, true, true);
+    cx.simulate_keystrokes("d");
+    // Repeated reports of the same OS mode preserve the manual choice.
+    system(cx, VibrantDark, false, false);
+    system(cx, Light, false, false);
+    system(cx, VibrantDark, true, true);
+    cx.simulate_keystrokes("i l");
+    system(cx, VibrantLight, false, false);
+    cx.simulate_keystrokes("d");
+    system(cx, Light, true, false);
+    system(cx, Dark, true, false);
+    system(cx, Light, false, false);
+    system(cx, Dark, true, false);
+    cx.simulate_keystrokes("l");
+    view.read_with(cx, |v, _| assert!(v.dark_paper && !v.invert));
+}
+
+#[gpui::test]
 fn appearance_repaints_other_windows_in_the_same_profile(cx: &mut TestAppContext) {
     let (dir, first, source) = mount(cx);
     let store = first.read_with(source, |v, _| v.store.clone());
@@ -1650,5 +1678,17 @@ fn appearance_repaints_other_windows_in_the_same_profile(cx: &mut TestAppContext
             assert!(keys.iter().any(|k| !k.thumbnail));
             assert!(keys.iter().all(|k| k.invert_images == invert));
         });
+    }
+    for (appearance, dark) in [
+        (WindowAppearance::Dark, true),
+        (WindowAppearance::Light, false),
+    ] {
+        source.cx.update(|cx| Appearance::follow(appearance, cx));
+        source.run_until_parked();
+        for view in [&first, &second] {
+            view.read_with(source, |v, _| {
+                assert_eq!((v.dark, v.dark_paper, v.invert), (dark, dark, false));
+            });
+        }
     }
 }

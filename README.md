@@ -73,6 +73,8 @@ cargo xtask test-native      # builds and tests the release on a graphical deskt
 
 ## Keyboard shortcuts
 
+The viewer follows the system theme. The moon button or `D` switches all windows until the system theme changes or the app restarts.
+
 | Action | Shortcut |
 | --- | --- |
 | Toggle sidebar | B |

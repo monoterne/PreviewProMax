@@ -4,6 +4,7 @@
 #![cfg(target_os = "macos")]
 
 use crate::{
+    appearance::Appearance,
     chrome::Theme,
     menus, smoke,
     storage::{Preferences, SavedWindow, Storage},
@@ -32,7 +33,6 @@ impl Capture {
     fn open(root: &Path, width: u32, scale: u32, dark: bool) -> Result<Self> {
         let store = Storage::isolated(root.join("profile"))?;
         store.save_preferences(Preferences {
-            dark: Some(dark),
             light_pages: false,
             invert_images: false,
         })?;
@@ -55,6 +55,9 @@ impl Capture {
             })
         })?;
         app.simulate_window_scale_factor_change(window.into(), scale as f32);
+        if window.update(&mut app, |v, _, _| v.dark)? != dark {
+            app.update(Appearance::toggle);
+        }
         Ok(Self {
             app,
             window,
@@ -744,7 +747,13 @@ fn theme_switch() -> Result<()> {
     let mut times = Vec::new();
     for i in 0..20 {
         let start = Instant::now();
-        capture.command("darkMode")?;
+        if i < 10 {
+            use gpui::WindowAppearance::{Dark, Light};
+            let system = if i % 2 == 0 { Dark } else { Light };
+            capture.app.update(|cx| Appearance::follow(system, cx));
+        } else {
+            capture.command("darkMode")?;
+        }
         // Inspect exactly one draw, without letting the PDF worker catch up.
         capture
             .app

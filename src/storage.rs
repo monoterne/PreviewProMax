@@ -20,8 +20,6 @@ const RECENT_LIMIT: usize = 20;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Preferences {
-    /// None follows the platform appearance, including changes while running.
-    pub dark: Option<bool>,
     pub light_pages: bool,
     pub invert_images: bool,
 }
@@ -29,7 +27,6 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            dark: None,
             light_pages: false,
             invert_images: true,
         }
@@ -194,7 +191,7 @@ impl Sessions {
     fn write(&self, dir: &Path) -> Result<()> {
         // Keep the last complete snapshot available to readers throughout a save.
         let mut pending = tempfile::NamedTempFile::new_in(dir)?;
-        // A theme switch writes the full session. Batch the serializer's
+        // A preference change writes the full session. Batch the serializer's
         // small writes before the atomic rename.
         let mut output = BufWriter::new(pending.as_file_mut());
         serde_json::to_writer(&mut output, self)?;

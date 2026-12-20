@@ -252,10 +252,10 @@ impl Viewer {
                 return;
             }
             "open" => self.pick(w, cx),
-            "darkMode" | "lightPages" | "invertImages" => {
+            "darkMode" => return crate::appearance::Appearance::toggle(cx),
+            "lightPages" | "invertImages" => {
                 let mut prefs = self.store.preferences();
                 match name {
-                    "darkMode" => prefs.dark = Some(!self.dark),
                     "lightPages" if self.dark => prefs.light_pages = !prefs.light_pages,
                     "invertImages" if self.dark_paper => prefs.invert_images = !prefs.invert_images,
                     _ => return,
@@ -264,11 +264,11 @@ impl Viewer {
                     eprintln!("{e}");
                 } else {
                     self.update_other_windows(w, cx, |v, w, cx| {
-                        v.appearance(w);
+                        v.appearance(w, cx);
                         cx.notify();
                     });
                 }
-                self.appearance(w);
+                self.appearance(w, cx);
             }
             _ if !doc => return,
             "copy" => self.copy(cx),

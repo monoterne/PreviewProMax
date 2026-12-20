@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod appearance;
 mod chrome;
 mod controls;
 mod frame;
@@ -72,6 +73,10 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn start(store: Storage, paths: Vec<PathBuf>, test: Option<PathBuf>, cx: &mut App) {
+    #[cfg(windows)]
+    if let Err(error) = appearance::watch_colors(cx) {
+        eprintln!("Unable to watch Windows color changes: {error}");
+    }
     #[cfg(not(target_os = "linux"))]
     frame::migrate(&store, cx, 1.);
     let mut sessions = store.restore();
