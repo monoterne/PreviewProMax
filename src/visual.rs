@@ -169,6 +169,11 @@ impl Capture {
         let image = self.capture("pages")?;
         let toolbar = if self.width <= 800 { 94. } else { 48. };
         let top = toolbar + 37.;
+        // A single tab stays compact even on a wide window and a Retina display.
+        let palette = Theme::new(self.dark);
+        assert_eq!(self.pixel(&image, [50., toolbar + 10.]), palette.panel);
+        assert_eq!(self.pixel(&image, [225., toolbar + 10.]), palette.viewer);
+        assert_eq!(self.pixel(&image, [50., toolbar + 34.]), palette.viewer);
         assert_eq!(
             self.pixel(&image, [4., top + 55.]),
             Theme::new(self.dark).subtle
