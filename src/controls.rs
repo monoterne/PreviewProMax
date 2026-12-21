@@ -12,9 +12,9 @@ pub const WIDTHS: [&str; 3] = ["thin", "medium", "thick"];
 
 impl Viewer {
     pub(crate) fn has_native_toolbar(&self) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         return self.native_toolbar.is_some();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         false
     }
 
@@ -466,6 +466,15 @@ impl Viewer {
                 "escape" => self.finish_open(w, cx),
                 _ => return,
             }
+            cx.stop_propagation();
+            return;
+        }
+        #[cfg(windows)]
+        if k == "f6"
+            && !m.modified()
+            && let Some(bar) = &self.native_toolbar
+        {
+            bar.focus();
             cx.stop_propagation();
             return;
         }

@@ -3,7 +3,7 @@
   <h1>Preview Pro Max</h1>
 </div>
 
-A desktop PDF viewer for macOS, Windows, and Linux built with [GPUI Kit](https://github.com/longbridge/gpui-kit) and [MuPDF](https://mupdf.com/). The viewer uses shared GPUI controls and a native AppKit toolbar on macOS. The native viewer is distributed under the [GNU AGPLv3 or later](LICENSE). See [third-party notices](NOTICE).
+A desktop PDF viewer for macOS, Windows, and Linux built with [GPUI Kit](https://github.com/longbridge/gpui-kit) and [MuPDF](https://mupdf.com/). The viewer shares a PDF canvas across platforms and uses native toolbars on macOS (AppKit) and Windows 11 (WinUI 3 via [Windows Reactor](https://crates.io/crates/windows-reactor)). The native viewer is distributed under the [GNU AGPLv3 or later](LICENSE). See [third-party notices](NOTICE).
 
 ## Install and update
 
@@ -55,7 +55,9 @@ cargo xtask dist legacy      # macOS 15 icon even on macOS 26+
 
 Downloads appear in `target/release/bundle/`. macOS 26+ builds use the adaptive icon by default. The [publishing guide](packaging/README.md) covers release sources and package channels.
 
-To run the Windows and Linux GPUI Kit toolbar on macOS, use `cargo run --locked --features gpui-toolbar`. The default macOS build keeps the native AppKit toolbar. Both use the same PDF canvas, commands and shortcuts.
+On Windows 11, the native toolbar uses the installed Windows App Runtime 2.6.4 or newer in the 2.x family, matching the viewer's architecture. The viewer keeps the GPUI Kit toolbar if the runtime is unavailable. Only the top toolbar uses acrylic when Windows transparency effects and DirectComposition are available. The tab strip, New Tab page and sidebar stay opaque. Restart the viewer after changing transparency settings.
+
+To run the GPUI Kit toolbar on Windows or macOS, use `cargo run --locked --features gpui-toolbar`. All toolbars use the same PDF canvas, commands and shortcuts.
 
 To preview the classic AppKit toolbar on a newer Mac with the macOS 15.2 SDK installed, run `SDKROOT="$(xcrun --sdk macosx15.2 --show-sdk-path)" cargo xtask dist legacy`. The `legacy` option selects the icon. AppKit uses the linked SDK and the running macOS version to choose the toolbar appearance.
 
@@ -77,9 +79,11 @@ cargo xtask test-native      # builds and tests the release on a graphical deskt
 
 ## Keyboard shortcuts
 
-The viewer follows the system theme. Press `D` to switch all windows until the system theme changes or the app restarts. On macOS, the **More actions** (…) menu also contains the theme and page color options. On Windows and Linux, use the moon button to switch themes.
+The viewer follows the system theme. Press `D` or click the moon to switch all windows until the system theme changes or the app restarts. The native toolbars have separate controls for light pages and image inversion.
 
-On macOS, click the page count to jump to a page or the zoom percentage to fit the page width. The tab strip appears when you have more than one tab.
+On macOS and Windows, click **+** after the last tab to add a tab or the overlapping windows at the far right of the tab strip to open a separate window. Both actions are available with just one tab and when tabs scroll.
+
+On the native macOS and Windows toolbars, click the page count to jump to a page or the zoom percentage to fit the page width. On Windows, press `F6` to focus the WinUI toolbar, use `Tab` or `Shift+Tab` to move between controls and press `Escape` to return to the PDF.
 
 Use Command (⌘) for Mod on macOS and Ctrl on Windows and Linux.
 

@@ -267,6 +267,8 @@ impl Restore {
     }
 }
 pub struct Viewer {
+    #[cfg(windows)]
+    pub(crate) native_toolbar: Option<crate::chrome::winui::Toolbar>,
     #[cfg(target_os = "macos")]
     pub(crate) native_toolbar: Option<objc2::rc::Retained<crate::chrome::macos::Toolbar>>,
     pub store: Storage,
@@ -424,6 +426,8 @@ impl Viewer {
             .map(FileRequest::Open)
             .collect();
         let mut v = Self {
+            #[cfg(windows)]
+            native_toolbar: None,
             #[cfg(target_os = "macos")]
             native_toolbar: crate::chrome::macos::Toolbar::install(w, cx, test.is_some()),
             store,
@@ -483,6 +487,8 @@ impl Viewer {
             toast_timer: None,
         };
         v.appearance(w, cx);
+        #[cfg(windows)]
+        crate::chrome::winui::Toolbar::install(w, cx);
         v.open_paths(paths, w, cx);
         v
     }

@@ -8,6 +8,24 @@ pub struct Appearance {
 
 impl Global for Appearance {}
 
+#[cfg(windows)]
+pub(crate) fn acrylic() -> bool {
+    use std::sync::LazyLock;
+    use windows::UI::ViewManagement::{AccessibilitySettings, UISettings};
+    // Both the D3D surface and the WinUI child must use the same material.
+    // Without DirectComposition a transparent swap chain isn't available.
+    static ENABLED: LazyLock<bool> = LazyLock::new(|| {
+        std::env::var_os("GPUI_DISABLE_DIRECT_COMPOSITION").is_none()
+            && UISettings::new()
+                .and_then(|s| s.AdvancedEffectsEnabled())
+                .unwrap_or(false)
+            && !AccessibilitySettings::new()
+                .and_then(|s| s.HighContrast())
+                .unwrap_or(true)
+    });
+    *ENABLED
+}
+
 impl Appearance {
     pub fn refresh(cx: &mut App) {
         Self::follow(cx.window_appearance(), cx);

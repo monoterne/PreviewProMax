@@ -18,8 +18,6 @@ use std::cell::Cell;
 
 const BUTTONS: &[(&str, &str)] = &[
     ("toggleSidebar", "sidebar.left"),
-    ("newTab", "plus"),
-    ("newWindow", "plus.rectangle.on.rectangle"),
     ("previousPage", "chevron.left"),
     ("pageNumber", ""),
     ("nextPage", "chevron.right"),
@@ -163,30 +161,7 @@ impl Toolbar {
             delegate.check_actions(&bar, &receiver);
         }
 
-        // AppKit can invoke an action during a window callback. Dispatch it
-        // after that callback, to the owning window even if focus has moved.
-        cx.spawn_in(w, async move |viewer, cx| {
-            while let Ok(name) = receiver.recv().await {
-                if viewer
-                    .update_in(cx, |v, w, cx| {
-                        if v.modal.is_some() {
-                            return;
-                        }
-                        if name != "drawingTools" {
-                            v.popup = None;
-                        }
-                        w.focus(&v.focus, cx);
-                        v.commit_number(w, cx);
-                        v.command(name, w, cx);
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
+        super::listen_for_commands(receiver, w, cx);
         Some(delegate)
     }
 
@@ -214,7 +189,7 @@ impl Toolbar {
             "pageNumber" | "toggleSidebar" | "find" => {
                 item.setVisibilityPriority(NSToolbarItemVisibilityPriorityHigh)
             }
-            "newWindow" | "lightPages" | "invertImages" => {
+            "lightPages" | "invertImages" => {
                 item.setVisibilityPriority(NSToolbarItemVisibilityPriorityLow)
             }
             _ => {}
@@ -299,13 +274,7 @@ impl Toolbar {
             let hidden = state.count == 0
                 && !matches!(
                     name,
-                    "open"
-                        | "toggleSidebar"
-                        | "newTab"
-                        | "newWindow"
-                        | "darkMode"
-                        | "lightPages"
-                        | "invertImages"
+                    "open" | "toggleSidebar" | "darkMode" | "lightPages" | "invertImages"
                 );
             if item.isHidden() != hidden {
                 item.setHidden(hidden);

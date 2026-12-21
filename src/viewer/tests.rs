@@ -977,6 +977,39 @@ fn duplicate_tabs_share_history_and_background_close_keeps_selection(cx: &mut Te
     );
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+#[gpui::test]
+fn tab_strip_actions_follow_the_last_tab_and_the_window_edge(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    cx.update(|_, cx| {
+        cx.set_reduce_motion(true);
+        cx.set_global(crate::Profile(view.read(cx).store.clone()));
+    });
+    // At 960 points the first two tabs each occupy 200 points, plus a
+    // four-point gap. A plus at the old location must no longer add a tab.
+    let click = |cx: &mut VisualTestContext, x| {
+        let y = view.read_with(cx, |v, _| v.top - 19.);
+        cx.simulate_click(point(px(x), px(y)), Modifiers::none());
+        cx.run_until_parked();
+    };
+    click(cx, 240.);
+    assert_eq!(view.read_with(cx, |v, _| v.tabs.len()), 2);
+    click(cx, 240.);
+    assert_eq!(view.read_with(cx, |v, _| v.tabs.len()), 2);
+    click(cx, 444.);
+    assert_eq!(view.read_with(cx, |v, _| v.tabs.len()), 3);
+    // Once the strip scrolls, both actions keep their own hit targets.
+    cx.simulate_resize(size(px(680.), px(560.)));
+    for _ in 0..6 {
+        primary(cx, "t");
+    }
+    click(cx, 612.);
+    assert_eq!(view.read_with(cx, |v, _| v.tabs.len()), 10);
+    click(cx, 652.);
+    assert_eq!(cx.cx.update(|app| app.windows().len()), 2);
+    assert_eq!(view.read_with(cx, |v, _| v.tabs.len()), 10);
+}
+
 #[gpui::test]
 fn tab_clicks_before_a_redraw_still_target_the_original_tabs(cx: &mut TestAppContext) {
     use gpui::{MouseDownEvent, MouseUpEvent, PlatformInput};

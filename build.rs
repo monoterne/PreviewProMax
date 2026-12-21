@@ -2,6 +2,12 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     #[cfg(windows)]
     {
+        // The Windows 11 package dependency APIs are only needed by Reactor.
+        // Older Windows installations must still be able to start GPUI.
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            println!("cargo:rustc-link-arg-bins=/DELAYLOAD:api-ms-win-appmodel-runtime-l1-1-5.dll");
+            println!("cargo:rustc-link-arg-bins=delayimp.lib");
+        }
         println!("cargo:rerun-if-changed=packaging/icons/icon.ico");
         // GPUI supplies the process manifest and loads icon resource 1.
         let mut resources = winresource::WindowsResource::new();

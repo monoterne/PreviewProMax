@@ -126,6 +126,12 @@ fn open_window(mut session: SavedWindow, paths: Vec<PathBuf>, test: Option<PathB
         show: cfg!(target_os = "linux"),
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(frame::minimum_size()),
+        #[cfg(windows)]
+        window_background: if appearance::acrylic() {
+            WindowBackgroundAppearance::Blurred
+        } else {
+            WindowBackgroundAppearance::Opaque
+        },
         titlebar: Some(TitlebarOptions {
             title: Some(TITLE.into()),
             appears_transparent: cfg!(any(target_os = "macos", windows)),

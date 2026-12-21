@@ -79,6 +79,12 @@ impl Viewer {
         if !ready {
             return;
         }
+        #[cfg(windows)]
+        if crate::chrome::winui::requested() && !self.has_native_toolbar() {
+            // The WinUI dispatcher starts asynchronously and notifies the viewer
+            // when the child window is attached. Exercise it before advancing.
+            return;
+        }
         if self.test_step == 1 {
             assert!(self.search.read(cx).focus_handle.is_focused(w));
         }
@@ -105,9 +111,11 @@ impl Viewer {
                 item("fitWidth").title().to_string(),
                 format!("{:.0}%", tab.state.zoom * 100.)
             );
+            for button in bar.items() {
+                let id = button.itemIdentifier().to_string();
+                assert!(!matches!(id.as_str(), "newTab" | "newWindow"));
+            }
             for (name, enabled) in [
-                ("newTab", true),
-                ("newWindow", true),
                 ("darkMode", true),
                 ("lightPages", self.dark),
                 ("invertImages", self.dark_paper),

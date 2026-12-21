@@ -4,6 +4,8 @@ mod caption;
 pub(crate) mod macos;
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod prompt;
+#[cfg(windows)]
+pub(crate) mod winui;
 
 use crate::{
     annotations::{COLORS, Shape, highlight_color},
@@ -50,6 +52,14 @@ pub struct Theme {
     pub soft: u32,
 }
 impl Theme {
+    fn toolbar_surface(self) -> Rgba {
+        #[cfg(windows)]
+        if crate::appearance::acrylic() {
+            return rgb(self.viewer).alpha(if self.dark { 0.93 } else { 0.86 });
+        }
+        rgb(self.viewer)
+    }
+
     pub fn new(dark: bool) -> Self {
         if dark {
             Self {
@@ -376,6 +386,38 @@ fn label_key(name: &'static str) -> &'static str {
         "submit" => "open",
         _ => name,
     }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) fn listen_for_commands(
+    receiver: async_channel::Receiver<&'static str>,
+    w: &Window,
+    cx: &mut Context<Viewer>,
+) {
+    // Native controls may fire from inside a platform window callback or on
+    // the WinUI dispatcher. Always deliver to the originating GPUI window.
+    cx.spawn_in(w, async move |viewer, cx| {
+        while let Ok(name) = receiver.recv().await {
+            if viewer
+                .update_in(cx, |v, w, cx| {
+                    if v.modal.is_some() {
+                        return;
+                    }
+                    if name != "drawingTools" {
+                        v.popup = None;
+                    }
+                    w.focus(&v.focus, cx);
+                    v.commit_number(w, cx);
+                    v.command(name, w, cx);
+                    cx.notify();
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 pub(crate) fn action(
@@ -733,17 +775,10 @@ impl Viewer {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        // AppKit provides these two commands even with only one document.
-        let show_actions = !self.has_native_toolbar();
         let tab_height = height - TAB_BAR_TRIM;
-        let avail = width - TAB_PADDING - if show_actions { TAB_ACTIONS_WIDTH } else { 0. };
+        let avail = width - TAB_PADDING - TAB_ACTIONS_WIDTH;
         let count = self.tabs.len() as f32;
-        let max_width = if show_actions {
-            MAX_GPUI_TAB_WIDTH
-        } else {
-            avail
-        };
-        let each = ((avail + 4.) / count - 4.).clamp(MIN_TAB_WIDTH, max_width);
+        let each = ((avail + 4.) / count - 4.).clamp(MIN_TAB_WIDTH, MAX_GPUI_TAB_WIDTH);
         let end = (each + 4.) * count - 4.;
         let max = (end - avail).max(0.);
         let active = self.tab_cursor as f32 * (each + 4.);
@@ -758,6 +793,13 @@ impl Viewer {
         // and keyboard navigation. At the minimum width the tabs no longer resize.
         let resize =
             (t.motion && max < 0.01).then(|| TabResize::frame(self.tabs.len(), avail, end, w, cx));
+        // The plus follows the moving right edge of the last tab. Both
+        // actions stay outside the scroll viewport when the strip fills up.
+        let strip = if cfg!(any(windows, target_os = "macos")) {
+            resize.as_ref().map_or(end, |r| r.end).min(avail)
+        } else {
+            avail
+        };
         let mut tabs = row()
             .id("tabs")
             .role(Role::TabList)
@@ -777,7 +819,8 @@ impl Viewer {
                 w.focus(&v.tab_focus, cx);
             }))
             .aria_label(tr("openDocuments"))
-            .w(px(avail))
+            .w(px(strip))
+            .flex_shrink_0()
             .h(px(height - 1.))
             .overflow_hidden()
             .on_scroll(cx.listener(move |v, e: &ScrollEvent, _, cx| {
@@ -931,10 +974,13 @@ impl Viewer {
             .border_b_1()
             .border_color(rgb(t.border))
             .child(tabs)
-            .when(show_actions, |row| {
-                row.child(icon_action("newTab", true, cx).child(glyph("plus", false, cx)))
-                    .child(icon_action("newWindow", true, cx).child(glyph("window", false, cx)))
-            })
+            .child(icon_action("newTab", true, cx).child(glyph("plus", false, cx)))
+            .child(
+                row()
+                    .flex_1()
+                    .justify_end()
+                    .child(icon_action("newWindow", true, cx).child(glyph("window", false, cx))),
+            )
     }
 }
 
@@ -1394,12 +1440,14 @@ impl Render for Viewer {
         }
         #[cfg(target_os = "macos")]
         let native_height = self.native_toolbar.as_ref().and_then(|bar| bar.height(w));
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        let native_height = self.native_toolbar.as_ref().map(|_| winui::height(self, w));
+        #[cfg(not(any(windows, target_os = "macos")))]
         let native_height: Option<f32> = None;
-        let tab_bar_height = match native_height {
-            None => GPUI_TAB_BAR_HEIGHT,
-            Some(_) if self.tabs.len() > 1 => 32. + TAB_BAR_TRIM,
-            Some(_) => 0.,
+        let tab_bar_height = if cfg!(target_os = "macos") && native_height.is_some() {
+            32. + TAB_BAR_TRIM
+        } else {
+            GPUI_TAB_BAR_HEIGHT
         };
         let toolbar_height =
             native_height.unwrap_or(if width <= 800. && self.tab().info.is_some() {
@@ -1430,7 +1478,6 @@ impl Render for Viewer {
             .relative()
             .size_full()
             .overflow_hidden()
-            .when(self.tab().info.is_none(), |root| root.bg(rgb(t.viewer)))
             .text_size(px(13.))
             .line_height(px(18.))
             .text_color(rgb(t.text))
@@ -1485,21 +1532,26 @@ impl Render for Viewer {
             );
         {
             if native_height.is_some() {
-                root = root.child(
-                    div()
-                        .flex_shrink_0()
-                        .h(px(toolbar_height))
-                        .bg(rgb(t.viewer)),
-                );
+                #[cfg(windows)]
+                {
+                    root = root.child(winui::caption(self, t, w, cx));
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    root = root.child(
+                        div()
+                            .flex_shrink_0()
+                            .h(px(toolbar_height))
+                            .bg(rgb(t.viewer)),
+                    );
+                }
             } else {
-                root = root.child(self.toolbar(width, t, w, cx).bg(rgb(t.viewer)));
+                root = root.child(self.toolbar(width, t, w, cx).bg(t.toolbar_surface()));
             }
-            if tab_bar_height > 0. {
-                root = root.child(
-                    self.tab_bar(width, tab_bar_height, t, w, cx)
-                        .bg(rgb(t.viewer)),
-                );
-            }
+            root = root.child(
+                self.tab_bar(width, tab_bar_height, t, w, cx)
+                    .bg(rgb(t.viewer)),
+            );
             let (side, view) = (self.side, self.view);
             let mut content = row().w_full().h(px(view[1])).gap(px(0.)).overflow_hidden();
             if self.tab().info.is_some() {
@@ -1509,22 +1561,30 @@ impl Render for Viewer {
                 }
                 content = content.child(pages);
             } else {
-                content = content.child(self.welcome(t, w, cx));
+                // Fill the complete New Tab viewport, including the area
+                // outside its scrollable body. Only the toolbar uses acrylic.
+                content = content.bg(rgb(t.viewer)).child(self.welcome(t, w, cx));
             }
             root = root.child(content);
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(bar) = &self.native_toolbar {
             // Page layout can change both the current page and fit-width zoom.
             bar.update(self, w);
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(top) = native_height
             && self.modal.is_none()
             && let Some(info) = &self.tab().info
         {
             if self.popup.is_some() {
-                let anchor = div().absolute().top(px(top - 36.)).right(px(12.));
+                #[cfg(windows)]
+                let right =
+                    (width - self.native_toolbar.as_ref().unwrap().center("drawingTools") - 124.)
+                        .max(12.);
+                #[cfg(target_os = "macos")]
+                let right = 12.;
+                let anchor = div().absolute().top(px(top - 36.)).right(px(right));
                 root = root.child(self.with_palette(anchor, t, cx));
             } else if self.number.read(cx).focus_handle.is_focused(w) {
                 let page_input = row()
@@ -1546,10 +1606,15 @@ impl Render for Viewer {
                             .child(self.number.clone()),
                     )
                     .child(format!("/ {}", info.pages.len()));
+                #[cfg(windows)]
+                let shift = self.native_toolbar.as_ref().unwrap().center("pageNumber") - width / 2.;
+                #[cfg(target_os = "macos")]
+                let shift = 0.;
                 root = root.child(
                     row()
                         .absolute()
                         .top(px(top + 4.))
+                        .left(px(shift))
                         .w_full()
                         .justify_center()
                         .child(page_input),
