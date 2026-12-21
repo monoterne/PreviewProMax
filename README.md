@@ -3,7 +3,7 @@
   <h1>Preview Pro Max</h1>
 </div>
 
-A desktop PDF viewer for macOS, Windows, and Linux built with [GPUI](https://github.com/zed-industries/gpui) and [MuPDF](https://mupdf.com/). The native viewer is distributed under the [GNU AGPLv3 or later](LICENSE). See [third-party notices](NOTICE).
+A desktop PDF viewer for macOS, Windows, and Linux built with [GPUI Kit](https://github.com/longbridge/gpui-kit) and [MuPDF](https://mupdf.com/). The viewer uses shared GPUI controls and a native AppKit toolbar on macOS. The native viewer is distributed under the [GNU AGPLv3 or later](LICENSE). See [third-party notices](NOTICE).
 
 ## Install and update
 
@@ -54,6 +54,8 @@ cargo xtask dist legacy      # macOS 15 icon even on macOS 26+
 ```
 
 Downloads appear in `target/release/bundle/`. macOS 26+ builds use the adaptive icon by default. The [publishing guide](packaging/README.md) covers release sources and package channels.
+
+To run the Windows and Linux GPUI Kit toolbar on macOS, use `cargo run --locked --features gpui-toolbar`. The default macOS build keeps the native AppKit toolbar. Both use the same PDF canvas, commands and shortcuts.
 
 To preview the classic AppKit toolbar on a newer Mac with the macOS 15.2 SDK installed, run `SDKROOT="$(xcrun --sdk macosx15.2 --show-sdk-path)" cargo xtask dist legacy`. The `legacy` option selects the icon. AppKit uses the linked SDK and the running macOS version to choose the toolbar appearance.
 

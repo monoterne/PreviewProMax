@@ -12,14 +12,13 @@ publish = false
 anyhow = "1"
 async-channel = "2"
 dirs = "6"
-raw-window-handle = "0.6"
-regex = "1"
-gpui = "=0.3.0"
-gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "x11"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 md-5 = "0.11"
 mupdf = { git = "https://github.com/messense/mupdf-rs", rev = "d03a17106e0164fe84c6e7fbe415cda20297825f", default-features = false, features = ["base14-fonts", "system-fonts"] }
-notify = "8"
+notify = "9"
+raw-window-handle = "0.6"
+regex = "1"
 # macOS 15 ships SQLite 3.43.2, below rusqlite 0.44's minimum of 3.45.3.
 rusqlite = { version = "0.44", features = ["bundled"] }
 same-file = "1"
@@ -42,7 +41,7 @@ windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "W
 winresource = "0.1"
 
 [dev-dependencies]
-gpui = { version = "=0.3.0", features = ["test-support"] }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["test-support"] }
 leveldb-core = "0.1.2"
 ruzstd = "0.8"
 
@@ -58,15 +57,17 @@ incremental = false
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSAccessibility", "NSAppearance", "NSApplication", "NSCell", "NSGraphics",
-    "NSEvent", "NSImage", "NSMenu", "NSMenuItem", "NSMenuToolbarItem", "NSResponder",
+    "NSImage", "NSResponder",
     "NSScreen", "NSToolbar", "NSToolbarItem", "NSView", "NSWindow", "NSWorkspace",
 ] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSSet", "NSString"] }
 
 [features]
-visual = ["gpui_platform/test-support"]
+gpui-toolbar = []
+visual = ["gpui-kit/test-support"]
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+# The Metal tests run off the main thread, without an AppKit application.
 gpui_platform_apple = "=0.3.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]

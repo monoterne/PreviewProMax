@@ -8,35 +8,31 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSEventModifierFlags, NSImage, NSMenu, NSMenuItem, NSMenuToolbarItem, NSToolbar,
-    NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem,
-    NSToolbarItemVisibilityPriorityHigh, NSToolbarItemVisibilityPriorityLow,
-    NSToolbarSpaceItemIdentifier, NSWindowTitleVisibility, NSWindowToolbarStyle,
+    NSApplication, NSImage, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode,
+    NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem, NSToolbarItemVisibilityPriorityHigh,
+    NSToolbarItemVisibilityPriorityLow, NSToolbarSpaceItemIdentifier, NSWindowTitleVisibility,
+    NSWindowToolbarStyle,
 };
 use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSSet, NSString, ns_string};
 use std::cell::Cell;
 
 const BUTTONS: &[(&str, &str)] = &[
     ("toggleSidebar", "sidebar.left"),
+    ("newTab", "plus"),
+    ("newWindow", "plus.rectangle.on.rectangle"),
     ("previousPage", "chevron.left"),
     ("pageNumber", ""),
     ("nextPage", "chevron.right"),
     ("zoomOut", "minus.magnifyingglass"),
     ("fitWidth", ""),
     ("zoomIn", "plus.magnifyingglass"),
-    ("rotatePages", "rotate.right"),
     ("drawingTools", "pencil.tip.crop.circle"),
     ("find", "magnifyingglass"),
+    ("rotatePages", "rotate.right"),
+    ("darkMode", "moon"),
+    ("lightPages", "sun.max"),
+    ("invertImages", "circle.lefthalf.filled"),
     ("open", "folder"),
-    ("moreActions", "ellipsis.circle"),
-];
-
-const MENU: &[&str] = &[
-    "newTab",
-    "newWindow",
-    "darkMode",
-    "lightPages",
-    "invertImages",
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -88,14 +84,9 @@ define_class!(
     impl Toolbar {
         #[unsafe(method(performCommand:))]
         fn perform(&self, sender: &AnyObject) {
-            let command = if let Some(item) = sender.downcast_ref::<NSToolbarItem>() {
-                BUTTONS.get(item.tag() as usize).map(|&(name, _)| name)
-            } else if let Some(item) = sender.downcast_ref::<NSMenuItem>() {
-                MENU.get(item.tag() as usize).copied()
-            } else {
-                None
-            };
-            if let Some(command) = command {
+            if let Some(item) = sender.downcast_ref::<NSToolbarItem>()
+                && let Some(&(command, _)) = BUTTONS.get(item.tag() as usize)
+            {
                 let _ = self.ivars().commands.try_send(command);
             }
         }
@@ -108,10 +99,12 @@ fn identifiers() -> Retained<NSArray<NSString>> {
     for &(command, _) in BUTTONS {
         // SAFETY: Both are immutable AppKit constants.
         match command {
-            "previousPage" | "rotatePages" => {
+            "previousPage" | "drawingTools" => {
                 ids.push(unsafe { NSToolbarFlexibleSpaceItemIdentifier }.to_owned())
             }
-            "zoomOut" | "find" => ids.push(unsafe { NSToolbarSpaceItemIdentifier }.to_owned()),
+            "zoomOut" | "darkMode" | "open" => {
+                ids.push(unsafe { NSToolbarSpaceItemIdentifier }.to_owned())
+            }
             _ => {}
         }
         ids.push(NSString::from_str(command));
@@ -120,8 +113,7 @@ fn identifiers() -> Retained<NSArray<NSString>> {
 }
 
 fn help(command: &str, label: &str) -> Retained<NSString> {
-    let shortcut = super::hint(command).replace("Mod", "⌘");
-    NSString::from_str(format!("{label}  {shortcut}").trim_end())
+    NSString::from_str(&super::help(command, label))
 }
 
 fn set_symbol(item: &NSToolbarItem, name: &str, label: &str) {
@@ -138,6 +130,9 @@ impl Toolbar {
         cx: &mut Context<Viewer>,
         ui_test: bool,
     ) -> Option<Retained<Self>> {
+        if cfg!(feature = "gpui-toolbar") {
+            return None;
+        }
         let window = frame::native(w)?;
         let main = window.mtm();
         let (commands, receiver) = async_channel::unbounded();
@@ -199,23 +194,14 @@ impl Toolbar {
         let name = id.to_string();
         let index = BUTTONS.iter().position(|&(command, _)| command == name)?;
         let (command, symbol) = BUTTONS[index];
-        let item = if command == "moreActions" {
-            let more =
-                NSMenuToolbarItem::initWithItemIdentifier(NSMenuToolbarItem::alloc(self.mtm()), id);
-            more.setMenu(&self.more_menu());
-            more.setShowsIndicator(false);
-            more.into_super()
-        } else {
-            let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(self.mtm()), id);
-            item.setTag(index as isize);
-            // SAFETY: The target implements performCommand: with one object
-            // parameter. The viewer retains the delegate for the window.
-            unsafe {
-                item.setTarget(Some(self));
-                item.setAction(Some(sel!(performCommand:)));
-            }
-            item
-        };
+        let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(self.mtm()), id);
+        item.setTag(index as isize);
+        // SAFETY: The target implements performCommand: with one object
+        // parameter. The viewer retains the delegate for the window.
+        unsafe {
+            item.setTarget(Some(self));
+            item.setAction(Some(sel!(performCommand:)));
+        }
         item.setAutovalidates(false);
         // Sequoia and apps linked against its SDK default to borderless
         // items. Ask AppKit for the native button padding in that case.
@@ -225,10 +211,10 @@ impl Toolbar {
         }
         item.setNavigational(command == "toggleSidebar");
         match command {
-            "pageNumber" | "moreActions" | "toggleSidebar" => {
+            "pageNumber" | "toggleSidebar" | "find" => {
                 item.setVisibilityPriority(NSToolbarItemVisibilityPriorityHigh)
             }
-            "rotatePages" | "open" => {
+            "newWindow" | "lightPages" | "invertImages" => {
                 item.setVisibilityPriority(NSToolbarItemVisibilityPriorityLow)
             }
             _ => {}
@@ -242,57 +228,10 @@ impl Toolbar {
         Some(item)
     }
 
-    fn more_menu(&self) -> Retained<NSMenu> {
-        let menu = NSMenu::new(self.mtm());
-        menu.setAutoenablesItems(false);
-        for (index, &name) in MENU.iter().enumerate() {
-            if name == "darkMode" {
-                menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-            }
-            let title = NSString::from_str(tr(name));
-            // These equivalents are scoped to this popup. Plain letters in a
-            // text field must still reach GPUI while the menu is closed.
-            let shortcut = super::hint(name);
-            let (key, flags) = match shortcut.strip_prefix("Mod ") {
-                Some(key) => (key, NSEventModifierFlags::Command),
-                None => (shortcut, NSEventModifierFlags::empty()),
-            };
-            // SAFETY: Same target/action signature as the toolbar buttons.
-            let item = unsafe {
-                let item = menu.addItemWithTitle_action_keyEquivalent(
-                    &title,
-                    Some(sel!(performCommand:)),
-                    &NSString::from_str(&key.to_ascii_lowercase()),
-                );
-                item.setTarget(Some(self));
-                item
-            };
-            item.setKeyEquivalentModifierMask(flags);
-            item.setTag(index as isize);
-            item.setToolTip(Some(&help(name, tr(name))));
-        }
-        menu
-    }
-
     // Run only under --ui-test, before the viewer starts consuming commands.
     // Check the installed targets without opening a file picker or extra windows.
     fn check_actions(&self, bar: &NSToolbar, inbox: &async_channel::Receiver<&str>) {
         let app = NSApplication::sharedApplication(self.mtm());
-        let check =
-            |sender: &AnyObject, target: Option<Retained<AnyObject>>, action, name: &str| {
-                let target = target
-                    .as_deref()
-                    .and_then(AnyObject::downcast_ref::<Self>)
-                    .unwrap();
-                assert!(std::ptr::eq(target, self));
-                assert_eq!(action, Some(sel!(performCommand:)), "{name}");
-                // SAFETY: The target and selector have been checked, and both
-                // supported sender classes are objects accepted by performCommand:.
-                assert!(unsafe {
-                    app.sendAction_to_from(sel!(performCommand:), Some(target), Some(sender))
-                });
-                assert_eq!(inbox.try_recv().unwrap(), name);
-            };
         let mut commands = BUTTONS.iter();
         for item in bar.items() {
             let id = item.itemIdentifier().to_string();
@@ -306,23 +245,17 @@ impl Toolbar {
                 "missing native button padding for {name}"
             );
             assert!(symbol.is_empty() || item.image().is_some(), "{symbol}");
-            if name == "moreActions" {
-                let more = item.downcast_ref::<NSMenuToolbarItem>().unwrap();
-                let mut entries = MENU.iter();
-                for entry in more.menu().itemArray() {
-                    if !entry.isSeparatorItem() {
-                        let name = entries.next().unwrap();
-                        assert_eq!(entry.title().to_string(), tr(name));
-                        check(&entry, entry.target(), entry.action(), name);
-                    }
-                }
-                assert!(entries.next().is_none());
-            } else {
-                check(&item, item.target(), item.action(), name);
-            }
+            let target = item.target().unwrap();
+            assert!(std::ptr::eq(target.downcast_ref::<Self>().unwrap(), self));
+            assert_eq!(item.action(), Some(sel!(performCommand:)), "{name}");
+            // SAFETY: The target implements this selector for an object sender.
+            assert!(unsafe {
+                app.sendAction_to_from(sel!(performCommand:), Some(self), Some(&item))
+            });
+            assert_eq!(inbox.try_recv().unwrap(), name);
         }
         assert!(commands.next().is_none() && inbox.is_empty());
-        println!("AppKit toolbar and menu actions passed");
+        println!("AppKit toolbar actions passed");
     }
 
     pub(crate) fn height(&self, w: &Window) -> Option<f32> {
@@ -354,17 +287,30 @@ impl Toolbar {
         let Some(bar) = frame::native(w).and_then(|window| window.toolbar()) else {
             return;
         };
+        let appearance_changed = last.is_none_or(|s| {
+            (s.dark, s.dark_paper, s.invert) != (state.dark, state.dark_paper, state.invert)
+        });
         self.ivars().last.set(Some(state));
         for item in bar.items() {
             let id = item.itemIdentifier().to_string();
-            let Some(&(name, _)) = BUTTONS.iter().find(|&&(name, _)| name == id) else {
+            let Some(&(name, symbol)) = BUTTONS.iter().find(|&&(name, _)| name == id) else {
                 continue;
             };
-            let hidden = state.count == 0 && !matches!(name, "open" | "moreActions");
+            let hidden = state.count == 0
+                && !matches!(
+                    name,
+                    "open"
+                        | "toggleSidebar"
+                        | "newTab"
+                        | "newWindow"
+                        | "darkMode"
+                        | "lightPages"
+                        | "invertImages"
+                );
             if item.isHidden() != hidden {
                 item.setHidden(hidden);
             }
-            let enabled = !state.modal && !hidden && v.navigation_available(name);
+            let enabled = !state.modal && !hidden && v.command_available(name);
             if item.isEnabled() != enabled {
                 item.setEnabled(enabled);
             }
@@ -392,10 +338,16 @@ impl Toolbar {
                     set_symbol(&item, symbol, &label);
                     item.setToolTip(Some(&help(name, &label)));
                 }
-                "moreActions" => {
-                    if let Some(more) = item.downcast_ref::<NSMenuToolbarItem>() {
-                        update_menu(&more.menu(), state);
-                    }
+                "darkMode" | "lightPages" | "invertImages" if appearance_changed => {
+                    let icon = match name {
+                        "darkMode" if state.dark => "moon.fill",
+                        "lightPages" if state.dark && !state.dark_paper => "sun.max.fill",
+                        "invertImages" if state.dark_paper && state.invert => {
+                            "circle.righthalf.filled"
+                        }
+                        _ => symbol,
+                    };
+                    set_symbol(&item, icon, tr(name));
                 }
                 _ => {}
             }
@@ -407,20 +359,4 @@ fn set_value(item: &NSToolbarItem, name: &str, value: String) {
     // VoiceOver and the overflow menu use the label, not the visible title.
     item.setTitle(&NSString::from_str(&value));
     item.setLabel(&NSString::from_str(&format!("{} · {value}", tr(name))));
-}
-
-fn update_menu(menu: &NSMenu, state: State) {
-    for entry in menu.itemArray() {
-        if entry.isSeparatorItem() {
-            continue;
-        }
-        let (enabled, checked) = match MENU.get(entry.tag() as usize).copied() {
-            Some("darkMode") => (true, state.dark),
-            Some("lightPages") => (state.dark, state.dark && !state.dark_paper),
-            Some("invertImages") => (state.dark_paper, state.dark_paper && state.invert),
-            _ => (true, false),
-        };
-        entry.setEnabled(enabled && !state.modal);
-        entry.setState(checked.into());
-    }
 }

@@ -83,7 +83,10 @@ impl Viewer {
             assert!(self.search.read(cx).focus_handle.is_focused(w));
         }
         #[cfg(target_os = "macos")]
-        {
+        if cfg!(feature = "gpui-toolbar") {
+            assert!(!self.has_native_toolbar());
+            assert!(crate::frame::native(w).unwrap().toolbar().is_none());
+        } else {
             let bar = crate::frame::native(w)
                 .and_then(|window| window.toolbar())
                 .expect("missing AppKit toolbar");
@@ -102,10 +105,23 @@ impl Viewer {
                 item("fitWidth").title().to_string(),
                 format!("{:.0}%", tab.state.zoom * 100.)
             );
+            for (name, enabled) in [
+                ("newTab", true),
+                ("newWindow", true),
+                ("darkMode", true),
+                ("lightPages", self.dark),
+                ("invertImages", self.dark_paper),
+            ] {
+                let button = item(name);
+                assert!(!button.isHidden(), "{name}");
+                assert!(button.image().is_some(), "{name}");
+                assert_eq!(button.label().to_string(), crate::i18n::tr(name));
+                assert_eq!(button.isEnabled(), enabled, "{name}");
+            }
             for name in ["previousPage", "nextPage", "zoomIn", "zoomOut"] {
                 assert_eq!(
                     item(name).isEnabled(),
-                    self.navigation_available(name),
+                    self.command_available(name),
                     "{name}"
                 );
             }

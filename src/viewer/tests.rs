@@ -871,25 +871,23 @@ fn dismiss_palette_and_activate_the_clicked_control(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn compact_toolbar_drawing_button_accepts_clicks(cx: &mut TestAppContext) {
+fn toolbar_drawing_button_accepts_clicks_at_all_widths(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
     let widths = if cfg!(windows) {
         [680., 740., 801., 820., 960.]
     } else {
         [480., 640., 801., 820., 960.]
     };
-    for width in widths {
+    for width in widths.into_iter().chain([961., 1320.]) {
         cx.simulate_resize(size(px(width), px(760.)));
-        cx.simulate_click(
-            point(px(width - 248. - WINDOW_CONTROLS_WIDTH), px(24.)),
-            Modifiers::none(),
-        );
+        let padding = if width <= 960. { 12. } else { 16. };
+        let right = width - padding - WINDOW_CONTROLS_WIDTH - 6. * 36.;
+        cx.simulate_click(point(px(right - 16.), px(24.)), Modifiers::none());
         assert!(
             view.read_with(cx, |v, _| v.popup.is_some()),
             "toolbar width {width}"
         );
-        // Six compact controls separate the palette's right edge from the window margin.
-        let left = width - 12. - WINDOW_CONTROLS_WIDTH - 6. * 36. - 248.;
+        let left = right - 248.;
         cx.simulate_click(point(px(left + 25.), px(167.)), Modifiers::none());
         assert_eq!(view.read_with(cx, |v, _| v.color), Some(COLORS[0]));
         cx.simulate_click(point(px(left + 53.), px(167.)), Modifiers::none());
@@ -1643,6 +1641,15 @@ fn system_theme_resumes_after_a_manual_toggle(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn appearance_repaints_other_windows_in_the_same_profile(cx: &mut TestAppContext) {
+    use gpui::component::ActiveTheme;
+    let check_theme = |cx: &gpui::App, dark: bool| {
+        let palette = crate::chrome::Theme::new(dark);
+        let theme = cx.theme();
+        assert_eq!(theme.mode.is_dark(), dark);
+        assert_eq!(theme.background, gpui::rgb(palette.panel).into());
+        assert_eq!(theme.ring, gpui::rgb(palette.accent).into());
+        assert_eq!(theme.button_primary, theme.ring);
+    };
     let (dir, first, source) = mount(cx);
     let store = first.read_with(source, |v, _| v.store.clone());
     let mut app = source.cx.clone();
@@ -1671,7 +1678,8 @@ fn appearance_repaints_other_windows_in_the_same_profile(cx: &mut TestAppContext
     ] {
         first.update_in(source, |v, w, cx| v.command(command, w, cx));
         target.run_until_parked();
-        second.read_with(target, |v, _| {
+        second.read_with(target, |v, cx| {
+            check_theme(cx, dark);
             assert_eq!((v.dark, v.dark_paper, v.invert), (dark, paper, invert));
             let keys = &v.tab().wanted;
             assert!(keys.iter().any(|k| k.thumbnail));
@@ -1686,7 +1694,8 @@ fn appearance_repaints_other_windows_in_the_same_profile(cx: &mut TestAppContext
         source.cx.update(|cx| Appearance::follow(appearance, cx));
         source.run_until_parked();
         for view in [&first, &second] {
-            view.read_with(source, |v, _| {
+            view.read_with(source, |v, cx| {
+                check_theme(cx, dark);
                 assert_eq!((v.dark, v.dark_paper, v.invert), (dark, dark, false));
             });
         }

@@ -22,7 +22,7 @@ pub fn run(mut paths: Vec<PathBuf>, test: Option<PathBuf>) -> Result<()> {
         None => return instance::post(&root, paths),
     };
 
-    let app = gpui_platform::application();
+    let app = gpui::application();
     #[cfg(target_os = "macos")]
     let app = if store.is_none() {
         // Collect the startup event without showing a second Dock icon.

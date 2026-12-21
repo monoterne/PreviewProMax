@@ -15,5 +15,8 @@ GPUI, Copyright Zed Industries, Inc. (LICENSE-APACHE)
 https://github.com/zed-industries/zed
 src/input.rs adapts the GPUI text input example for the viewer.
 
+GPUI Kit, GPUI Base and GPUI Component (LICENSE-APACHE)
+https://github.com/longbridge/gpui-kit
+
 Source and build instructions for each version are available from the
 corresponding release at https://github.com/monoterne/PreviewProMax/releases.

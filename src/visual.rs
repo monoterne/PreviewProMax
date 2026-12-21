@@ -39,7 +39,7 @@ impl Capture {
         let mut app = HeadlessAppContext::with_platform(
             Arc::new(gpui_platform_apple::AppleTextSystem::new()),
             Arc::new(()),
-            gpui_platform::current_headless_renderer,
+            gpui::platform::current_headless_renderer,
         );
         app.update(menus::setup);
         let window = app.open_window(size(px(width as f32), px(760.)), |w, cx| {
@@ -219,8 +219,7 @@ impl Capture {
         self.capture("tools")?;
         self.command("red")?;
         let selected = self.capture("swatches")?;
-        // The palette ends directly below the drawing button, even when
-        // the localized Open label changes the toolbar width.
+        // The palette ends directly below the drawing button.
         let red = crate::annotations::COLORS[0];
         let right = (0..self.width)
             .rev()

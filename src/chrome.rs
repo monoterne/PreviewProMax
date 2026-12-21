@@ -13,11 +13,18 @@ use crate::{
     menus,
     viewer::{Popup, Tool, Viewer},
 };
-use gpui::{prelude::*, *};
-use std::{
-    sync::LazyLock,
-    time::{Duration, Instant},
+use gpui::component::{
+    ActiveTheme, Disableable, Selectable, Sizable, Size as ControlSize, StyleSized,
+    Theme as KitTheme, ThemeMode,
+    button::{Button, ButtonVariant, ButtonVariants},
+    h_flex,
+    tooltip::Tooltip,
+    v_flex,
 };
+use gpui::{prelude::*, *};
+#[cfg(target_os = "macos")]
+use std::sync::LazyLock;
+use std::time::Duration;
 
 #[cfg(any(windows, target_os = "linux"))]
 const CAPTION_BUTTON_WIDTH: f32 = 46.;
@@ -79,8 +86,42 @@ impl Theme {
         }
     }
 
-    pub fn control_shadow(self) -> Vec<BoxShadow> {
-        shadow(1., 2., if self.dark { 0.12 } else { 0.05 })
+    // Keep the PDF surfaces and Kit controls on the same palette, including
+    // when the user overrides the system appearance with D.
+    pub(crate) fn apply(self, cx: &mut App) {
+        KitTheme::change(
+            if self.dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            },
+            None,
+            cx,
+        );
+        KitTheme::update(cx, |kit| {
+            kit.radius = px(6.);
+            kit.radius_lg = px(10.);
+            kit.shadow = false;
+            kit.background = rgb(self.panel).into();
+            kit.foreground = rgb(self.text).into();
+            kit.border = rgb(self.border).into();
+            kit.input = rgb(self.strong).into();
+            kit.ring = rgb(self.accent).into();
+            kit.muted = rgb(self.subtle).into();
+            kit.muted_foreground = rgb(self.muted).into();
+            kit.popover = kit.background;
+            kit.popover_foreground = kit.foreground;
+            kit.button = kit.background;
+            kit.button_foreground = kit.foreground;
+            kit.button_hover = rgb(self.hover).into();
+            kit.button_active = rgb(self.active).into();
+            kit.secondary_hover = kit.button_hover;
+            kit.secondary_active = rgb(self.soft).into();
+            kit.button_primary = kit.ring;
+            kit.button_primary_hover = rgb(self.accent).blend(rgb(self.text).alpha(0.10)).into();
+            kit.button_primary_active = rgb(self.accent).blend(rgb(self.text).alpha(0.20)).into();
+            kit.button_primary_foreground = kit.background;
+        });
     }
 
     pub fn page_shadow(self) -> Vec<BoxShadow> {
@@ -96,8 +137,9 @@ fn shadow(y: f32, blur: f32, alpha: f32) -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(y), hsla(0., 0., 0., alpha)).blur_radius(px(blur))]
 }
 
-const TAB_ACTIONS_WIDTH: f32 = 108.;
-const MIN_TAB_WIDTH: f32 = 120.;
+const TAB_PADDING: f32 = 16. + 12.;
+const TAB_ACTIONS_WIDTH: f32 = 2. * (32. + 8.);
+const MIN_TAB_WIDTH: f32 = 80.;
 
 // All tab edges share one clock to keep adjacent hit boxes apart. A new
 // open/close starts at the last painted edges, even during a prior resize.
@@ -130,7 +172,6 @@ impl TabResize {
                     if fraction < 1. {
                         w.request_animation_frame();
                         frame.progress = 1. - (1. - fraction).powi(3);
-                        // The legacy strip can be shorter than the window.
                         frame.end = from + (end - from) * frame.progress;
                     } else {
                         start = None;
@@ -163,7 +204,7 @@ impl TabResize {
 
     // Only the background recedes into the gap. A closed tab loses its
     // document, label, focus and click handlers immediately.
-    fn closing_gap(&self, left: f32, right: f32, t: Theme) -> Option<Div> {
+    fn closing_gap(&self, left: f32, right: f32, t: Theme, radius: Pixels) -> Option<Div> {
         (self.progress < 1. && right - left > 2.).then(|| {
             div()
                 .absolute()
@@ -171,8 +212,8 @@ impl TabResize {
                 .top(px(4.))
                 .w(px(right - left))
                 .h(px(32.))
-                .when(*ADAPTIVE, |el| el.rounded_full().border_1())
-                .when(!*ADAPTIVE, |el| el.rounded(px(8.)).border_2())
+                .rounded(radius)
+                .border_1()
                 .border_color(rgb(t.border))
                 .bg(rgb(t.panel))
                 .opacity(1. - self.progress)
@@ -180,24 +221,24 @@ impl TabResize {
     }
 }
 
-static ADAPTIVE: LazyLock<bool> = LazyLock::new(|| {
-    if !cfg!(target_os = "macos") {
-        return false;
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(base) = exe.parent().and_then(|d| d.parent())
-        && base.join("Info.plist").is_file()
-    {
-        return base.join("Resources/Assets.car").is_file();
-    }
-    true
-});
-
 fn row() -> Div {
-    div().flex().flex_row().items_center().gap(px(4.))
+    h_flex().gap_1()
 }
 fn stack() -> Div {
-    div().flex().flex_col()
+    v_flex()
+}
+
+// The viewer owns IME composition, password masking and search history.
+// Only the field frame and sizing are shared with Kit.
+pub(crate) fn field(size: ControlSize, focused: bool, cx: &App) -> Div {
+    let theme = cx.theme();
+    row()
+        .input_h(size)
+        .input_px(size)
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(if focused { theme.ring } else { theme.input })
+        .bg(theme.background)
 }
 
 pub(crate) fn motion_enabled(cx: &App) -> bool {
@@ -236,39 +277,12 @@ fn keycap(label: &'static str, t: Theme) -> Div {
         .min_w(px(16.))
         .h(px(16.))
         .px(px(3.))
-        .rounded_full()
+        .rounded_sm()
         .bg(rgb(t.subtle))
         .text_color(rgb(t.muted))
         .border_1()
         .border_color(rgb(t.strong))
         .child(label)
-}
-struct Tip(String, Theme);
-impl Render for Tip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.1;
-        let tip = div()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(rgb(t.border))
-            .shadow(t.panel_shadow())
-            .bg(rgb(t.panel))
-            .px(px(8.))
-            .py(px(4.))
-            .text_size(px(12.))
-            .text_color(rgb(t.text))
-            .child(self.0.clone());
-        if motion_enabled(cx) {
-            tip.with_animation(
-                "tooltip-appear",
-                Animation::new(Duration::from_millis(90)).with_easing(ease_out_quint()),
-                |tip, progress| tip.opacity(0.7 + 0.3 * progress),
-            )
-            .into_any_element()
-        } else {
-            tip.into_any_element()
-        }
-    }
 }
 fn hint(action: &str) -> &'static str {
     match action {
@@ -322,58 +336,24 @@ fn hint(action: &str) -> &'static str {
     }
 }
 
-pub(crate) fn tooltip(
+pub(crate) fn help(name: &str, title: impl std::fmt::Display) -> String {
+    let modifier = if cfg!(target_os = "macos") {
+        "⌘"
+    } else {
+        "Ctrl"
+    };
+    match hint(name) {
+        "" => title.to_string(),
+        hint => format!("{title}  {}", hint.replace("Mod", modifier)),
+    }
+}
+
+fn tooltip(
     name: &'static str,
     title: impl std::fmt::Display,
-    t: Theme,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView {
-    let help = format!(
-        "{}  {}",
-        title,
-        hint(name).replace(
-            "Mod",
-            if cfg!(target_os = "macos") {
-                "⌘"
-            } else {
-                "Ctrl"
-            }
-        )
-    );
-    move |_, cx| cx.new(|_| Tip(help.clone(), t)).into()
-}
-
-pub(crate) fn action(
-    id: &'static str,
-    name: &'static str,
-    t: Theme,
-    enabled: bool,
-    w: &mut Window,
-    cx: &mut Context<Viewer>,
-) -> Stateful<Div> {
-    control(id, name, t, enabled, w, cx).0
-}
-
-#[derive(Default)]
-struct ButtonState {
-    hovered: bool,
-    released: Option<Instant>,
-}
-
-fn track_hover(
-    el: Stateful<Div>,
-    id: impl Into<ElementId>,
-    w: &mut Window,
-    cx: &mut App,
-) -> (Stateful<Div>, Entity<ButtonState>) {
-    let state = w.use_keyed_state(id, cx, |_, _| ButtonState::default());
-    let hover = state.clone();
-    let el = el.on_hover(move |over, _, cx| {
-        hover.update(cx, |state, cx| {
-            state.hovered = *over;
-            cx.notify();
-        });
-    });
-    (el, state)
+    let text = help(name, title);
+    move |w, cx| Tooltip::new(text.clone()).build(w, cx)
 }
 
 fn label_key(name: &'static str) -> &'static str {
@@ -387,106 +367,55 @@ fn label_key(name: &'static str) -> &'static str {
     }
 }
 
-fn control(
+pub(crate) fn action(
     id: &'static str,
     name: &'static str,
-    t: Theme,
     enabled: bool,
-    w: &mut Window,
     cx: &mut Context<Viewer>,
-) -> (Stateful<Div>, f32) {
+) -> Button {
     let title = tr(label_key(name));
-    let el = row()
-        .id(id)
-        .role(Role::Button)
+    Button::new(id)
+        .ghost()
+        .accessibility_label(title)
+        .tab_stop(enabled)
+        .disabled(!enabled)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .aria_label(title)
-        .justify_center()
-        .border_1()
-        .border_color(transparent_black())
-        .rounded(px(12.))
-        .text_color(rgb(t.text))
-        .when(name != "drawingTools", |el| {
-            el.tooltip(tooltip(name, title, t))
-        });
-    if !enabled {
-        return (el.opacity(0.4).cursor_default(), 1.);
-    }
-    let el = el
-        .focusable()
-        .tab_stop(true)
-        .cursor_pointer()
-        .active(move |el| el.bg(rgb(t.active)))
-        .focus_visible(move |s| s.border_color(rgb(t.accent)))
-        .on_click(cx.listener(move |v, _, w, cx| v.command(name, w, cx)));
-    if SWATCHES.contains(&name) {
-        return (el.hover(move |s| s.border_color(rgb(t.text))), 1.);
-    }
-    if !t.motion {
-        return (el.hover(move |s| s.bg(rgb(t.hover))), 1.);
-    }
-
-    let (el, state) = track_hover(el, (ElementId::from("button"), id), w, cx);
-    let hovered = state.read(cx).hovered;
-    // A quick click can start and finish between display frames. Give
-    // activation its own short release without waiting to run the command.
-    let mut press = 0.;
-    if let Some(start) = state.read(cx).released {
-        let elapsed = cx.background_executor().now().duration_since(start);
-        let progress = elapsed.as_secs_f32() / 0.14;
-        if progress < 1. {
-            press = (1. - progress).powi(3);
-            w.request_animation_frame();
-        }
-    }
-    let el = el
-        .on_click(move |_, _, cx| {
-            state.update(cx, |state, cx| {
-                state.released = Some(cx.background_executor().now());
-                cx.notify();
-            });
+        .when(name != "drawingTools", |el| el.tooltip(help(name, title)))
+        .when(enabled, |el| {
+            el.on_click(cx.listener(move |v, _, w, cx| v.command(name, w, cx)))
         })
-        .child(div().absolute().rounded_full().with_spring(
-            "button-highlight",
-            selection_spring(f32::from(hovered)),
-            move |layer, amount| {
-                let amount = amount.clamp(0., 1.);
-                layer.inset(px(3. * (1. - amount) + press)).bg(rgb(t.hover)
-                    .blend(rgb(t.accent).alpha(0.23 * press))
-                    .alpha((0.72 * amount + press).min(1.)))
-            },
-        ));
-    (el, 1. - 0.19 * press)
 }
 
-fn button(
-    name: &'static str,
-    symbol: &'static str,
-    t: Theme,
-    selected: bool,
-    enabled: bool,
+fn hover_state(
+    id: ElementId,
     w: &mut Window,
-    cx: &mut Context<Viewer>,
-) -> Stateful<Div> {
-    let (control, scale) = control(name, name, t, enabled, w, cx);
-    let control = control.size(px(32.)).flex_shrink_0().rounded_full();
-    let glyph = icon(symbol).size(px(18.)).flex_shrink_0();
-    let tint = if name == "open" { t.text } else { t.muted };
-    let target = f32::from(selected);
-    let paint = move |glyph: Svg, amount: f32| {
-        // Transform the SVG in the renderer so the hit target and labels never move.
-        let scale = scale.min(1. - 0.16 * (target - amount).abs());
-        glyph
-            .text_color(rgb(tint).blend(rgb(t.accent).alpha(amount.clamp(0., 1.))))
-            .when(scale != 1., |icon| {
-                icon.with_transformation(Transformation::scale(size(scale, scale)))
-            })
-    };
-    if t.motion && enabled {
-        control.child(glyph.with_spring("selection", selection_spring(target), paint))
+    cx: &mut App,
+) -> (bool, impl Fn(&bool, &mut Window, &mut App) + use<>) {
+    let state = w.use_keyed_state(id, cx, |_, _| false);
+    let hovered = *state.read(cx);
+    (hovered, move |over, _, cx| {
+        state.update(cx, |value, cx| {
+            *value = *over;
+            cx.notify();
+        });
+    })
+}
+
+fn icon_action(name: &'static str, enabled: bool, cx: &mut Context<Viewer>) -> Button {
+    action(name, name, enabled, cx)
+        .size_with(ControlSize::Medium)
+        .p_0()
+        .flex_shrink_0()
+        .when(!enabled, |el| el.opacity(0.4))
+}
+
+fn glyph(symbol: &'static str, selected: bool, cx: &App) -> Svg {
+    let theme = cx.theme();
+    icon(symbol).size(px(17.)).text_color(if selected {
+        theme.ring
     } else {
-        control.child(paint(glyph, target))
-    }
+        theme.muted_foreground
+    })
 }
 
 impl Viewer {
@@ -495,43 +424,31 @@ impl Viewer {
         let total = tab.info.as_ref().unwrap().pages.len();
         let number = self.number.read(cx).focus_handle.clone();
         let number_focused = number.is_focused(w);
-        let mut nav = |name, symbol, cx: &mut Context<Self>| {
-            button(
-                name,
-                symbol,
-                t,
-                name == "fitWidth" && tab.state.fit,
-                self.navigation_available(name),
-                w,
-                cx,
-            )
-            .text_color(rgb(t.muted))
+        let nav = |name, symbol, cx: &mut Context<Self>| {
+            let selected = name == "fitWidth" && tab.state.fit;
+            icon_action(name, self.command_available(name), cx)
+                .selected(selected)
+                .child(glyph(symbol, selected, cx))
         };
         row()
             .id("navigation")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .rounded_full()
+            .rounded(cx.theme().radius_lg)
             .h(px(38.))
             .px(px(4.))
             .bg(rgb(t.panel))
             .border_1()
             .border_color(rgb(t.border))
-            .shadow(t.control_shadow())
             .child(nav("previousPage", "chevronLeft", cx))
             .child(
-                row()
+                field(ControlSize::Small, number_focused, cx)
                     .id("page-field")
                     .role(Role::TextInput)
                     .aria_label(tr("pageNumber"))
-                    .tooltip(tooltip("pageNumber", tr("pageNumber"), t))
+                    .tooltip(tooltip("pageNumber", tr("pageNumber")))
                     .w(px(36.))
                     .px(px(4.))
-                    .h(px(28.))
                     .text_center()
-                    .rounded_full()
-                    .when(number_focused, |el| {
-                        el.border_1().border_color(rgb(t.accent))
-                    })
                     .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&number, cx))
                     .child(self.number.clone()),
             )
@@ -547,16 +464,9 @@ impl Viewer {
                     .child(format!("{:.0}%", 100. * tab.state.zoom)),
             )
             .child(nav("zoomIn", "plus", cx))
-            .child(
-                nav("fitWidth", "fit", cx)
-                    .aria_toggled(tab.state.fit.into())
-                    .when(tab.state.fit, |el| {
-                        el.bg(rgb(t.soft))
-                            .border_color(rgb(t.strong))
-                            .text_color(rgb(t.accent))
-                    }),
-            )
+            .child(nav("fitWidth", "fit", cx).toggled(tab.state.fit))
     }
+
     fn tool_name(&self) -> Option<&'static str> {
         Some(match self.tool? {
             Tool::Draw(Shape::Pencil) => "pencil",
@@ -566,13 +476,7 @@ impl Viewer {
         })
     }
 
-    fn drawing_control(
-        &self,
-        button: Stateful<Div>,
-        t: Theme,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn drawing_control(&self, button: Button, t: Theme, cx: &mut Context<Self>) -> Div {
         let label = self
             .tool_name()
             .map(|name| tr("activeDrawingTool").replace("{tool}", tr(name)))
@@ -580,13 +484,13 @@ impl Viewer {
         let control = row().relative().child(
             button
                 .track_focus(&self.tools_button)
-                .aria_label(label.clone())
-                .tooltip(tooltip("drawingTools", label, t)),
+                .accessibility_label(label.clone())
+                .tooltip(help("drawingTools", label)),
         );
-        self.with_palette(control, t, w, cx)
+        self.with_palette(control, t, cx)
     }
 
-    fn with_palette(&self, control: Div, t: Theme, w: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn with_palette(&self, control: Div, t: Theme, cx: &mut Context<Self>) -> Div {
         if self.popup.is_none() || self.modal.is_some() {
             return control;
         }
@@ -595,7 +499,7 @@ impl Viewer {
         let bounds = std::rc::Rc::new(std::cell::Cell::new(None));
         let panel = bounds.clone();
         control
-            .child(deferred(self.popup(t, w, cx)))
+            .child(deferred(self.popup(t, cx)))
             .on_children_prepainted(move |children, _, _| {
                 panel.set(children.last().copied());
             })
@@ -632,37 +536,43 @@ impl Viewer {
             padding
         };
         let tool = self.tool_name().unwrap_or("pencil");
-        let control = |name,
-                       symbol,
-                       selected: bool,
-                       enabled: bool,
-                       w: &mut Window,
-                       cx: &mut Context<Self>| {
-            button(name, symbol, t, selected, enabled, w, cx)
-                .map(|el| match name {
-                    "toggleSidebar" | "find" => el.aria_expanded(selected),
-                    "drawingTools" => el
-                        .aria_expanded(self.popup.is_some())
-                        .aria_toggled(self.tool.is_some().into()),
-                    "darkMode" | "lightPages" | "invertImages" => el.aria_toggled(selected.into()),
-                    _ => el,
-                })
-                .shadow(t.control_shadow())
-                .border_color(rgb(t.border))
-                .bg(rgb(t.panel))
-                .text_color(rgb(t.muted))
-                .when(selected, |el| {
-                    el.bg(rgb(t.soft))
-                        .text_color(rgb(t.accent))
-                        .border_color(rgb(t.strong))
-                })
+        let mut control = |name, symbol, selected: bool, enabled: bool, cx: &mut Context<Self>| {
+            let icon = glyph(symbol, selected, cx);
+            let el = icon_action(name, enabled, cx).selected(selected);
+            let el = match name {
+                "toggleSidebar" | "find" => el.aria_expanded(selected),
+                "drawingTools" => el
+                    .aria_expanded(self.popup.is_some())
+                    .toggled(self.tool.is_some()),
+                "darkMode" | "lightPages" | "invertImages" => el.toggled(selected),
+                _ => return el.child(icon),
+            };
+            if !enabled {
+                return el.child(icon);
+            }
+            // Kit keeps the selected background fixed on hover. Give the
+            // glyph feedback without moving the label or the hit target.
+            let (hovered, on_hover) =
+                hover_state((ElementId::from("toolbar-hover"), name).into(), w, cx);
+            let scale = if hovered {
+                if selected { 1.14 } else { 1.06 }
+            } else {
+                1.
+            };
+            let transform =
+                |icon: Svg, s| icon.with_transformation(Transformation::scale(size(s, s)));
+            // The Kit tooltip already uses the button's hover listener.
+            let surface = row()
+                .id("glyph")
+                .size_full()
+                .justify_center()
+                .on_hover(on_hover);
+            el.child(if t.motion {
+                surface.child(icon.with_spring("scale", selection_spring(scale), transform))
+            } else {
+                surface.child(transform(icon, scale))
+            })
         };
-        let open = control("open", "folder", false, true, w, cx)
-            .text_color(rgb(t.text))
-            .border_color(rgb(t.strong))
-            .when(width > 960., |el| {
-                el.w_auto().px(px(12.)).gap(px(8.)).child(tr("open"))
-            });
         let color_name = COLORS
             .iter()
             .position(|&c| Some(c) == self.color)
@@ -688,8 +598,7 @@ impl Viewer {
                 }
             })))
             .when(self.color.is_none(), |el| {
-                el.shadow(t.control_shadow())
-                    .border_color(rgb(t.border))
+                el.border_color(rgb(t.border))
                     .child(icon("noColor").text_color(rgb(t.muted)).size(px(24.)))
             });
         let title_width = if narrow {
@@ -697,8 +606,8 @@ impl Viewer {
         } else {
             width / 2. - left - 215.
         };
-        // Leave room for the localized Open button on mid-sized windows.
-        let right = (if width <= 960. { 304. } else { 386. }) + caption_width;
+        // Eight icon buttons, seven gaps and clearance from the navigation group.
+        let right = padding + 8. * 32. + 7. * 4. + 8. + caption_width;
         let shift = if narrow {
             0.
         } else {
@@ -719,15 +628,8 @@ impl Viewer {
                     .top(px(8.))
                     .gap(px(8.))
                     .child(
-                        control(
-                            "toggleSidebar",
-                            "panel",
-                            doc && tab.state.sidebar,
-                            doc,
-                            w,
-                            cx,
-                        )
-                        .when(client_caption, |el| el.occlude()),
+                        control("toggleSidebar", "panel", doc && tab.state.sidebar, doc, cx)
+                            .when(client_caption, |el| el.occlude()),
                     )
                     .when(doc, |el| {
                         el.child(
@@ -752,11 +654,9 @@ impl Viewer {
                                     tool,
                                     self.popup.is_some() || self.tool.is_some(),
                                     true,
-                                    w,
                                     cx,
                                 ),
                                 t,
-                                w,
                                 cx,
                             ))
                             .child(control(
@@ -764,29 +664,26 @@ impl Viewer {
                                 "search",
                                 tab.state.sidebar && tab.state.panel == "search",
                                 true,
-                                w,
                                 cx,
                             ))
-                            .child(control("rotatePages", "rotate", false, true, w, cx))
+                            .child(control("rotatePages", "rotate", false, true, cx))
                     })
-                    .child(control("darkMode", "moon", self.dark, true, w, cx))
+                    .child(control("darkMode", "moon", self.dark, true, cx))
                     .child(control(
                         "lightPages",
                         "sun",
                         self.dark && !self.dark_paper,
-                        self.dark,
-                        w,
+                        self.command_available("lightPages"),
                         cx,
                     ))
                     .child(control(
                         "invertImages",
                         "invert",
                         self.dark_paper && self.invert,
-                        self.dark_paper,
-                        w,
+                        self.command_available("invertImages"),
                         cx,
                     ))
-                    .child(open),
+                    .child(control("open", "folder", false, true, cx)),
             )
             .when(doc, |el| {
                 el.child(
@@ -818,12 +715,11 @@ impl Viewer {
         bar
     }
     fn tab_bar(&mut self, width: f32, t: Theme, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        let avail = width - TAB_ACTIONS_WIDTH;
+        // AppKit provides these two commands even with only one document.
+        let show_actions = !self.has_native_toolbar();
+        let avail = width - TAB_PADDING - if show_actions { TAB_ACTIONS_WIDTH } else { 0. };
         let count = self.tabs.len() as f32;
-        let each = ((avail + 4.) / count - 4.).clamp(
-            if *ADAPTIVE { 80. } else { MIN_TAB_WIDTH },
-            if *ADAPTIVE { width } else { 200. },
-        );
+        let each = ((avail + 4.) / count - 4.).max(MIN_TAB_WIDTH);
         let end = (each + 4.) * count - 4.;
         let max = (end - avail).max(0.);
         let active = self.tab_cursor as f32 * (each + 4.);
@@ -880,7 +776,8 @@ impl Viewer {
             }
             let [x, tab_width] = if let Some(resize) = &resize {
                 let [left, size] = resize.bounds(tab.strip_id, x, each, w);
-                tabs = tabs.children(resize.closing_gap(next_left, left - 4., t));
+                tabs =
+                    tabs.children(resize.closing_gap(next_left, left - 4., t, cx.theme().radius));
                 next_left = left + size + 4.;
                 [left, size]
             } else {
@@ -896,7 +793,7 @@ impl Viewer {
                 .role(Role::Tab)
                 .aria_selected(is_active)
                 .aria_label(title.clone())
-                .tooltip(tooltip("openDocuments", title.clone(), t))
+                .tooltip(tooltip("openDocuments", title.clone()))
                 .absolute()
                 .left(px(x))
                 .top(px(4.))
@@ -911,13 +808,13 @@ impl Viewer {
                 .bg(rgb(t.subtle))
                 .text_color(rgb(t.muted))
                 .when(!t.motion, |el| el.hover(move |s| s.bg(rgb(t.hover))))
-                .when(*ADAPTIVE, |el| el.rounded_full().border_1().px(px(6.)))
-                .when(!*ADAPTIVE, |el| el.rounded(px(8.)).border_2().px(px(4.)))
+                .rounded(cx.theme().radius)
+                .border_1()
+                .px(px(6.))
                 .when(is_active, |el| {
                     el.bg(rgb(t.panel))
                         .border_color(rgb(t.strong))
                         .text_color(rgb(t.text))
-                        .shadow(t.control_shadow())
                 })
                 .focus_visible(move |s| s.border_color(rgb(t.accent)))
                 .on_click(cx.listener(move |v, _, w, cx| {
@@ -932,26 +829,19 @@ impl Viewer {
                         .min_w_0()
                         .truncate()
                         .text_size(px(12.))
-                        .pl(px(if *ADAPTIVE { 24. } else { 8. }))
-                        .when(*ADAPTIVE, |el| el.text_center())
+                        .pl(px(24.))
+                        .text_center()
                         .child(title),
                 )
                 .child(
-                    row()
-                        .id(("close", tab.strip_id))
-                        .when(is_active, |el| {
-                            el.tooltip(tooltip("closeDocument", close.clone(), t))
-                        })
-                        .aria_label(close)
-                        .focusable()
+                    Button::new(("close", tab.strip_id))
+                        .ghost()
+                        .when(is_active, |el| el.tooltip(help("closeDocument", &close)))
+                        .accessibility_label(close)
                         .tab_stop(i == self.tab_cursor)
-                        .focus_visible(move |s| s.bg(rgb(t.soft)).text_color(rgb(t.accent)))
-                        .role(Role::Button)
+                        .with_size(ControlSize::Small)
+                        .p_0()
                         .size(px(22.))
-                        .justify_center()
-                        .rounded_full()
-                        .hover(move |s| s.bg(rgb(t.hover)))
-                        .text_color(rgb(t.muted))
                         .child("×")
                         .on_click(cx.listener(move |v, _, w, cx| {
                             cx.stop_propagation();
@@ -961,11 +851,12 @@ impl Viewer {
                         })),
                 );
             tabs = if t.motion {
-                let (item, state) = track_hover(item, ("tab-hover", tab.strip_id), w, cx);
+                let (hovered, on_hover) = hover_state(("tab-hover", tab.strip_id).into(), w, cx);
+                let item = item.on_hover(on_hover);
                 // One spring crosses from hover through idle to selected.
                 let target = if is_active {
                     1.
-                } else if state.read(cx).hovered {
+                } else if hovered {
                     -1.
                 } else {
                     0.
@@ -993,7 +884,7 @@ impl Viewer {
             };
         }
         if let Some(resize) = resize {
-            tabs = tabs.children(resize.closing_gap(next_left, resize.end, t));
+            tabs = tabs.children(resize.closing_gap(next_left, resize.end, t, cx.theme().radius));
         }
         row()
             .h(px(41.))
@@ -1005,8 +896,10 @@ impl Viewer {
             .border_b_1()
             .border_color(rgb(t.border))
             .child(tabs)
-            .child(button("newTab", "plus", t, false, true, w, cx).text_color(rgb(t.muted)))
-            .child(button("newWindow", "window", t, false, true, w, cx).text_color(rgb(t.muted)))
+            .when(show_actions, |row| {
+                row.child(icon_action("newTab", true, cx).child(glyph("plus", false, cx)))
+                    .child(icon_action("newWindow", true, cx).child(glyph("window", false, cx)))
+            })
     }
 }
 
@@ -1066,17 +959,15 @@ impl Viewer {
                     .child(tr("openAPdf")),
             )
             .child(
-                action("choose", "open", t, true, w, cx)
+                action("choose", "open", true, cx)
                     .track_focus(choose.read(cx))
-                    .aria_label(tr("chooseFile"))
-                    .h(px(32.))
-                    .px(px(12.))
-                    .rounded_full()
-                    .bg(rgb(t.panel))
-                    .border_color(rgb(t.strong))
-                    .shadow(t.control_shadow())
-                    .gap(px(8.))
-                    .child(icon("folder").text_color(rgb(t.text)).size(px(16.)))
+                    .accessibility_label(tr("chooseFile"))
+                    .primary()
+                    .child(
+                        icon("folder")
+                            .text_color(cx.theme().button_primary_foreground)
+                            .size(px(16.)),
+                    )
                     .child(tr("chooseFile")),
             )
             .child(
@@ -1114,24 +1005,14 @@ impl Viewer {
                     focused = Some(i + 1); // The list heading is child zero.
                 }
                 list = list.child(
-                    row()
-                        .id(handle.read(cx))
+                    Button::new(handle.read(cx))
                         .track_focus(handle.read(cx))
-                        .cursor_pointer()
-                        .role(Role::Button)
-                        .aria_label(title.clone())
-                        .aria_description(names.clone())
-                        .tooltip(move |_, cx| cx.new(|_| Tip(names.clone(), t)).into())
-                        .rounded(px(12.))
-                        .px(px(12.))
-                        .gap(px(8.))
-                        .h(px(40.))
+                        .tab_stop(true)
+                        .accessibility_label(title.clone())
+                        .tooltip(names)
+                        .h_10()
                         .flex_shrink_0()
-                        .border_1()
-                        .border_color(rgb(t.border))
-                        .hover(move |s| s.bg(rgb(t.hover)))
-                        .focus_visible(move |s| s.border_color(rgb(t.accent)))
-                        .child(div().truncate().child(title))
+                        .child(div().w_full().truncate().child(title))
                         .on_click(cx.listener(move |v, _, w, cx| v.restore(saved.clone(), w, cx))),
                 );
             }
@@ -1156,7 +1037,7 @@ impl Viewer {
             .child(body)
             .into_any_element()
     }
-    fn popup(&self, t: Theme, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn popup(&self, t: Theme, cx: &mut Context<Self>) -> AnyElement {
         let markup = self.popup == Some(Popup::Markup);
         let mut panel = stack()
             .id("popup")
@@ -1170,7 +1051,7 @@ impl Viewer {
             .right_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .bg(rgb(t.panel))
-            .rounded(px(20.))
+            .rounded(cx.theme().radius_lg)
             .p(px(8.))
             .border_1()
             .border_color(rgb(t.border))
@@ -1199,26 +1080,30 @@ impl Viewer {
             }
             tools = tools.child(
                 row().flex_1().justify_center().child(
-                    action(name, name, t, true, w, cx)
-                        .flex_col()
+                    action(name, name, true, cx)
+                        .p_0()
                         .w(px(36.))
                         .h(px(54.))
-                        .gap(px(2.))
+                        .selected(active)
                         .when(name == "pencil", |el| el.track_focus(&self.first_tool))
                         .when(name == "highlighter", |el| {
                             el.track_focus(&self.highlighter).aria_expanded(markup)
                         })
                         .when(name != "highlighter", |el| {
-                            el.aria_toggled((self.tool_name() == Some(name)).into())
+                            el.toggled(self.tool_name() == Some(name))
                         })
-                        .when(active, |el| el.bg(rgb(t.soft)))
                         .child(
-                            icon(symbol)
-                                .text_color(rgb(if active { t.accent } else { t.text }))
-                                .size(px(18.)),
-                        )
-                        .child(dot)
-                        .child(keycap(hint(name), t)),
+                            stack()
+                                .items_center()
+                                .gap_0p5()
+                                .child(
+                                    icon(symbol)
+                                        .text_color(rgb(if active { t.accent } else { t.text }))
+                                        .size(px(18.)),
+                                )
+                                .child(dot)
+                                .child(keycap(hint(name), t)),
+                        ),
                 ),
             );
         }
@@ -1226,12 +1111,13 @@ impl Viewer {
         if markup {
             for name in ["underline", "strikethrough", "removeMarkup"] {
                 panel = panel.child(
-                    action(name, name, t, true, w, cx)
-                        .justify_between()
-                        .px(px(8.))
-                        .h(px(32.))
-                        .child(tr(name))
-                        .child(keycap(hint(name), t)),
+                    action(name, name, true, cx).child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .child(tr(name))
+                            .child(keycap(hint(name), t)),
+                    ),
                 );
             }
         }
@@ -1249,34 +1135,20 @@ impl Viewer {
                 .child(
                     row()
                         .child(
-                            button(
-                                "undo",
-                                "undo",
-                                t,
-                                false,
-                                edits.is_some_and(|e| e.can_undo()),
-                                w,
-                                cx,
-                            )
-                            .when(edits.is_some_and(|e| e.can_undo()), |el| {
-                                el.track_focus(&self.undo_button)
-                            })
-                            .size(px(24.)),
+                            icon_action("undo", edits.is_some_and(|e| e.can_undo()), cx)
+                                .child(glyph("undo", false, cx))
+                                .when(edits.is_some_and(|e| e.can_undo()), |el| {
+                                    el.track_focus(&self.undo_button)
+                                })
+                                .size(px(24.)),
                         )
                         .child(
-                            button(
-                                "redo",
-                                "redo",
-                                t,
-                                false,
-                                edits.is_some_and(|e| e.can_redo()),
-                                w,
-                                cx,
-                            )
-                            .when(edits.is_some_and(|e| e.can_redo()), |el| {
-                                el.track_focus(&self.redo_button)
-                            })
-                            .size(px(24.)),
+                            icon_action("redo", edits.is_some_and(|e| e.can_redo()), cx)
+                                .child(glyph("redo", false, cx))
+                                .when(edits.is_some_and(|e| e.can_redo()), |el| {
+                                    el.track_focus(&self.redo_button)
+                                })
+                                .size(px(24.)),
                         ),
                 ),
         );
@@ -1288,49 +1160,38 @@ impl Viewer {
                     .items_center()
                     .gap(px(2.))
                     .child(
-                        action(name, name, t, true, w, cx)
+                        action(name, name, true, cx)
                             .track_focus(&self.swatches[i])
-                            .aria_toggled((self.color == Some(color)).into())
-                            .size(px(24.))
-                            .rounded_full()
-                            .bg(rgb(if markup {
-                                highlight_color(color)
-                            } else {
-                                color
-                            }))
-                            .border_color(rgb(t.strong))
+                            .toggled(self.color == Some(color))
+                            .with_size(ControlSize::Small)
+                            .p_0()
+                            .size_6()
+                            .rounded(px(12.))
                             .when(self.color == Some(color), |el| {
-                                let ring = div()
-                                    .absolute()
-                                    .inset(px(-4.))
+                                el.border_2().border_color(cx.theme().ring)
+                            })
+                            .child(
+                                div()
+                                    .size(px(18.))
                                     .rounded_full()
-                                    .border_2()
-                                    .border_color(rgb(t.accent));
-                                if t.motion {
-                                    el.child(
-                                        ring.with_animation(
-                                            "swatch-ring",
-                                            Animation::new(Duration::from_millis(130))
-                                                .with_easing(ease_out_quint()),
-                                            |ring, p| {
-                                                ring.inset(px(-1. - 3. * p))
-                                                    .opacity(0.55 + 0.45 * p)
-                                            },
-                                        ),
-                                    )
-                                } else {
-                                    el.child(ring)
-                                }
-                            }),
+                                    .bg(rgb(if markup {
+                                        highlight_color(color)
+                                    } else {
+                                        color
+                                    }))
+                                    .border_1()
+                                    .border_color(rgb(t.strong)),
+                            ),
                     )
                     .child(keycap(["1", "2", "3", "4", "5", "6", "7"][i], t)),
             );
         }
         panel = panel.child(
             colors.child(
-                button("resetColor", "noColor", t, false, true, w, cx)
-                    .size(px(24.))
-                    .border_color(rgb(t.strong))
+                icon_action("resetColor", true, cx)
+                    .child(glyph("noColor", false, cx))
+                    .with_size(ControlSize::Small)
+                    .size_6()
                     .mb(px(18.)),
             ),
         );
@@ -1347,10 +1208,11 @@ impl Viewer {
             if self.popup == Some(Popup::Width) {
                 for (i, name) in WIDTHS.into_iter().enumerate() {
                     panel = panel.child(
-                        action(name, name, t, true, w, cx)
+                        action(name, name, true, cx)
                             .track_focus(&self.widths[i])
-                            .h(px(28.))
-                            .child(tr(name)),
+                            .with_size(ControlSize::Small)
+                            .h_7()
+                            .label(tr(name)),
                     );
                 }
             } else {
@@ -1362,30 +1224,30 @@ impl Viewer {
                     "thick"
                 };
                 panel = panel.child(
-                    action("lineWidth", "lineWidth", t, true, w, cx)
+                    action("lineWidth", "lineWidth", true, cx)
                         .track_focus(&self.width_button)
-                        .mx(px(4.))
-                        .justify_between()
-                        .h(px(32.))
-                        .rounded(px(6.))
-                        .px(px(8.))
-                        .border_color(rgb(t.border))
-                        .child(tr(name))
-                        .child(icon("chevrons").size(px(12.)).text_color(rgb(t.text))),
+                        .mx_1()
+                        .with_variant(ButtonVariant::Default)
+                        .child(
+                            row()
+                                .w_full()
+                                .justify_between()
+                                .child(tr(name))
+                                .child(icon("chevrons").size(px(12.)).text_color(rgb(t.text))),
+                        ),
                 );
             }
             panel = panel.child(
-                action("doneDrawing", "doneDrawing", t, true, w, cx)
+                action("doneDrawing", "doneDrawing", true, cx)
                     .track_focus(&self.done_tool)
-                    .mt(px(4.))
-                    .h(px(33.))
-                    .border_0()
-                    .border_t_1()
-                    .border_color(rgb(t.border))
-                    .px(px(8.))
-                    .justify_between()
-                    .child(tr("doneDrawing"))
-                    .child(keycap("X", t)),
+                    .mt_1()
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .child(tr("doneDrawing"))
+                            .child(keycap("X", t)),
+                    ),
             );
         }
         if t.motion {
@@ -1418,7 +1280,7 @@ impl Viewer {
                 stack()
                     .w(px(360.))
                     .p(px(24.))
-                    .rounded(px(20.))
+                    .rounded(cx.theme().radius_lg)
                     .bg(rgb(t.panel))
                     .border_1()
                     .border_color(rgb(t.border))
@@ -1442,22 +1304,15 @@ impl Viewer {
                     )
                     .child(div().mb(px(6.)).child(tr("password")))
                     .child(
-                        row()
-                            .id("password-field")
-                            .role(Role::TextInput)
-                            .aria_label(tr("password"))
-                            .h(px(34.))
-                            .px(px(12.))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(rgb(
-                                if self.password.read(cx).focus_handle.is_focused(w) {
-                                    t.accent
-                                } else {
-                                    t.border
-                                },
-                            ))
-                            .child(self.password.clone()),
+                        field(
+                            ControlSize::Medium,
+                            self.password.read(cx).focus_handle.is_focused(w),
+                            cx,
+                        )
+                        .id("password-field")
+                        .role(Role::TextInput)
+                        .aria_label(tr("password"))
+                        .child(self.password.clone()),
                     )
                     .child(
                         row()
@@ -1465,26 +1320,16 @@ impl Viewer {
                             .gap(px(8.))
                             .mt(px(20.))
                             .child(
-                                action("cancel", "cancel", t, true, w, cx)
+                                action("cancel", "cancel", true, cx)
                                     .track_focus(&self.cancel_focus)
-                                    .bg(rgb(t.panel))
-                                    .rounded_full()
-                                    .shadow(t.control_shadow())
-                                    .border_color(rgb(t.strong))
-                                    .h(px(32.))
-                                    .px(px(12.))
-                                    .child(tr("cancel")),
+                                    .with_variant(ButtonVariant::Default)
+                                    .label(tr("cancel")),
                             )
                             .child(
-                                action("submit", "submit", t, true, w, cx)
+                                action("submit", "submit", true, cx)
                                     .track_focus(&self.submit_focus)
-                                    .bg(rgb(t.panel))
-                                    .h(px(32.))
-                                    .px(px(12.))
-                                    .rounded_full()
-                                    .shadow(t.control_shadow())
-                                    .border_color(rgb(t.strong))
-                                    .child(tr("open")),
+                                    .primary()
+                                    .label(tr("open")),
                             ),
                     ),
             )
@@ -1503,7 +1348,7 @@ impl Render for Viewer {
         };
         // A hidden Win32 window initially reports CW_USEDEFAULT for its size.
         // Leave the document and tab positions alone until a tab can fit.
-        if width < TAB_ACTIONS_WIDTH + MIN_TAB_WIDTH || height <= 0. {
+        if width < TAB_PADDING + TAB_ACTIONS_WIDTH + MIN_TAB_WIDTH || height <= 0. {
             return stack().id("root").size_full().bg(rgb(t.viewer));
         }
         if self.view[0] + self.side != width {
@@ -1638,9 +1483,9 @@ impl Render for Viewer {
         {
             if self.popup.is_some() {
                 let anchor = div().absolute().top(px(top - 36.)).right(px(12.));
-                root = root.child(self.with_palette(anchor, t, w, cx));
+                root = root.child(self.with_palette(anchor, t, cx));
             } else if self.number.read(cx).focus_handle.is_focused(w) {
-                let field = row()
+                let page_input = row()
                     .id("page-field")
                     .role(Role::TextInput)
                     .aria_label(tr("pageNumber"))
@@ -1648,18 +1493,14 @@ impl Render for Viewer {
                     .p(px(8.))
                     .gap(px(8.))
                     .bg(rgb(t.panel))
-                    .rounded(px(12.))
+                    .rounded(cx.theme().radius_lg)
                     .shadow(t.panel_shadow())
                     .on_mouse_down_out(cx.listener(|v, _, w, cx| w.focus(&v.focus, cx)))
                     .child(tr("pageNumber"))
                     .child(
-                        row()
+                        field(ControlSize::Small, true, cx)
                             .w(px(52.))
-                            .h(px(26.))
-                            .px(px(4.))
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(rgb(t.accent))
+                            .px_1()
                             .child(self.number.clone()),
                     )
                     .child(format!("/ {}", info.pages.len()));
@@ -1669,7 +1510,7 @@ impl Render for Viewer {
                         .top(px(top + 4.))
                         .w_full()
                         .justify_center()
-                        .child(field),
+                        .child(page_input),
                 );
             }
         }
@@ -1697,7 +1538,7 @@ impl Render for Viewer {
                             .gap(px(10.))
                             .p(px(24.))
                             .bg(rgb(t.panel))
-                            .rounded(px(20.))
+                            .rounded(cx.theme().radius_lg)
                             .border_1()
                             .border_color(rgb(t.border))
                             .text_size(px(14.))
@@ -1717,7 +1558,7 @@ impl Render for Viewer {
                     .child(
                         div()
                             .max_w(px((width * 0.9).min(500.)))
-                            .rounded(px(20.))
+                            .rounded(cx.theme().radius_lg)
                             .px(px(14.))
                             .py(px(10.))
                             .border_1()

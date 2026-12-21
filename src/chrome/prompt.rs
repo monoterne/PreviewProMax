@@ -40,20 +40,11 @@ impl Render for Prompt {
                 .is_some_and(|v| v.read(cx).dark),
         );
         let buttons = self.buttons.iter().enumerate().map(|(i, (action, focus))| {
-            row()
-                .id(i)
+            Button::new(i)
                 .track_focus(focus)
-                .role(Role::Button)
-                .aria_label(action.label().clone())
-                .cursor_pointer()
-                .rounded_full()
-                .border_1()
-                .border_color(rgb(t.strong))
-                .h(px(32.))
-                .px(px(12.))
-                .hover(move |el| el.bg(rgb(t.hover)))
-                .focus(move |el| el.border_color(rgb(t.accent)).bg(rgb(t.soft)))
-                .child(action.label().clone())
+                .tab_stop(true)
+                .label(action.label().clone())
+                .when(i == 0 && !action.is_cancel(), |el| el.primary())
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(PromptResponse(i))))
                 .capture_key_down(cx.listener(move |p, e: &KeyDownEvent, w, cx| {
                     // GPUI clicks on key-up. Ignore repeats before they can
@@ -98,7 +89,7 @@ impl Render for Prompt {
                     .max_w_full()
                     .max_h_full()
                     .p(px(24.))
-                    .rounded(px(20.))
+                    .rounded(cx.theme().radius_lg)
                     .bg(rgb(t.panel))
                     .text_color(rgb(t.text))
                     .text_size(px(14.))

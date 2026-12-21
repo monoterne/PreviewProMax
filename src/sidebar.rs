@@ -1,10 +1,14 @@
 use crate::{
-    chrome::{Theme, selection_spring},
+    chrome::{self, Theme, selection_spring},
     i18n::{plural, tr},
     layout::thumbnail,
     pages::scrollbar,
     pdf::{Hit, Outline},
     viewer::{PageImages, Tab, Viewer},
+};
+use gpui::component::{
+    ActiveTheme, Sizable, Size as ControlSize, StyleSized,
+    button::{Button, ButtonVariants},
 };
 use gpui::{prelude::*, *};
 
@@ -412,7 +416,6 @@ fn page_panel(
             .h(px(h + 2.))
             .flex_none()
             .bg(PageImages::background(dark_paper))
-            .shadow(theme.control_shadow())
             .overflow_hidden()
             .border_1()
             .border_color(rgb(theme.border));
@@ -445,7 +448,7 @@ fn page_panel(
             .items_center()
             .gap(px(8.))
             .p(px(8.))
-            .rounded(px(12.))
+            .rounded(cx.theme().radius_lg)
             .text_color(rgb(theme.muted))
             .when(current, |el| {
                 el.bg(rgb(theme.soft))
@@ -538,7 +541,7 @@ fn results(
                 .left(px(8.))
                 .right(px(8.))
                 .h(px(h))
-                .rounded(px(12.))
+                .rounded(cx.theme().radius_lg)
                 .overflow_hidden()
                 .py(px(12.))
                 .px(px(8.))
@@ -725,7 +728,7 @@ fn contents(
         let label = row_action(("outline", index), name.to_owned(), theme, index, nav, cx)
             .flex_1()
             .min_w_0()
-            .rounded(px(8.))
+            .rounded(cx.theme().radius)
             .p(px(7.))
             .line_height(px(16.))
             .line_clamp(lines)
@@ -761,39 +764,23 @@ impl Viewer {
         let input = self.search.read(cx);
         let focused = input.focus_handle.is_focused(w);
         let handle = input.focus_handle.clone();
-        let field = div()
+        let field = chrome::field(ControlSize::Medium, focused, cx)
             .absolute()
-            .left(px(12.))
-            .right(px(12.))
-            .top(px(87.))
-            .h(px(36.))
+            .left_3()
+            .right_3()
+            .top(px(89.))
             .id("find-input")
             .role(Role::SearchInput)
             .aria_label(tr("findInDocument"))
-            .flex()
-            .items_center()
-            .px(px(12.))
-            .gap(px(4.))
-            .rounded_full()
-            .border_1()
-            .border_color(rgb(if focused { theme.accent } else { theme.strong }))
-            .bg(rgb(theme.panel))
             .child(div().flex_1().min_w_0().child(self.search.clone()))
             .when(!input.content.is_empty(), |el| {
                 el.child(
-                    action("clear-find", tr("clearFind"), theme)
+                    chrome::action("clear-find", "clearFind", true, cx)
+                        .with_size(ControlSize::Small)
                         .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(14.))
-                        .rounded_full()
-                        .text_size(px(11.))
-                        .line_height(px(12.))
-                        .bg(rgb(theme.muted))
-                        .text_color(rgb(theme.panel))
-                        .child("×")
-                        .on_click(cx.listener(|view, _, w, cx| view.command("clearFind", w, cx))),
+                        .size_5()
+                        .p_0()
+                        .child("×"),
                 )
             })
             .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&handle, cx));
@@ -817,12 +804,10 @@ impl Viewer {
             )
             .children(
                 [("previousMatch", "↑"), ("nextMatch", "↓")].map(|(name, arrow)| {
-                    crate::chrome::action(name, name, *theme, !tab.hits.is_empty(), w, cx)
-                        .size(px(32.))
-                        .rounded_full()
+                    chrome::action(name, name, !tab.hits.is_empty(), cx)
+                        .size_with(ControlSize::Medium)
+                        .p_0()
                         .flex_shrink_0()
-                        .text_color(rgb(theme.muted))
-                        .text_size(px(13.))
                         .child(arrow)
                 }),
             );
@@ -836,19 +821,6 @@ impl Viewer {
                     .font_weight(FontWeight::MEDIUM)
                     .child(tr("findInDocument")),
             )
-            .when(focused, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .left(px(8.))
-                        .right(px(8.))
-                        .top(px(83.))
-                        .h(px(44.))
-                        .rounded_full()
-                        .border_2()
-                        .border_color(rgb(theme.accent)),
-                )
-            })
             .child(field)
             .child(nav)
             .child(results(tab, height, theme, navigation, cx))
@@ -881,10 +853,10 @@ impl Viewer {
             .flex()
             .gap(px(4.))
             .p(px(4.))
-            .rounded_full()
+            .rounded(cx.theme().radius_lg)
             .bg(rgb(theme.hover))
             .when(theme.motion, |tabs| {
-                // Only the backing pill moves. The labels, focus ring and
+                // Only the background moves. The labels, focus ring and
                 // pointer targets stay at the three fixed segment positions.
                 let index = TABS.iter().position(|&name| name == active).unwrap();
                 let inner = width - 1. - 2. * (12. + 4.);
@@ -894,11 +866,8 @@ impl Viewer {
                     .top(px(4.))
                     .h(px(28.))
                     .w(px(step - 4.))
-                    .rounded_full()
-                    .bg(rgb(theme.panel))
-                    .border_1()
-                    .border_color(rgb(theme.border))
-                    .shadow(theme.control_shadow());
+                    .rounded(cx.theme().radius)
+                    .bg(rgb(theme.panel));
                 tabs.child(pill.with_spring(
                     "sidebar-selection",
                     selection_spring(index as f32),
@@ -909,26 +878,20 @@ impl Viewer {
                 let current = name == active;
                 // The selected tab keeps the same focus handle across arrow-key changes.
                 let id = if current { "sidebar-active" } else { name };
-                action(id, tr(name), &theme)
-                    .tooltip(crate::chrome::tooltip(name, tr(name), theme))
+                Button::new(id)
+                    .ghost()
+                    .tooltip(chrome::help(name, tr(name)))
                     .role(Role::Tab)
                     .aria_selected(current)
                     .tab_stop(current)
-                    .flex()
                     .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .font_weight(FontWeight::MEDIUM)
-                    .rounded_full()
-                    .text_color(rgb(theme.muted))
-                    .hover(move |s| s.text_color(text))
-                    .when(current, |el| el.text_color(text))
-                    .when(current && !theme.motion, |el| {
-                        el.bg(rgb(theme.panel))
-                            .border_color(rgb(theme.border))
-                            .shadow(theme.control_shadow())
-                    })
-                    .child(tr(name))
+                    .min_w_0()
+                    .h_7()
+                    .p_0()
+                    .with_size(ControlSize::XSmall)
+                    .text_color(if current { text } else { rgb(theme.muted) })
+                    .when(current && !theme.motion, |el| el.bg(rgb(theme.panel)))
+                    .label(tr(name))
                     .on_key_down(cx.listener(move |view, event: &KeyDownEvent, w, cx| {
                         let next = match event.keystroke.key.as_str() {
                             "left" => (i + 2) % 3,
@@ -1250,6 +1213,33 @@ mod tests {
                 open: false,
             })
             .collect()
+    }
+
+    #[gpui::test]
+    fn sidebar_tabs_keep_keyboard_focus_across_panels(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = mount(cx);
+        view.update(cx, |v, cx| {
+            v.tab_mut().links.clear();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // From the canvas, move back over the thumbnail list to the tab strip.
+        cx.simulate_keystrokes("shift-tab home shift-tab");
+        for (key, panel) in [
+            ("right", "find"),
+            ("right", "contents"),
+            ("right", "pages"),
+            ("left", "contents"),
+            ("home", "pages"),
+            ("end", "contents"),
+        ] {
+            cx.simulate_keystrokes(key);
+            assert_eq!(
+                view.read_with(cx, |v, _| super::panel(v.tab())),
+                panel,
+                "{key}"
+            );
+        }
     }
 
     #[gpui::test]

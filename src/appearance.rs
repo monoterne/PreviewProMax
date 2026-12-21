@@ -23,6 +23,10 @@ impl Appearance {
             .try_global::<Self>()
             .is_none_or(|a| a.system_dark != dark)
         {
+            if !cx.has_global::<Self>() {
+                gpui::init(cx);
+            }
+            crate::chrome::Theme::new(dark).apply(cx);
             cx.set_global(Self {
                 system_dark: dark,
                 dark,
@@ -33,6 +37,7 @@ impl Appearance {
     pub fn toggle(cx: &mut App) {
         let mode = cx.global_mut::<Self>();
         mode.dark = !mode.dark;
+        crate::chrome::Theme::new(mode.dark).apply(cx);
     }
 
     #[cfg(target_os = "macos")]

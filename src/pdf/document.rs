@@ -5,7 +5,7 @@ use mupdf::{
     link::LinkDestination,
     pdf::{PdfDocument, PdfObject},
 };
-use sha2::{Digest as _, Sha256};
+use sha2::Sha256;
 use std::{fmt::Write, fs::File, io::Read};
 use url::Url;
 

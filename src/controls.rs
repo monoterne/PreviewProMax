@@ -26,9 +26,12 @@ impl Viewer {
         }
     }
 
-    pub(crate) fn navigation_available(&self, command: &str) -> bool {
+    pub(crate) fn command_available(&self, command: &str) -> bool {
         let tab = self.tab();
         match command {
+            "toggleSidebar" => tab.info.is_some(),
+            "lightPages" => self.dark,
+            "invertImages" => self.dark_paper,
             "previousPage" => tab.state.page > 1,
             "nextPage" => tab
                 .info
@@ -235,7 +238,7 @@ impl Viewer {
             self.popup = None;
         }
         let doc = self.tab().info.is_some();
-        if !self.navigation_available(name) {
+        if !self.command_available(name) {
             return;
         }
         let page = self.tab().state.page;
@@ -263,10 +266,10 @@ impl Viewer {
             "darkMode" => return crate::appearance::Appearance::toggle(cx),
             "lightPages" | "invertImages" => {
                 let mut prefs = self.store.preferences();
-                match name {
-                    "lightPages" if self.dark => prefs.light_pages = !prefs.light_pages,
-                    "invertImages" if self.dark_paper => prefs.invert_images = !prefs.invert_images,
-                    _ => return,
+                if name == "lightPages" {
+                    prefs.light_pages = !prefs.light_pages;
+                } else {
+                    prefs.invert_images = !prefs.invert_images;
                 }
                 if let Err(e) = self.store.save_preferences(prefs) {
                     eprintln!("{e}");

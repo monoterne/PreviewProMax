@@ -53,7 +53,7 @@ pub(super) fn buttons(t: Theme, w: &Window, cx: &Context<Viewer>) -> Div {
             .border_color(transparent_black())
             .role(Role::Button)
             .aria_label(title)
-            .tooltip(tooltip(label, title, t))
+            .tooltip(tooltip(label, title))
             .focusable()
             .tab_stop(false)
             .focus_visible(move |s| s.border_color(rgb(t.accent)))
