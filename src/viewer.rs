@@ -466,7 +466,7 @@ impl Viewer {
             modal: None,
             before_password: None,
             toast: None,
-            top: 89.,
+            top: 48. + crate::chrome::GPUI_TAB_BAR_HEIGHT,
             side: 0.,
             view: [1., 1.],
             tab_offset: 0.,

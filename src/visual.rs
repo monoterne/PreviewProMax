@@ -167,7 +167,8 @@ impl Capture {
 
     fn pages_and_find(&mut self) -> Result<()> {
         let image = self.capture("pages")?;
-        let top = if self.width <= 800 { 135. } else { 89. };
+        let toolbar = if self.width <= 800 { 94. } else { 48. };
+        let top = toolbar + 37.;
         assert_eq!(
             self.pixel(&image, [4., top + 55.]),
             Theme::new(self.dark).subtle
@@ -523,7 +524,7 @@ fn closing_the_middle_tab_moves_the_hit_target_with_its_neighbor() -> Result<()>
     })?;
     capture.frame(0)?;
     capture.frame(220)?;
-    capture.click(805., 68.)?; // Close the middle tab.
+    capture.click(805., 66.)?; // Close the middle tab.
     capture.frame(0)?;
     capture.window.update(&mut capture.app, |v, _, _| {
         assert_eq!(v.tabs.len(), 2);
@@ -532,7 +533,7 @@ fn closing_the_middle_tab_moves_the_hit_target_with_its_neighbor() -> Result<()>
     // The disappearing background can't react to a click. Once the last
     // tab reaches the same spot, it should already accept clicks.
     if capture.app.update(|cx| crate::chrome::motion_enabled(cx)) {
-        capture.click(710., 68.)?;
+        capture.click(710., 66.)?;
         assert_eq!(
             capture
                 .window
@@ -541,7 +542,7 @@ fn closing_the_middle_tab_moves_the_hit_target_with_its_neighbor() -> Result<()>
         );
     }
     capture.frame(60)?;
-    capture.click(710., 68.)?;
+    capture.click(710., 66.)?;
     assert_eq!(
         capture
             .window
@@ -593,7 +594,7 @@ fn switching_tabs_paints_cached_pages_and_animates_the_selection() -> Result<()>
     let animate = capture.app.update(|cx| crate::chrome::motion_enabled(cx));
     // Both the outgoing and incoming tab fills change behind their stationary labels.
     for x in [220, 1560] {
-        let fill = |image: &RgbaImage| image[(x, 134)];
+        let fill = |image: &RgbaImage| image[(x, 132)];
         assert_eq!(fill(&restored) != fill(&middle), animate);
         assert_eq!(fill(&middle) != fill(&settled), animate);
     }
@@ -641,7 +642,7 @@ fn sidebar_selection_slides_and_can_reverse_in_place() -> Result<()> {
         let mut capture = Capture::open(dir.path(), width, 1, dark)?;
         capture.wait(|v| v.tab().image(1, true).is_some())?;
         let animate = capture.app.update(|cx| crate::chrome::motion_enabled(cx));
-        let y = if width <= 800 { 156 } else { 110 };
+        let y = if width <= 800 { 152 } else { 106 };
         // Sample the top of the pill above all three labels.
         let [_, r, g, b] = Theme::new(dark).panel.to_be_bytes();
         let pill = |image: &RgbaImage| {

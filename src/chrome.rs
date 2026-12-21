@@ -140,6 +140,9 @@ fn shadow(y: f32, blur: f32, alpha: f32) -> Vec<BoxShadow> {
 const TAB_PADDING: f32 = 16. + 12.;
 const TAB_ACTIONS_WIDTH: f32 = 2. * (32. + 8.);
 const MIN_TAB_WIDTH: f32 = 80.;
+const TAB_BAR_INSET: f32 = 4.;
+const TAB_BAR_TRIM: f32 = 2. * TAB_BAR_INSET + 1.; // Padding and bottom border.
+pub(crate) const GPUI_TAB_BAR_HEIGHT: f32 = 28. + TAB_BAR_TRIM;
 
 // All tab edges share one clock to keep adjacent hit boxes apart. A new
 // open/close starts at the last painted edges, even during a prior resize.
@@ -204,14 +207,21 @@ impl TabResize {
 
     // Only the background recedes into the gap. A closed tab loses its
     // document, label, focus and click handlers immediately.
-    fn closing_gap(&self, left: f32, right: f32, t: Theme, radius: Pixels) -> Option<Div> {
+    fn closing_gap(
+        &self,
+        left: f32,
+        right: f32,
+        height: f32,
+        t: Theme,
+        radius: Pixels,
+    ) -> Option<Div> {
         (self.progress < 1. && right - left > 2.).then(|| {
             div()
                 .absolute()
                 .left(px(left))
-                .top(px(4.))
+                .top(px(TAB_BAR_INSET))
                 .w(px(right - left))
-                .h(px(32.))
+                .h(px(height))
                 .rounded(radius)
                 .border_1()
                 .border_color(rgb(t.border))
@@ -616,7 +626,7 @@ impl Viewer {
         let bar = row()
             .relative()
             .w_full()
-            .h(px(self.top - 41.))
+            .h(px(self.top - GPUI_TAB_BAR_HEIGHT))
             .flex_shrink_0();
         #[cfg(any(windows, target_os = "linux"))]
         let bar = bar.when(client_caption, |el| el.child(caption::drag_area()));
@@ -714,9 +724,17 @@ impl Viewer {
         }
         bar
     }
-    fn tab_bar(&mut self, width: f32, t: Theme, w: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn tab_bar(
+        &mut self,
+        width: f32,
+        height: f32,
+        t: Theme,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         // AppKit provides these two commands even with only one document.
         let show_actions = !self.has_native_toolbar();
+        let tab_height = height - TAB_BAR_TRIM;
         let avail = width - TAB_PADDING - if show_actions { TAB_ACTIONS_WIDTH } else { 0. };
         let count = self.tabs.len() as f32;
         let each = ((avail + 4.) / count - 4.).max(MIN_TAB_WIDTH);
@@ -754,7 +772,7 @@ impl Viewer {
             }))
             .aria_label(tr("openDocuments"))
             .w(px(avail))
-            .h(px(40.))
+            .h(px(height - 1.))
             .overflow_hidden()
             .on_scroll(cx.listener(move |v, e: &ScrollEvent, _, cx| {
                 let p = e.delta.pixel_delta(px(40.));
@@ -776,8 +794,13 @@ impl Viewer {
             }
             let [x, tab_width] = if let Some(resize) = &resize {
                 let [left, size] = resize.bounds(tab.strip_id, x, each, w);
-                tabs =
-                    tabs.children(resize.closing_gap(next_left, left - 4., t, cx.theme().radius));
+                tabs = tabs.children(resize.closing_gap(
+                    next_left,
+                    left - 4.,
+                    tab_height,
+                    t,
+                    cx.theme().radius,
+                ));
                 next_left = left + size + 4.;
                 [left, size]
             } else {
@@ -796,11 +819,11 @@ impl Viewer {
                 .tooltip(tooltip("openDocuments", title.clone()))
                 .absolute()
                 .left(px(x))
-                .top(px(4.))
+                .top(px(TAB_BAR_INSET))
                 .w(px(tab_width))
-                .h(px(32.))
-                .when(tab_width < 80., |el| {
-                    el.overflow_hidden().opacity(tab_width / 80.)
+                .h(px(tab_height))
+                .when(tab_width < MIN_TAB_WIDTH, |el| {
+                    el.overflow_hidden().opacity(tab_width / MIN_TAB_WIDTH)
                 })
                 .when(i == self.tab_cursor, |el| el.track_focus(&self.tab_focus))
                 .cursor_pointer()
@@ -884,10 +907,16 @@ impl Viewer {
             };
         }
         if let Some(resize) = resize {
-            tabs = tabs.children(resize.closing_gap(next_left, resize.end, t, cx.theme().radius));
+            tabs = tabs.children(resize.closing_gap(
+                next_left,
+                resize.end,
+                tab_height,
+                t,
+                cx.theme().radius,
+            ));
         }
         row()
-            .h(px(41.))
+            .h(px(height))
             .w_full()
             .flex_shrink_0()
             .pl(px(16.))
@@ -1361,14 +1390,18 @@ impl Render for Viewer {
         let native_height = self.native_toolbar.as_ref().and_then(|bar| bar.height(w));
         #[cfg(not(target_os = "macos"))]
         let native_height: Option<f32> = None;
-        let show_tabs = native_height.is_none() || self.tabs.len() > 1;
+        let tab_bar_height = match native_height {
+            None => GPUI_TAB_BAR_HEIGHT,
+            Some(_) if self.tabs.len() > 1 => 32. + TAB_BAR_TRIM,
+            Some(_) => 0.,
+        };
         let toolbar_height =
             native_height.unwrap_or(if width <= 800. && self.tab().info.is_some() {
                 94.
             } else {
                 48.
             });
-        self.top = toolbar_height + if show_tabs { 41. } else { 0. };
+        self.top = toolbar_height + tab_bar_height;
         self.side = if self.tab().info.is_none() || !self.tab().state.sidebar {
             0.
         } else if width <= 960. {
@@ -1455,8 +1488,11 @@ impl Render for Viewer {
             } else {
                 root = root.child(self.toolbar(width, t, w, cx).bg(rgb(t.viewer)));
             }
-            if show_tabs {
-                root = root.child(self.tab_bar(width, t, w, cx).bg(rgb(t.viewer)));
+            if tab_bar_height > 0. {
+                root = root.child(
+                    self.tab_bar(width, tab_bar_height, t, w, cx)
+                        .bg(rgb(t.viewer)),
+                );
             }
             let (side, view) = (self.side, self.view);
             let mut content = row().w_full().h(px(view[1])).gap(px(0.)).overflow_hidden();
