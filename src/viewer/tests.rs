@@ -982,7 +982,7 @@ fn tab_clicks_before_a_redraw_still_target_the_original_tabs(cx: &mut TestAppCon
     use gpui::{MouseDownEvent, MouseUpEvent, PlatformInput};
     let (_dir, view, cx) = mount(cx);
     cx.update(|_, cx| cx.set_reduce_motion(true));
-    // Four tabs fit below the legacy width cap, so both strips have the same edges.
+    // At this width four tabs share the strip just below the width cap.
     cx.simulate_resize(size(px(900.), px(760.)));
     for _ in 0..3 {
         primary(cx, "t");

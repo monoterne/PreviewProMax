@@ -424,21 +424,24 @@ fn scrolling_keeps_the_gap_and_both_page_shadows() -> Result<()> {
 
 #[test]
 fn tabs_resize_from_their_current_edges_on_open_and_close() -> Result<()> {
-    for (width, dark) in [(760, false), (1320, true)] {
+    for (width, dark, count) in [(760, false, 4), (1320, true, 7)] {
         let dir = tempfile::tempdir()?;
         fs::write(dir.path().join("1.pdf"), smoke::PDF)?;
         let mut capture = Capture::open(dir.path(), width, 1, dark)?;
         capture.wait(|v| v.tab().image(1, true).is_some())?;
         let animate = capture.app.update(|cx| crate::chrome::motion_enabled(cx));
-        capture.command("newTab")?;
+        // Fill the strip beyond the width cap before exercising shrink and grow.
+        for _ in 1..count {
+            capture.command("newTab")?;
+        }
         capture.frame(0)?;
-        let two = capture.frame(220)?;
+        let filled = capture.frame(220)?;
         // Scan the top of the first tab, above the title and close button.
         let edge = |image: &RgbaImage| {
             let fill = image[(60, 57)];
             (61..width).find(|&x| image[(x, 57)] != fill).unwrap()
         };
-        let wide = edge(&two);
+        let wide = edge(&filled);
         capture.command("newTab")?;
         let start = edge(&capture.frame(0)?);
         let shrinking = edge(&capture.frame(40)?);
@@ -484,8 +487,8 @@ fn filling_a_blank_tab_mid_resize_keeps_its_moving_edge() -> Result<()> {
     // The title and close button sit below this scan line. The selected
     // tab is the rightmost solid fill; a fading gap remains on the left.
     let edge = |image: &RgbaImage| {
-        let fill = image[(850, 57)];
-        (0..850).rev().find(|&x| image[(x, 57)] != fill).unwrap()
+        let fill = image[(180, 57)];
+        (0..180).rev().find(|&x| image[(x, 57)] != fill).unwrap()
     };
     let before = edge(&capture.frame(40)?);
     let blank = capture.window.update(&mut capture.app, |v, w, cx| {
@@ -524,7 +527,7 @@ fn closing_the_middle_tab_moves_the_hit_target_with_its_neighbor() -> Result<()>
     })?;
     capture.frame(0)?;
     capture.frame(220)?;
-    capture.click(805., 66.)?; // Close the middle tab.
+    capture.click(402., 66.)?; // Close the middle tab.
     capture.frame(0)?;
     capture.window.update(&mut capture.app, |v, _, _| {
         assert_eq!(v.tabs.len(), 2);
@@ -533,7 +536,7 @@ fn closing_the_middle_tab_moves_the_hit_target_with_its_neighbor() -> Result<()>
     // The disappearing background can't react to a click. Once the last
     // tab reaches the same spot, it should already accept clicks.
     if capture.app.update(|cx| crate::chrome::motion_enabled(cx)) {
-        capture.click(710., 66.)?;
+        capture.click(360., 66.)?;
         assert_eq!(
             capture
                 .window
@@ -542,7 +545,7 @@ fn closing_the_middle_tab_moves_the_hit_target_with_its_neighbor() -> Result<()>
         );
     }
     capture.frame(60)?;
-    capture.click(710., 66.)?;
+    capture.click(360., 66.)?;
     assert_eq!(
         capture
             .window
@@ -593,7 +596,7 @@ fn switching_tabs_paints_cached_pages_and_animates_the_selection() -> Result<()>
     assert!(pixels_match(&restored, &settled));
     let animate = capture.app.update(|cx| crate::chrome::motion_enabled(cx));
     // Both the outgoing and incoming tab fills change behind their stationary labels.
-    for x in [220, 1560] {
+    for x in [100, 520] {
         let fill = |image: &RgbaImage| image[(x, 132)];
         assert_eq!(fill(&restored) != fill(&middle), animate);
         assert_eq!(fill(&middle) != fill(&settled), animate);

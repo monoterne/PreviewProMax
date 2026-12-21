@@ -140,6 +140,7 @@ fn shadow(y: f32, blur: f32, alpha: f32) -> Vec<BoxShadow> {
 const TAB_PADDING: f32 = 16. + 12.;
 const TAB_ACTIONS_WIDTH: f32 = 2. * (32. + 8.);
 const MIN_TAB_WIDTH: f32 = 80.;
+const MAX_GPUI_TAB_WIDTH: f32 = 200.;
 const TAB_BAR_INSET: f32 = 4.;
 const TAB_BAR_TRIM: f32 = 2. * TAB_BAR_INSET + 1.; // Padding and bottom border.
 pub(crate) const GPUI_TAB_BAR_HEIGHT: f32 = 28. + TAB_BAR_TRIM;
@@ -737,7 +738,12 @@ impl Viewer {
         let tab_height = height - TAB_BAR_TRIM;
         let avail = width - TAB_PADDING - if show_actions { TAB_ACTIONS_WIDTH } else { 0. };
         let count = self.tabs.len() as f32;
-        let each = ((avail + 4.) / count - 4.).max(MIN_TAB_WIDTH);
+        let max_width = if show_actions {
+            MAX_GPUI_TAB_WIDTH
+        } else {
+            avail
+        };
+        let each = ((avail + 4.) / count - 4.).clamp(MIN_TAB_WIDTH, max_width);
         let end = (each + 4.) * count - 4.;
         let max = (end - avail).max(0.);
         let active = self.tab_cursor as f32 * (each + 4.);
