@@ -3,7 +3,7 @@
   <h1>Preview Pro Max</h1>
 </div>
 
-A desktop PDF viewer for macOS, Windows, and Linux built with [GPUI Kit](https://github.com/longbridge/gpui-kit) and [MuPDF](https://mupdf.com/). The viewer shares a PDF canvas across platforms and uses native toolbars on macOS (AppKit) and Windows 11 (WinUI 3 via [Windows Reactor](https://crates.io/crates/windows-reactor)). The native viewer is distributed under the [GNU AGPLv3 or later](LICENSE). See [third-party notices](NOTICE).
+A desktop PDF viewer for macOS, Windows, and Linux built with [GPUI Kit](https://github.com/longbridge/gpui-kit) and [MuPDF](https://mupdf.com/). The viewer shares a PDF canvas across platforms and uses native toolbars on macOS (AppKit) and Windows 11 (WinUI 3 via [Windows Reactor](https://github.com/microsoft/windows-rs)). The native viewer is distributed under the [GNU AGPLv3 or later](LICENSE). See [third-party notices](NOTICE).
 
 ![Tide Atlas in Preview Pro Max with the macOS Liquid Glass toolbar, split diagonally between light mode on the left and dark mode on the right](docs/images/tide-atlas-liquid-glass.webp)
 
