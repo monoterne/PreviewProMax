@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Share bundle metadata, icons and signing between cargo run and releases.
+# share bundle metadata, icons and signing between cargo run and releases
 set -euo pipefail
 release=$1
 version=$2
@@ -36,7 +36,7 @@ fi
 codesign --force --sign - --timestamp=none "$app"
 if [[ "$variant" == --dev ]]; then exit 0; fi
 
-# Verify the exact app ZIP distributed through Homebrew.
+# verify the homebrew release zip
 zip="$bundle/PreviewProMax-mac-$icon.app.zip"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
 unpacked=$(mktemp -d)

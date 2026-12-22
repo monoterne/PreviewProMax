@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generate the tap entry from the two exact ZIPs attached to a versioned release.
+# generate the tap entry from both release zips
 set -euo pipefail
 version=${1:?Pass the released version without v}
 assets=${2:?Pass the release asset directory}

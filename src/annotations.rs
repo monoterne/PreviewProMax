@@ -1,5 +1,4 @@
-//! Annotations are keyed by PDF fingerprint. Coordinates are fractions of the
-//! unrotated page, independent of the current window size, rotation and zoom.
+//! key annotations by pdf fingerprint and store coordinates as fractions of the unrotated page
 use crate::{
     pdf::{Info, PageText},
     storage::Storage,
@@ -13,8 +12,7 @@ pub const COLORS: [u32; 7] = [
     0xe24b46, 0x23834b, 0x2672d9, 0xd8a600, 0xdf6399, 0x252525, 0xffffff,
 ];
 
-// Keep the saved swatch IDs shared with drawing tools. Both generations of
-// highlighter colors get the same bright paper fills without changing ink.
+// preserve shared swatch ids and ink colors while brightening both generations of highlighters
 pub fn highlight_color(color: u32) -> u32 {
     match color {
         0xe24b46 => 0xff615b,
@@ -61,7 +59,7 @@ impl Drawing {
     }
 
     fn hit(&self, point: [f32; 2], size: [f32; 2]) -> bool {
-        // The reference eraser uses a non-scaling, generously padded stroke.
+        // match the original eraser's fixed width and generous padding
         let radius = (self.width / 2. + 5.).max(7.);
         let pixels = |p: [f32; 2]| [p[0] * size[0], p[1] * size[1]];
         let [x, y] = pixels(point);
@@ -171,7 +169,7 @@ impl Markup {
     }
 }
 
-/// A page's pending highlights. Only marks from before this edit have indices.
+/// only preexisting highlights have indices
 #[derive(Default)]
 struct Highlights {
     current: Vec<(Option<usize>, Markup)>,
@@ -197,8 +195,7 @@ impl Highlights {
             (Style::Highlight(a), Style::Highlight(b)) => highlight_color(a) == highlight_color(b),
             _ => false,
         };
-        // Extending a highlight with its own swatch produces one continuous
-        // run. Repeating the swatch inside it leaves the undo stack untouched.
+        // merge extensions of the same color and skip undo entries for unchanged highlights
         if let [(_, old)] = overlaps.as_slice()
             && same_fill(old)
             && match (&old.range, &item.range) {
@@ -243,8 +240,8 @@ impl Highlights {
     }
 }
 
-/// The interior includes all imported marks, even those without geometry.
-/// Only partial endpoints need glyph comparisons and possibly PDF.js offsets.
+/// include all interior marks, even without geometry, and compare glyphs or legacy offsets only
+/// at partial endpoints
 #[derive(Debug)]
 pub struct Removal {
     full: Range<usize>,
@@ -328,13 +325,12 @@ impl Layers {
     }
 
     fn save_copy(&self, storage: &Storage, key: &str) -> Result<()> {
-        // Revision zero prevents a late decision from overwriting edits in another window.
+        // revision zero guards against overwriting another window's edits
         storage.write_edits(key, 0, &serde_json::to_string(self)?)
     }
 }
 
-// Keep only the changed strokes/ranges in history. Indices let undo put an
-// erased stroke back in its original stacking order.
+// store only changes and their indices so undo restores stacking order
 enum Edit {
     Drawing {
         index: usize,
@@ -383,8 +379,7 @@ pub struct Annotations {
     key: String,
     revision: i64,
     layers: Layers,
-    // Keep imported pages registered even while their marks are cleared.
-    // Undo can restore them in a different tab, or in another window.
+    // keep cleared imports registered for undo in any tab or window
     legacy_pages: HashSet<usize>,
     undo: VecDeque<Edit>,
     redo: Vec<Edit>,
@@ -427,7 +422,7 @@ impl Annotations {
             return Ok(false);
         };
         let mut layers = Layers::decode(&data)?;
-        // Another window might not have extracted text for this page yet.
+        // another window may still need page text
         for mark in &mut layers.markup {
             if mark.legacy.is_none() {
                 continue;
@@ -451,8 +446,8 @@ impl Annotations {
         Ok(true)
     }
 
-    /// Keep the original PDF.js item indices even when extraction fails. A
-    /// subsequent load can resolve them without overwriting the old profile.
+    /// retain legacy item indices after extraction failures so later loads can retry without
+    /// changing the old profile
     pub fn resolve_legacy(&mut self, page: usize, text: &PageText) {
         for mark in &mut self.layers.markup {
             if mark.page == page {
@@ -468,7 +463,7 @@ impl Annotations {
             drawing.points.dedup_by(|a, b| distance(*a, *b) <= 0.0005);
         } else if drawing.points.len() < 2 || distance(drawing.points[0], drawing.points[1]) < 0.002
         {
-            // A click is a dot for pencil only.
+            // only pencil clicks draw dots
             return Ok(false);
         }
         self.sync()?;
@@ -499,8 +494,7 @@ impl Annotations {
         self.mark_with_text(items, |_| None)
     }
 
-    /// The selection worker supplies glyphs for partial pages only. A complete
-    /// page replaces all its highlights, including unresolved imported ones.
+    /// partial pages need glyphs, while full pages replace even unresolved imports
     pub fn mark_with_text<'a>(
         &mut self,
         items: Vec<Markup>,
@@ -527,8 +521,7 @@ impl Annotations {
                 added.push(item);
             }
         }
-        // Work only on affected pages. A single undo restores every original
-        // range in its old position, including any imported selection offsets.
+        // track affected pages so one undo restores range order and imported offsets
         for (i, old) in self.layers.markup.iter_mut().enumerate() {
             if matches!(old.style, Style::Highlight(_))
                 && let Some(page) = pages.get_mut(&old.page)
@@ -576,7 +569,7 @@ impl Annotations {
         })
     }
 
-    /// Select All covers old text marks even when their page has never been displayed.
+    /// select all includes legacy marks on unseen pages
     pub fn remove_all(&mut self) -> Result<bool> {
         self.sync()?;
         self.remove_matching(|_| true)
@@ -630,8 +623,7 @@ impl Annotations {
         self.undo_with_text(|_| None)
     }
 
-    /// An imported mark can miss the page's text event while it is cleared.
-    /// Resolve just the restored marks before saving the undo.
+    /// restored marks may have missed text extraction, so resolve them before saving undo
     pub fn undo_with_text<'a>(
         &mut self,
         loaded: impl Fn(usize) -> Option<&'a PageText>,

@@ -96,8 +96,7 @@ impl Theme {
         }
     }
 
-    // Keep the PDF surfaces and Kit controls on the same palette, including
-    // when the user overrides the system appearance with D.
+    // match pdf and kit colors even during manual theme overrides
     pub(crate) fn apply(self, cx: &mut App) {
         KitTheme::change(
             if self.dark {
@@ -152,11 +151,10 @@ const TAB_ACTIONS_WIDTH: f32 = 2. * (32. + 8.);
 const MIN_TAB_WIDTH: f32 = 80.;
 const MAX_GPUI_TAB_WIDTH: f32 = 200.;
 const TAB_BAR_INSET: f32 = 4.;
-const TAB_BAR_TRIM: f32 = 2. * TAB_BAR_INSET + 1.; // Padding and bottom border.
+const TAB_BAR_TRIM: f32 = 2. * TAB_BAR_INSET + 1.; // padding and bottom border
 pub(crate) const GPUI_TAB_BAR_HEIGHT: f32 = 28. + TAB_BAR_TRIM;
 
-// All tab edges share one clock to keep adjacent hit boxes apart. A new
-// open/close starts at the last painted edges, even during a prior resize.
+// animate adjacent hit boxes together from their last painted edges
 struct TabResize {
     restart: bool,
     progress: f32,
@@ -216,8 +214,7 @@ impl TabResize {
         })
     }
 
-    // Only the background recedes into the gap. A closed tab loses its
-    // document, label, focus and click handlers immediately.
+    // animate only the background and drop closed tab state immediately
     fn closing_gap(
         &self,
         left: f32,
@@ -249,8 +246,7 @@ fn stack() -> Div {
     v_flex()
 }
 
-// The viewer owns IME composition, password masking and search history.
-// Only the field frame and sizing are shared with Kit.
+// share only field layout with kit so the viewer controls ime, masking and search history
 pub(crate) fn field(size: ControlSize, focused: bool, cx: &App) -> Div {
     let theme = cx.theme();
     row()
@@ -283,8 +279,7 @@ pub(crate) fn motion_enabled(cx: &App) -> bool {
     }
 }
 
-// A near-critically damped response. GPUI preserves velocity if the next
-// selection arrives before the previous one settles.
+// near-critical damping preserves velocity across rapid selections
 pub(crate) fn selection_spring(target: f32) -> SpringAnimation<f32> {
     SpringAnimation::new(SpringConfig::new(2200., 82., 1.))
         .to(target)
@@ -394,8 +389,7 @@ pub(super) fn listen_for_commands(
     w: &Window,
     cx: &mut Context<Viewer>,
 ) {
-    // Native controls may fire from inside a platform window callback or on
-    // the WinUI dispatcher. Always deliver to the originating GPUI window.
+    // route native callbacks and winui events to their originating gpui window
     cx.spawn_in(w, async move |viewer, cx| {
         while let Ok(name) = receiver.recv().await {
             if viewer
@@ -547,8 +541,7 @@ impl Viewer {
         if self.popup.is_none() || self.modal.is_some() {
             return control;
         }
-        // Both the toggle and the deferred panel belong to the palette.
-        // Outside clicks still reach their target.
+        // treat the toggle and panel as one palette and pass outside clicks through
         let bounds = std::rc::Rc::new(std::cell::Cell::new(None));
         let panel = bounds.clone();
         control
@@ -603,8 +596,7 @@ impl Viewer {
             if !enabled {
                 return el.child(icon);
             }
-            // Kit keeps the selected background fixed on hover. Give the
-            // glyph feedback without moving the label or the hit target.
+            // highlight only the glyph on hover to keep the label and hit target fixed
             let (hovered, on_hover) =
                 hover_state((ElementId::from("toolbar-hover"), name).into(), w, cx);
             let scale = if hovered {
@@ -614,7 +606,7 @@ impl Viewer {
             };
             let transform =
                 |icon: Svg, s| icon.with_transformation(Transformation::scale(size(s, s)));
-            // The Kit tooltip already uses the button's hover listener.
+            // the kit tooltip already uses the button's hover listener
             let surface = row()
                 .id("glyph")
                 .size_full()
@@ -659,7 +651,7 @@ impl Viewer {
         } else {
             width / 2. - left - 215.
         };
-        // Eight icon buttons, seven gaps and clearance from the navigation group.
+        // eight buttons, seven gaps and navigation clearance
         let right = padding + 8. * 32. + 7. * 4. + 8. + caption_width;
         let shift = if narrow {
             0.
@@ -789,12 +781,12 @@ impl Viewer {
             self.reveal_tab = false;
         }
         self.tab_offset = self.tab_offset.clamp(0., max);
-        // A scrolled strip needs its final geometry immediately for reveal
-        // and keyboard navigation. At the minimum width the tabs no longer resize.
+        // use final tab bounds immediately for scrolling and keyboard navigation at minimum
+        // width
         let resize =
             (t.motion && max < 0.01).then(|| TabResize::frame(self.tabs.len(), avail, end, w, cx));
-        // The plus follows the moving right edge of the last tab. Both
-        // actions stay outside the scroll viewport when the strip fills up.
+        // follow the last tab with the plus button and keep both actions outside the scrolling
+        // area
         let strip = if cfg!(any(windows, target_os = "macos")) {
             resize.as_ref().map_or(end, |r| r.end).min(avail)
         } else {
@@ -826,7 +818,7 @@ impl Viewer {
             .on_scroll(cx.listener(move |v, e: &ScrollEvent, _, cx| {
                 let p = e.delta.pixel_delta(px(40.));
                 v.tab_offset = (v.tab_offset - f32::from(p.x + p.y)).clamp(0., max);
-                // Keep a keyboard stop on the visible strip without activating the tab.
+                // keep the strip keyboard accessible without activating a tab
                 let first = (v.tab_offset / (each + 4.)).ceil() as usize;
                 let last = ((v.tab_offset + avail - each) / (each + 4.)).floor() as usize;
                 v.tab_cursor = v
@@ -855,7 +847,7 @@ impl Viewer {
             } else {
                 [x, each]
             };
-            // The previous frame can still receive clicks after another tab closes.
+            // clicks can reach the old frame after a tab closes
             let id = tab.id;
             let title = tab.name();
             let is_active = i == self.active;
@@ -925,7 +917,7 @@ impl Viewer {
             tabs = if t.motion {
                 let (hovered, on_hover) = hover_state(("tab-hover", tab.strip_id).into(), w, cx);
                 let item = item.on_hover(on_hover);
-                // One spring crosses from hover through idle to selected.
+                // one spring crosses from hover through idle to selected
                 let target = if is_active {
                     1.
                 } else if hovered {
@@ -1001,7 +993,7 @@ fn recent_names(tabs: &[crate::storage::SavedTab]) -> (String, String) {
     (title, names.join("\n"))
 }
 
-// Reveal a new keyboard target once, leaving subsequent wheel scrolling alone.
+// reveal keyboard targets once so wheel scrolling stays independent
 #[track_caller]
 fn keyboard_focus_changed(w: &mut Window, cx: &mut App) -> bool {
     let last = w.use_state(cx, |_, _| None);
@@ -1083,7 +1075,7 @@ impl Viewer {
                     |_, cx| cx.focus_handle().tab_stop(true),
                 );
                 if handle.read(cx).is_focused(w) {
-                    focused = Some(i + 1); // The list heading is child zero.
+                    focused = Some(i + 1); // the list heading is child zero
                 }
                 list = list.child(
                     Button::new(handle.read(cx))
@@ -1099,7 +1091,7 @@ impl Viewer {
             }
             body = body.child(list);
         }
-        // A short window also scrolls the welcome screen around the list.
+        // short windows also scroll the welcome screen
         if keyboard_focus_changed(w, cx)
             && let Some(i) = focused
         {
@@ -1427,8 +1419,7 @@ impl Render for Viewer {
             motion: motion_enabled(cx),
             ..Theme::new(self.dark)
         };
-        // A hidden Win32 window initially reports CW_USEDEFAULT for its size.
-        // Leave the document and tab positions alone until a tab can fit.
+        // wait until a tab fits because hidden win32 windows report a placeholder size
         if width < TAB_PADDING + TAB_ACTIONS_WIDTH + MIN_TAB_WIDTH || height <= 0. {
             return stack().id("root").size_full().bg(rgb(t.viewer));
         }
@@ -1483,9 +1474,8 @@ impl Render for Viewer {
             .text_color(rgb(t.text))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key));
-        // GPUI converts file entry into a drag and submission into a left
-        // mouse-up. Neither a keyboard shortcut nor a palette should require
-        // the root element to be hovered for a window-level drop.
+        // handle drops at window level even without root hover because gpui maps file drops to
+        // mouse release
         let files = w.use_state(cx, |_, _| Vec::new());
         let entered = files.clone();
         let exited = files.clone();
@@ -1495,7 +1485,7 @@ impl Render for Viewer {
             }
             cx.stop_propagation();
             let paths = files.update(cx, |files, _| std::mem::take(files));
-            // The window's open queue waits for any pending password prompt.
+            // password prompts pause this window's open queue
             v.open_paths(paths, w, cx);
         });
         root = root
@@ -1561,15 +1551,14 @@ impl Render for Viewer {
                 }
                 content = content.child(pages);
             } else {
-                // Fill the complete New Tab viewport, including the area
-                // outside its scrollable body. Only the toolbar uses acrylic.
+                // fill the entire new tab viewport and reserve acrylic for the toolbar
                 content = content.bg(rgb(t.viewer)).child(self.welcome(t, w, cx));
             }
             root = root.child(content);
         }
         #[cfg(any(windows, target_os = "macos"))]
         if let Some(bar) = &self.native_toolbar {
-            // Page layout can change both the current page and fit-width zoom.
+            // page layout can change both the current page and fit-width zoom
             bar.update(self, w);
         }
         #[cfg(any(windows, target_os = "macos"))]

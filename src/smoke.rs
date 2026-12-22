@@ -40,8 +40,7 @@ pub fn engine() -> Result<()> {
 use crate::viewer::Viewer;
 use gpui::{App, Context, Window};
 
-// A sleeping display suspends GPUI's display link. Only in --ui-test,
-// keep laying out the real window while macOS withholds presentation.
+// keep ui tests laying out the window while display sleep suspends presentation
 #[cfg(target_os = "macos")]
 pub fn drive_hidden_window(w: &Window, cx: &App) {
     w.spawn(cx, async |cx| {
@@ -81,8 +80,8 @@ impl Viewer {
         }
         #[cfg(windows)]
         if crate::chrome::winui::requested() && !self.has_native_toolbar() {
-            // The WinUI dispatcher starts asynchronously and notifies the viewer
-            // when the child window is attached. Exercise it before advancing.
+            // wait for asynchronous winui attachment and exercise the child window before
+            // continuing
             return;
         }
         if self.test_step == 1 {
@@ -143,8 +142,8 @@ impl Viewer {
         let step = self.test_step;
         let weak = cx.weak_entity();
         let advance = move |w: &mut Window, cx: &mut App| {
-            // Dispatch through the real window's current focus path. A hidden
-            // or removed toolbar must not strand focus on a missing element.
+            // dispatch through window focus to catch focus stranded on hidden or removed
+            // controls
             let find = if cfg!(target_os = "macos") {
                 "cmd-f"
             } else {

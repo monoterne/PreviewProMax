@@ -98,12 +98,12 @@ fn bind(
     element
         .window_control_area(area)
         .on_click(move |event, w, cx| {
-            // GPUI handles mouse clicks through the native caption hit test.
+            // gpui handles mouse clicks through the native caption hit test
             if !matches!(event, ClickEvent::Mouse(_))
                 && let Ok(handle) = HasWindowHandle::window_handle(w)
                 && let RawWindowHandle::Win32(raw) = handle.as_raw()
             {
-                // SAFETY: GPUI owns a live HWND. The system command takes no pointer arguments.
+                // safety: gpui owns the live window and the command takes no pointers
                 unsafe { PostMessageW(raw.hwnd.get() as _, WM_SYSCOMMAND, command as _, 0) };
                 cx.stop_propagation();
             }

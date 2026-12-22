@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Produce the same checkout CI built, including the complete locked Rust sources.
+# archive the ci checkout with locked rust sources
 set -euo pipefail
 out="$PWD/target/release/bundle"
 work=$(mktemp -d)
@@ -8,9 +8,9 @@ mkdir -p "$out" "$work/PreviewProMax"
 git archive HEAD | tar -xf - -C "$work/PreviewProMax"
 (
   cd "$work/PreviewProMax"
-  # Keep the helper and its build products out of the source archive.
+  # keep the helper and its build products out of the source archive
   CARGO_TARGET_DIR="$work/target" cargo xtask vendor-notices
-  # GPUI Apple finds its shader definitions in the sibling gpui directory.
+  # gpui apple reads shaders from the sibling gpui directory
   cargo vendor --locked vendor >> .cargo/config.toml
   test -s vendor/gpui/src/gpui.rs
   cargo metadata --format-version 1 --offline --locked >/dev/null

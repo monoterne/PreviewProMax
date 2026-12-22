@@ -1,5 +1,6 @@
 # Preview Pro Max
 
+- Keep comments in every file concise, lowercase and free of periods, including comments in code examples.
 - Run MuPDF on one worker per document. Render lazily, limit raster memory and cancel stale work.
 - Keep state per tab and open queues per window. Preserve the active PDF on failed opens. Store annotations separately and keep older saves readable.
 - Translate UI text in every locale. Sync shortcuts with hints, macOS menus and the [README](README.md#keyboard-shortcuts).

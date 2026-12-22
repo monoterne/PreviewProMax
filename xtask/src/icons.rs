@@ -1,4 +1,4 @@
-//! Regenerate the flattened desktop icons from the checked-in SVG.
+//! regenerate the flattened desktop icons from the checked-in svg
 use anyhow::Result;
 use image::ExtendedColorType::Rgba8;
 use image::codecs::ico::{IcoEncoder, IcoFrame};

@@ -1,6 +1,5 @@
-//! Exercise GPUI's actual focus tree, input dispatch and compositing with the
-//! asynchronous document worker. All files, preferences and clipboard entries
-//! belong to the test platform.
+//! test gpui focus, input and rendering with a real worker and isolated files, preferences and
+//! clipboard
 use super::{Duration, SavedWindow, Shape, Storage, Viewer};
 use crate::{
     annotations::{COLORS, Style},
@@ -25,8 +24,8 @@ pub(crate) fn mount(cx: &mut TestAppContext) -> (TempDir, Entity<Viewer>, &mut V
         Viewer::new(store, SavedWindow::default(), vec![path], None, w, cx)
     });
     cx.simulate_resize(size(px(960.), px(760.)));
-    // A previous-size raster remains visible until its replacement arrives.
-    // Wait for the resized frame before tests change links or keyboard focus.
+    // wait for the resized raster before changing links or focus because the old frame stays
+    // visible
     wait(&view, cx, "initial page and thumbnail", |v| {
         let tab = v.tab();
         tab.text.contains_key(&1)
@@ -52,7 +51,7 @@ pub(crate) fn wait_until(
     what: &str,
     ready: impl Fn(&mut VisualTestContext) -> bool,
 ) {
-    // The MuPDF worker is a real OS thread outside GPUI's virtual test clock.
+    // the mupdf worker is a real os thread outside gpui's virtual test clock
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         cx.run_until_parked();
@@ -214,7 +213,7 @@ fn closing_find_keeps_a_visible_match_but_respects_later_scrolling(cx: &mut Test
         v.tab().engine.as_ref().unwrap().pause(false);
     });
     wait(&view, cx, "rotated match", |v| !v.tab().holding);
-    // Keep the Find index for F3, but a new page jump takes precedence.
+    // keep the find index for f3, but a new page jump takes precedence
     cx.simulate_keystrokes("b");
     for page in [18, 24] {
         view.update(cx, |v, cx| v.jump(page, None, cx));
@@ -532,7 +531,7 @@ fn palette_width_shapes_and_eraser_on_rotated_paper(cx: &mut TestAppContext) {
     );
 }
 
-// GPUI's simulate_keystrokes sends key-down only. Buttons activate on key-up.
+// send key release explicitly to activate buttons after simulated presses
 pub(crate) fn enter(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
@@ -585,7 +584,7 @@ fn closing_a_restoring_window_archives_its_complete_tab_list(cx: &mut TestAppCon
     let (second, target) =
         app.add_window_view(|w, cx| Viewer::new(store.clone(), saved.clone(), vec![], None, w, cx));
     wait(&second, target, "startup password", |v| v.modal.is_some());
-    // Saving on deactivation must leave both windows set to reopen.
+    // saving on deactivation must leave both windows set to reopen
     second.update(target, |v, _| v.deactivate());
     assert_eq!(store.restore().len(), 2);
     assert!(target.simulate_close());
@@ -619,7 +618,7 @@ fn quitting_during_a_manual_restore_keeps_the_live_window(cx: &mut TestAppContex
     view.update_in(cx, |v, w, cx| {
         v.store.save(saved.clone()).unwrap();
         v.store.archive(&saved.id, None).unwrap();
-        // Start a manual restore before the delayed save for this page runs.
+        // start a manual restore before the delayed save for this page runs
         v.go(7, None, w, cx);
         v.command("newTab", w, cx);
         v.restore(saved.clone(), w, cx);
@@ -985,8 +984,8 @@ fn tab_strip_actions_follow_the_last_tab_and_the_window_edge(cx: &mut TestAppCon
         cx.set_reduce_motion(true);
         cx.set_global(crate::Profile(view.read(cx).store.clone()));
     });
-    // At 960 points the first two tabs each occupy 200 points, plus a
-    // four-point gap. A plus at the old location must no longer add a tab.
+    // at 960 points two 200-point tabs and a four-point gap should leave the old plus target
+    // inactive
     let click = |cx: &mut VisualTestContext, x| {
         let y = view.read_with(cx, |v, _| v.top - 19.);
         cx.simulate_click(point(px(x), px(y)), Modifiers::none());
@@ -998,7 +997,7 @@ fn tab_strip_actions_follow_the_last_tab_and_the_window_edge(cx: &mut TestAppCon
     assert_eq!(view.read_with(cx, |v, _| v.tabs.len()), 2);
     click(cx, 444.);
     assert_eq!(view.read_with(cx, |v, _| v.tabs.len()), 3);
-    // Once the strip scrolls, both actions keep their own hit targets.
+    // once the strip scrolls, both actions keep their own hit targets
     cx.simulate_resize(size(px(680.), px(560.)));
     for _ in 0..6 {
         primary(cx, "t");
@@ -1015,14 +1014,14 @@ fn tab_clicks_before_a_redraw_still_target_the_original_tabs(cx: &mut TestAppCon
     use gpui::{MouseDownEvent, MouseUpEvent, PlatformInput};
     let (_dir, view, cx) = mount(cx);
     cx.update(|_, cx| cx.set_reduce_motion(true));
-    // At this width four tabs share the strip just below the width cap.
+    // at this width four tabs share the strip just below the width cap
     cx.simulate_resize(size(px(900.), px(760.)));
     for _ in 0..3 {
         primary(cx, "t");
     }
     let second = view.read_with(cx, |v, _| v.tabs[1].id);
     cx.update(|w, cx| {
-        // Dispatch in a single update to keep the previous frame's listeners.
+        // dispatch in a single update to keep the previous frame's listeners
         let click = |x, click_count, w: &mut gpui::Window, cx: &mut gpui::App| {
             let position = point(px(x), px(68.));
             w.dispatch_event(
@@ -1044,13 +1043,13 @@ fn tab_clicks_before_a_redraw_still_target_the_original_tabs(cx: &mut TestAppCon
                 cx,
             );
         };
-        click(790., 1, w, cx); // Close the last tab twice.
+        click(790., 1, w, cx); // close the last tab twice
         click(790., 2, w, cx);
-        click(193., 1, w, cx); // Close the first tab.
-        click(310., 1, w, cx); // Activate the original second tab.
+        click(193., 1, w, cx); // close the first tab
+        click(310., 1, w, cx); // activate the original second tab
         assert_eq!(view.read(cx).tabs.len(), 2);
         assert_eq!(view.read(cx).tab().id, second);
-        click(591., 1, w, cx); // Close the original third tab twice.
+        click(591., 1, w, cx); // close the original third tab twice
         click(591., 2, w, cx);
         assert_eq!(view.read(cx).tabs.len(), 1);
         assert_eq!(view.read(cx).tab().id, second);
@@ -1149,7 +1148,7 @@ fn held_keys_repeat_navigation_but_not_appearance_toggles(cx: &mut TestAppContex
 #[gpui::test]
 fn panning_an_offscreen_foldout_does_not_cancel_queued_find(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
-    // Give the shared scrollbar some travel while the last pages stay centered.
+    // give the shared scrollbar some travel while the last pages stay centered
     view.update(cx, |v, _| {
         v.tab_mut().info.as_mut().unwrap().pages[2] = [792., 612.];
     });
@@ -1348,7 +1347,7 @@ fn shortcuts_survive_palette_undo_and_color_reset(cx: &mut TestAppContext) {
         assert!(v.undo_button.is_focused(w));
     });
     cx.simulate_keystrokes("escape m");
-    // Focus starts on the first of seven swatches, followed by Reset.
+    // focus starts on the first of seven swatches, followed by reset
     cx.simulate_keystrokes("tab tab tab tab tab tab tab");
     enter(cx);
     view.update_in(cx, |v, w, _| {
@@ -1544,7 +1543,7 @@ fn palette_arrow_keys_and_field_shortcuts_move_focus_without_scrolling(cx: &mut 
 fn hidden_window_waits_for_client_size(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
     let initial = view.read_with(cx, |v, _| v.view);
-    // Windows reports CW_USEDEFAULT until it places the hidden window.
+    // windows reports a placeholder size until it places the hidden window
     for width in [i32::MIN as f32, 0., 120.] {
         cx.simulate_resize(size(px(width), px(width)));
         cx.run_until_parked();
@@ -1559,7 +1558,7 @@ fn hidden_window_waits_for_client_size(cx: &mut TestAppContext) {
     });
 }
 
-// Force eviction without building a multi-megabyte result set.
+// force eviction without building a multi-megabyte result set
 pub(crate) fn exceed_search_budget(tab: &mut super::Tab) {
     tab.hits[0].snippet.reserve(super::INACTIVE_SEARCH_BUDGET);
 }
@@ -1585,7 +1584,7 @@ fn inactive_tabs_drop_large_and_unfinished_searches_and_resume_at_the_same_hit(
         assert_eq!(v.tabs[0].hit_rows.bytes(), 0);
         assert!(v.tabs[0].searching);
         v.activate(0, w, cx);
-        // Switch away before the worker can post the replacement results.
+        // switch away before the worker can post the replacement results
         let retry = v.tab().query_id;
         v.activate(1, w, cx);
         assert_ne!(v.tabs[0].query_id, retry);
@@ -1657,7 +1656,7 @@ fn system_theme_resumes_after_a_manual_toggle(cx: &mut TestAppContext) {
     };
     system(cx, Dark, true, true);
     cx.simulate_keystrokes("d");
-    // Repeated reports of the same OS mode preserve the manual choice.
+    // repeated reports of the same os mode preserve the manual choice
     system(cx, VibrantDark, false, false);
     system(cx, Light, false, false);
     system(cx, VibrantDark, true, true);

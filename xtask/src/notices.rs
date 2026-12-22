@@ -20,8 +20,7 @@ pub struct Package {
     repository: Option<String>,
 }
 
-// cargo vendor follows mupdf-sys's include list, which omits these upstream
-// notices. Save a copy beside the packaging scripts in the source tarball.
+// copy upstream notices beside packaging scripts because cargo vendor omits them from mupdf-sys
 pub fn native(packages: &[Package]) -> Result<String> {
     let mupdf = packages
         .iter()
@@ -62,8 +61,7 @@ fn is_notice(file: &str) -> bool {
 }
 
 pub fn write(path: &Path, meta: &Metadata) -> Result<()> {
-    // Restrict the index to the viewer's normal dependencies. The workspace
-    // also includes tests, packaging tools and build-time proc macros.
+    // index only viewer runtime dependencies to exclude tests, packaging tools and build macros
     let tree = output(Command::new("cargo").args([
         "tree",
         "--locked",

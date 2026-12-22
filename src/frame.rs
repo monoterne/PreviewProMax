@@ -1,5 +1,4 @@
-//! GPUI saves logical bounds, relative to the window's screen on macOS.
-//! Display IDs are process-local. Only persist the platform's stable UUID.
+//! save logical bounds relative to the screen on macos and persist only stable display uuids
 use crate::storage::{LegacyFrame, Storage, WindowFrame};
 use gpui::{App, Bounds, DisplayId, Pixels, PlatformDisplay, Window, point, px, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -58,7 +57,7 @@ pub fn migrate(store: &Storage, cx: &App, scale: f32) {
 
 pub fn minimum_size() -> gpui::Size<Pixels> {
     if cfg!(target_os = "macos") {
-        // Allow macOS half-screen tiles on smaller displays.
+        // allow macos half-screen tiles on smaller displays
         size(px(480.), px(320.))
     } else {
         size(px(680.), px(440.))
@@ -99,7 +98,7 @@ pub fn apply(frame: WindowFrame, w: &mut Window, cx: &App) {
     {
         return;
     }
-    // Wayland compositors decide toplevel positions; GPUI tests have no OS handle.
+    // wayland controls placement and gpui tests lack native handles
     w.resize(bounds.size);
 }
 
@@ -116,8 +115,8 @@ mod platform {
             return None;
         };
         MainThreadMarker::new()?;
-        // SAFETY: GPUI's AppKit handle borrows its NSView for the handle's
-        // lifetime. Access it only on the main thread and retain its window.
+        // safety: access the borrowed view on the main thread while its handle lives and retain
+        // its window
         unsafe { raw.ns_view.cast::<NSView>().as_ref() }.window()
     }
 
@@ -137,7 +136,7 @@ mod platform {
     }
 
     pub(super) fn current(w: &Window, cx: &App) -> Option<std::rc::Rc<dyn PlatformDisplay>> {
-        // AppKit move callbacks can precede GPUI's deferred display-change event.
+        // appkit moves can precede gpui display updates
         native(w)
             .and_then(|window| cx.find_display(id(window.screen().as_deref()?)?))
             .or_else(|| w.display(cx))
@@ -171,8 +170,7 @@ mod platform {
         frame.origin.y += frame.size.height - f64::from(bounds.bottom().as_f32());
         frame.size.width = f64::from(bounds.size.width.as_f32());
         frame.size.height = f64::from(bounds.size.height.as_f32());
-        // AppKit may synchronously deliver resize callbacks. Let this GPUI
-        // update finish before changing the frame, just like Window::resize.
+        // defer frame changes until after this update because appkit can resize synchronously
         cx.foreground_executor()
             .spawn(async move {
                 window.setFrame_display(frame, true);
@@ -198,8 +196,8 @@ mod platform {
     pub(super) fn scale(id: DisplayId, fallback: f32) -> f32 {
         use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
         let (mut x, mut y) = (0, 0);
-        // SAFETY: GPUI's Windows DisplayId is the live HMONITOR. Both
-        // outputs are valid for the duration of this synchronous call.
+        // safety: the display id is a live monitor handle and both outputs stay valid
+        // throughout the call
         let hr = unsafe { GetDpiForMonitor(u64::from(id) as _, MDT_EFFECTIVE_DPI, &mut x, &mut y) };
         if hr >= 0 && x > 0 {
             x as f32 / 96.
@@ -226,12 +224,11 @@ mod platform {
             length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
             ..Default::default()
         };
-        // SAFETY: The handle belongs to w. The initialized output has the required size.
+        // safety: the window owns the handle and the output has the required size
         if unsafe { GetWindowPlacement(hwnd, &mut placement) } == 0 {
             return None;
         }
-        // GPUI's logical normal bounds exclude the window borders, distributed
-        // evenly on both sides. Match its retrieve_window_placement conversion.
+        // match gpui placement by splitting excluded borders evenly across both sides
         let rect = &mut placement.rcNormalPosition;
         let old = w
             .window_bounds()
@@ -247,8 +244,8 @@ mod platform {
         placement.showCmd = SW_SHOWNORMAL as u32;
         cx.foreground_executor()
             .spawn(async move {
-                // SAFETY: This runs on the window thread after GPUI's update, with
-                // a live HWND and a fully initialized WINDOWPLACEMENT.
+                // safety: use a live handle and initialized placement on the window thread
+                // after gpui updates
                 unsafe {
                     if IsWindow(hwnd) != 0 {
                         SetWindowPlacement(hwnd, &placement);
@@ -277,8 +274,7 @@ mod platform {
         };
         let (connection, _) = x11rb::connect(None).ok()?;
         let b = bounds.to_device_pixels(w.scale_factor());
-        // GPUI ignores ConfigureNotify origins when the size also changes.
-        // Move first so it observes the correct position before any resize.
+        // move before resizing because gpui ignores simultaneous position changes
         let position = ConfigureWindowAux::new().x(b.origin.x.0).y(b.origin.y.0);
         connection
             .configure_window(raw.window.get(), &position)

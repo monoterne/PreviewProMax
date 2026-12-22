@@ -98,7 +98,7 @@ fn tide_atlas_vector_waves_remain_colored_on_both_papers() {
     assert_eq!(info.pages, [[612., 460.]; 4]);
     for page in 1..=4 {
         let raster = render(&engine, &events, key(page));
-        // The middle third contains the wave paths, clear of titles and rules.
+        // the middle third contains the wave paths, clear of titles and rules
         for dark in [false, true] {
             let mut colored = 0;
             for y in raster.height / 3..2 * raster.height / 3 {
@@ -246,8 +246,7 @@ fn search_optional_spaces_keep_original_glyphs_and_snippets() {
         0 -35 Td (! a ! ! a! ID : 8 id:8) Tj ET";
     let (_dir, engine, events) = open_sample(sample_text_pdf(stream));
     let text = render(&engine, &events, key(1)).text.unwrap();
-    // Checked against the PDF.js 6.5.438 find controller, including queries
-    // beginning and ending with punctuation. Line breaks don't count as glyphs.
+    // match legacy search at punctuation boundaries and exclude line breaks from glyph counts
     for (query, expected, original) in [
         ("A-B", 0..5, "A - B"),
         ("A - B", 0..5, "A - B"),
@@ -281,7 +280,7 @@ fn search_optional_spaces_keep_original_glyphs_and_snippets() {
         assert_eq!(hits[index].occurrence, index + 1);
         assert_eq!(text.copy(hits[index].range.clone()), *original);
     }
-    // Explicit spaces are required. Equals is a symbol, not punctuation.
+    // require explicit spaces because equals is a symbol
     for query in ["X - Y", "X=Y", "foo.bar", &"C+".repeat(50_000)] {
         assert!(search(&engine, &events, 1, query).is_empty(), "{query}");
     }
@@ -325,8 +324,8 @@ fn dark_pages_and_thumbnails_keep_image_colors_at_all_rotations() {
 #[test]
 fn dark_pages_and_thumbnails_preserve_only_visible_parts_of_cropped_images() {
     let red = "BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID ff0000> EI";
-    // Clip a full-page photo to the left half, cut a hole with the even-odd
-    // rule, then restore both clips before painting a second photo at top right.
+    // clip the left half, cut an even-odd hole and restore both clips before the top-right
+    // photo
     let stream = format!(
         "q 0 0 306 792 re W n q 0 0 612 792 re 76 198 154 396 re W* n
          612 0 0 792 0 0 cm {red} Q Q
@@ -340,7 +339,7 @@ fn dark_pages_and_thumbnails_preserve_only_visible_parts_of_cropped_images() {
 
 #[test]
 fn dark_pages_and_thumbnails_preserve_repeated_image_tiles() {
-    // Each tile has a red photo in its bottom-left quarter and blank paper elsewhere.
+    // each tile has a red photo in its bottom-left quarter and blank paper elsewhere
     let photo = "q 76.5 0 0 99 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID ff0000> EI Q";
     let pattern = format!(
         "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1
@@ -355,7 +354,7 @@ fn dark_pages_and_thumbnails_preserve_repeated_image_tiles() {
     );
 }
 
-// Composite the raster as GPUI does, including pages that share one texture.
+// composite the raster as gpui does, including pages that share one texture
 fn displayed(raster: &Raster, x: u32, y: u32, dark: bool) -> [u8; 3] {
     let (pixels, paper) = if dark {
         (raster.dark.as_ref().unwrap_or(&raster.light), [40, 36, 35])
@@ -425,8 +424,8 @@ fn translucent_images_share_one_surface_and_blend_over_both_papers() {
 
 #[test]
 fn ink_stays_visible_through_a_translucent_stamp() {
-    // At 1600 px the rule lies between two image-only bands. Check that the
-    // earlier band is copied when the dark texture is first needed.
+    // at 1600 px the rule separates image bands, so verify the first survives dark texture
+    // allocation
     let (_dir, engine, events) = open_sample(translucent_image("0 g 0 380 612 32 re f"));
     for (width, thumbnail) in [(1600, false), (128, true)] {
         let raster = render(
@@ -454,7 +453,7 @@ fn ink_stays_visible_through_a_translucent_stamp() {
 
 #[test]
 fn a_luminosity_mask_preserves_the_shape_and_color_of_a_stamp() {
-    // The soft mask paints half gray in the center and leaves the rest clear.
+    // the soft mask paints half gray in the center and leaves the rest clear
     let gray = "0.5 g 153 198 306 396 re f";
     let group = format!(
         "<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << >>
@@ -482,7 +481,7 @@ fn a_luminosity_mask_preserves_the_shape_and_color_of_a_stamp() {
         let [b, g, r] = displayed(&raster, width / 2, y, true);
         assert!(b.abs_diff(128) <= 2 && g.abs_diff(128) <= 2 && r >= 253);
         if !thumbnail {
-            // A linear sample across the edge should mix red with dark paper.
+            // a linear sample across the edge should mix red with dark paper
             let i = ((y * 3 / 4 * width + width / 4 - 1) * 4) as usize;
             let dark = raster.dark.unwrap();
             assert_eq!(dark[i + 3], 0);
@@ -491,7 +490,7 @@ fn a_luminosity_mask_preserves_the_shape_and_color_of_a_stamp() {
     }
 }
 
-// Probe a 16-by-16 grid from the top left at both render sizes.
+// probe a 16-by-16 grid from the top left at both render sizes
 fn check_image_colors(pdf: String, probes: &[(u32, u32, bool)]) {
     let (_dir, engine, events) = open_sample(pdf);
     for (width, thumbnail) in [(612, false), (128, true)] {
@@ -578,7 +577,7 @@ fn unlocking_uses_the_open_pdf_even_if_its_path_is_replaced() {
     let path = dir.path().join("export.pdf");
     let replacement = dir.path().join("new.pdf");
     let mut bytes = std::fs::read(encrypted_fixture().path()).unwrap();
-    // AES-256 does not need the trailer ID. Keep the cross-reference offsets intact.
+    // preserve cross-reference offsets because aes-256 needs no trailer id
     if let Some(i) = bytes.windows(3).rposition(|s| s == b"/ID") {
         bytes[i + 1..i + 3].copy_from_slice(b"XX");
     }
@@ -588,7 +587,7 @@ fn unlocking_uses_the_open_pdf_even_if_its_path_is_replaced() {
     assert!(matches!(next(&events), Event::Password { wrong: false }));
     let new_path = match std::fs::rename(&replacement, &path) {
         Ok(()) => path,
-        // Windows can deny renaming an open PDF. In that case the original stays put.
+        // keep the original if windows denies renaming an open pdf
         #[cfg(windows)]
         Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) => replacement,
         Err(error) => panic!("replacing open PDF: {error}"),
@@ -798,9 +797,7 @@ fn only_pages_with_imported_highlights_build_legacy_offsets() {
 
 #[test]
 fn legacy_items_match_pdfjs_for_spaces_empty_items_and_position_changes() {
-    // Measured with PDF.js 6.5.438 getTextContent({ disableNormalization: true }).
-    // "First", " ", "Second", "Other line" and "First", "", "Second",
-    // "Other line" both put Second at item 2, even without a glyph in item 1.
+    // legacy unnormalized text puts the second word at item 2 whether item 1 is blank or empty
     for (operators, item, offset) in [
         ("(First) Tj 100 0 Td (Second) Tj", 2, 0),
         ("(First) Tj 0 -35 Td /F2 20 Tf (Second) Tj", 2, 0),
@@ -816,13 +813,13 @@ fn legacy_items_match_pdfjs_for_spaces_empty_items_and_position_changes() {
         ("(First) Tj 30 0 Td (Second) Tj", 1, 0),
         ("(First) Tj 0 -10 Td (Second) Tj", 1, 0),
         ("(First) Tj 1 0 0 rg (Second) Tj", 0, 5),
-        // Tz changes the advances, but PDF.js keeps the font and font size.
+        // horizontal stretch changes advances but preserves legacy font size
         ("(First) Tj 90 Tz (Second) Tj", 0, 5),
         ("(First ) Tj 90 Tz (Second) Tj", 0, 6),
         ("(First) Tj 90 Tz 0 -35 Td (Second) Tj", 1, 0),
         ("90 Tz (First) Tj 120 Tz (Second) Tj", 0, 5),
         ("0 1 -1 0 100 300 Tm (First) Tj 90 Tz (Second) Tj", 0, 5),
-        // 25 * sqrt(0.64) == 20. The geometric mean hides a real Tf change.
+        // horizontal scaling hides a font size change from 20 to 25 in the geometric mean
         ("(First) Tj 64 Tz /F1 25 Tf (Second) Tj", 1, 0),
         ("(First) Tj 64 Tz /F1 25 Tf 0 -35 Td (Second) Tj", 2, 0),
         ("(First) Tj 90 Tz /F2 20 Tf (Second) Tj", 1, 0),
@@ -833,7 +830,7 @@ fn legacy_items_match_pdfjs_for_spaces_empty_items_and_position_changes() {
         ("(First) Tj 41 0 Td (Second) Tj", 0, 6),
         ("[(First) -300 (Second)] TJ", 0, 6),
         ("(  First  Second ) Tj", 0, 6),
-        (r"(First \256Second) Tj", 0, 7), // StandardEncoding fi ligature.
+        (r"(First \256Second) Tj", 0, 7), // standard encoding fi ligature
     ] {
         let stream = format!("BT /F1 20 Tf 40 700 Td {operators} 0 -35 Td (Other line) Tj ET");
         let text = legacy_text(sample_text_pdf(&stream));
@@ -847,9 +844,8 @@ fn legacy_items_match_pdfjs_for_spaces_empty_items_and_position_changes() {
 
 #[test]
 fn legacy_item_two_tracks_transforms_and_explicit_spaces() {
-    // PDF.js 6.5.438 getTextContent({ disableNormalization: true }). Each
-    // stream has two more lines after TJ, so a misplaced split still yields
-    // valid item indices that would silently highlight the wrong word.
+    // two trailing lines keep incorrect legacy splits in bounds so a bad index highlights the
+    // wrong word
     for (operators, first, saved) in [
         (
             "(First) Tj 0.8 0 0 0.8 40 665 Tm (Second) Tj",
@@ -978,7 +974,7 @@ fn legacy_object_boundaries_require_aligned_text() {
         assert_eq!(text.copy(text.legacy_range(2, 0, 2, 4).unwrap()), "Seco");
     }
 
-    // A form can draw extra text that is absent from the outer stream.
+    // a form can draw extra text that is absent from the outer stream
     let body = "BT /F1 10 Tf 40 680 Td (From form) Tj ET";
     let form = format!(
         "<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> \
@@ -994,8 +990,8 @@ fn legacy_object_boundaries_require_aligned_text() {
 
 #[test]
 fn legacy_gap_at_the_item_limit_keeps_only_certain_positions() {
-    // At -600 PDF.js 6.5.438 yields one item at 10 pt but three at 12 pt.
-    // Both sides of the limit still have unambiguous saved offsets.
+    // at -600 legacy extraction yields one item at 10 pt and three at 12 pt with clear offsets
+    // on both sides
     for size in [10, 12] {
         for (gap, expected) in [(599, Some("Thir")), (600, None), (601, Some("Seco"))] {
             let stream = format!(
@@ -1027,7 +1023,7 @@ fn legacy_balanced_literals_do_not_hide_marks_or_create_boundaries() {
 
 #[test]
 fn legacy_ambiguous_scaling_does_not_guess_item_indices() {
-    // Both Tz and Tm could explain a 1.2-wide span, with different splits.
+    // a 20 percent stretch can come from horizontal or matrix scaling with different splits
     let stream = "BT /F1 20 Tf 40 700 Td 120 Tz (Heading) Tj
         100 Tz 1.2 0 0 1 40 665 Tm [(First) -550 (Second)] TJ
         0 -35 Td (Other line) Tj 0 -35 Td (Last part) Tj ET";
@@ -1038,8 +1034,7 @@ fn legacy_ambiguous_scaling_does_not_guess_item_indices() {
 
 #[test]
 fn legacy_unaligned_text_never_guesses_marked_or_scaled_boundaries() {
-    // StandardEncoding octal 256 is a single fi ligature. Its decoded byte
-    // cannot be aligned one-to-one with the f and i in the selection text.
+    // octal 256 encodes one fi ligature byte for two selection letters
     for operators in [
         "(First) Tj /P BMC (Second) Tj EMC",
         "(First) Tj 0.8 0 0 0.8 40 665 Tm (Second) Tj",
@@ -1055,7 +1050,7 @@ fn legacy_unaligned_text_never_guesses_marked_or_scaled_boundaries() {
 
 #[test]
 fn legacy_marked_content_flushes_items_and_keeps_empty_line_breaks() {
-    // A later escaped string must not discard the earlier BMC/EMC boundaries.
+    // a later escaped string must not discard the earlier bmc/emc boundaries
     for (marked, tail) in [
         ("(First) Tj /P BMC (Second) Tj", "(Last part)"),
         ("(First) Tj /P << /MCID 0 >> BDC (Second) Tj", "(Last part)"),
@@ -1079,7 +1074,7 @@ fn legacy_scaled_text_keeps_the_highlight_on_the_third_line() {
     let stream = "BT /F1 20 Tf 40 700 Td 90 Tz [(First:) -650 (Name)] TJ
         0 -35 Td (Other line) Tj 0 -35 Td (The end) Tj ET";
     let text = legacy_text(sample_text_pdf(stream));
-    // PDF.js returned three items: "First: Name", "Other line", "The end".
+    // legacy extraction groups the first label and name before two more items
     let saved = text.legacy_range(2, 0, 2, 4).unwrap();
     assert_eq!(text.copy(saved), "The ");
     assert_eq!(text.legacy_offsets.len(), 3);
@@ -1087,7 +1082,7 @@ fn legacy_scaled_text_keeps_the_highlight_on_the_third_line() {
 
 #[test]
 fn legacy_items_split_on_font_or_size_without_adding_line_breaks() {
-    // The reference PDF.js text items are "First:", "BOLD", "Other line".
+    // legacy extraction separates the first label, bold text and next line
     for font in ["/F2 20", "/F1 18"] {
         let stream = format!(
             "BT /F1 20 Tf 40 700 Td (First:) Tj {font} Tf (BOLD) Tj 0 -35 Td (Other line) Tj ET"
@@ -1130,9 +1125,8 @@ fn legacy_offsets_are_utf16_not_bytes_or_glyph_counts() {
     assert!(text.legacy_range(1, 0, 1, 1).is_none());
 }
 
-/// Measure raster delivery without UI scheduling or a retained page cache.
-/// Set PPM_BENCH_PDF to another synthetic document and PPM_BENCH_THEME to
-/// "invert" to measure image inversion instead of preserving images.
+/// benchmark raster delivery on synthetic pdfs without ui scheduling or page caching,
+/// optionally inverting images
 #[test]
 #[ignore = "manual release throughput measurement"]
 fn raster_throughput() {
@@ -1177,8 +1171,7 @@ fn raster_throughput() {
 
 #[test]
 fn short_pdfs_keep_the_original_js_lookup_and_intrinsic_rotation() {
-    // Measured with the reference PDF.js build. An absent, truncated or
-    // all-zero first ID falls back to the zero-padded original document.
+    // legacy ids missing, truncated or all zero fall back to the zero-padded document
     for (id, expected) in [
         ("", "30ae6da38ce19fb24d8229c24930c4e3"),
         ("abab", "ff45ca3a13577b1556b93bf3740229bd"),
@@ -1237,8 +1230,7 @@ fn pause_defers_find_and_cancels_an_in_progress_copy() {
     let file = encrypted_fixture();
     let (engine, events) = Engine::open(file.path().to_owned());
     assert!(matches!(next(&events), Event::Password { wrong: false }));
-    // Queue both tasks with two rasters. Backpressure on raster #2 stops
-    // the worker immediately after the first page of each text task.
+    // block the second raster to pause both text jobs after one page each
     engine.request(vec![key(1), key(2)]);
     engine.find(1, "target".into());
     engine.copy(1, (1, 0), (24, usize::MAX));
@@ -1383,8 +1375,7 @@ fn find_and_copy_respect_positioned_word_gaps_without_shifting_ranges() {
 
 #[test]
 fn transformed_word_gaps_match_pdfjs_for_copy_find_and_selection() {
-    // The first two cases have identical MuPDF geometry. PDF.js applies the
-    // Tz stretch to the gap but factors out Tm and cm scaling.
+    // identical quads yield different legacy gaps because only matrix scaling cancels out
     for (operators, separated) in [
         ("120 Tz [(First) -88 (Second)] TJ", true),
         ("1.2 0 0 1 40 700 Tm [(First) -88 (Second)] TJ", false),

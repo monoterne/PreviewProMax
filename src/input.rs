@@ -1,4 +1,4 @@
-// Adapted from GPUI 0.3.0 examples/input.rs (Apache-2.0).
+// adapted from the gpui input example under apache license version 2
 use std::{collections::VecDeque, ops::Range};
 
 use gpui::{
@@ -95,7 +95,7 @@ impl TextInput {
     }
 
     fn remember_edit(&mut self) {
-        // Treat all updates and the commit of a composition as a single edit.
+        // group composition updates and commit into one edit
         if self.composing() {
             return;
         }
@@ -367,7 +367,7 @@ impl TextInput {
             .unwrap_or(self.content.len())
     }
 
-    // Treat a masked password as one word, as for a double-click.
+    // treat masked passwords as one word on double-click
     fn previous_word(&self) -> usize {
         if self.secret {
             return 0;
@@ -506,8 +506,7 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A single-line field may receive the platform's default text input
-        // after a navigation or submit key. Do not edit the query a second time.
+        // ignore duplicate platform input after navigation or submission
         if matches!(new_text, "\n" | "\r" | "\r\n" | "\t") {
             return;
         }
@@ -747,8 +746,7 @@ impl Element for TextElement {
         cx: &mut App,
     ) {
         let focus_handle = self.input.read(cx).focus_handle.clone();
-        // The field's hover ends at its border. Keep tracking through release
-        // and use the unscrolled bounds to reach either end of a long line.
+        // track beyond the field until release using unscrolled bounds to reach both ends
         let field = self.input.clone();
         let drag = move |pos: Point<Pixels>, release: bool, w: &Window, cx: &mut App| {
             let Some(last) = field.read(cx).drag_position else {
@@ -756,7 +754,7 @@ impl Element for TextElement {
             };
             field.update(cx, |input, cx| {
                 input.drag_position = (!release).then_some(pos);
-                // A stationary release must preserve a double-click selection.
+                // a stationary release must preserve a double-click selection
                 if last == pos || !input.focus_handle.is_focused(w) {
                     return;
                 }
@@ -1091,14 +1089,14 @@ mod tests {
         let field = view.read_with(cx, |v, _| v.number.clone());
         let position = field.read_with(cx, |input, _| {
             assert_eq!(input.selected_range, 0..2);
-            // Stay inside the caret's hit area when the field has a fractional origin.
+            // stay inside the caret's hit area when the field has a fractional origin
             caret(input, 1) - point(px(0.25), px(0.))
         });
         cx.simulate_click(position, gpui::Modifiers::none());
         assert_eq!(field.read_with(cx, |f, _| f.selected_range.clone()), 1..1);
         cx.simulate_keystrokes("backspace enter");
         assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 4);
-        // The centered text can move horizontally. Click the wrapper above it.
+        // click the wrapper because centered text can shift
         let padding = field.read_with(cx, |f, _| caret(f, 0) - point(px(0.), px(11.)));
         cx.simulate_click(padding, gpui::Modifiers::none());
         field.update_in(cx, |f, w, _| {

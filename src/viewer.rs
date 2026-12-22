@@ -19,7 +19,7 @@ use std::{
     time::Duration,
 };
 
-// Keep small Find lists instant to revisit. Larger ones can be rebuilt from the query.
+// cache small search results and rebuild larger sets from the query
 const INACTIVE_SEARCH_BUDGET: usize = 2 * 1024 * 1024;
 const INACTIVE_RASTER_BUDGET: usize = 64 * 1024 * 1024;
 
@@ -41,8 +41,7 @@ impl PageImages {
         rgb(if dark { 0x232428 } else { 0xffffff })
     }
 
-    // MuPDF already decoded the frame. Paint it through GPUI's image atlas
-    // so the linker can drop the generic image decoders.
+    // send mupdf frames directly to the gpui atlas so the linker can drop generic decoders
     pub fn render(&self, dark: bool, fit: ObjectFit) -> Canvas<()> {
         let image = self.paper(dark);
         let size = image.size(0);
@@ -80,7 +79,7 @@ impl PageImages {
 #[derive(Default)]
 pub struct Tab {
     pub id: u64,
-    // Loading a document replaces the worker, but keeps the tab strip animation.
+    // replace the worker but preserve tab animation on load
     pub strip_id: u64,
     pub(crate) password_required: bool,
     pub(crate) last_active: usize,
@@ -145,8 +144,7 @@ impl Tab {
     fn suspend(&mut self, w: &mut Window) {
         if let Some(engine) = &self.engine {
             engine.pause(true);
-            // Queue a fresh generation while paused. A late reply cannot refill
-            // this tab, and the worker only starts the replacement on resume.
+            // queue a new generation while paused to reject late replies until search resumes
             if self.searching || self.large_search() {
                 self.request_search();
             }
@@ -236,13 +234,13 @@ impl Selection {
     }
 }
 
-// The marker starts counting restored slots only after earlier opens finish.
+// the marker starts counting restored slots only after earlier opens finish
 enum FileRequest {
     Open(SavedTab),
     Restore(Restore),
 }
 
-// Missing files and canceled passwords must not shift the saved selection.
+// missing files and canceled passwords must not shift the saved selection
 struct Restore {
     total: usize,
     active: usize,
@@ -365,8 +363,7 @@ impl Viewer {
             }
         })
         .detach();
-        // Virtual rows and controls can disappear while they have focus.
-        // Keep keyboard events on a live element of the same view.
+        // move focus to a live element in the same view when virtual rows or controls disappear
         cx.on_focus_lost(w, |v, w, cx| {
             if v.modal.is_some() {
                 w.focus(&v.password.read(cx).focus_handle.clone(), cx);
@@ -502,8 +499,7 @@ impl Viewer {
     pub(crate) fn tab_index(&self, id: u64) -> Option<usize> {
         self.tabs.iter().position(|tab| tab.id == id)
     }
-    // GPUI's X11 backend omits synthetic key-ups but reports each repeat
-    // as a new press. Track keys per window until release, even if focus moves.
+    // track keys per window across focus changes because x11 repeats arrive as fresh presses
     pub(crate) fn repeated_key(&mut self, event: &KeyDownEvent) -> bool {
         event.is_held
             || self
@@ -529,7 +525,7 @@ impl Viewer {
         cx.global::<Appearance>().apply_to_window(w, cx);
         let dark_paper = self.dark && !p.light_pages;
         if self.dark_paper != dark_paper {
-            // Only the active paper needs a place in the GPU atlas.
+            // only the active paper needs a place in the gpu atlas
             for image in self.tab().rasters.values() {
                 if image.dark.is_some() {
                     let _ = w.drop_image(image.paper(self.dark_paper));
@@ -547,8 +543,7 @@ impl Viewer {
     ) {
         let source = w.window_handle();
         let store = self.store.clone();
-        // Window callbacks can close their source tab. Finish that update
-        // before asking other windows to reread the shared profile.
+        // let callbacks finish closing tabs before other windows reload the profile
         cx.defer(move |cx| {
             for handle in cx.windows() {
                 if handle != source
@@ -587,8 +582,7 @@ impl Viewer {
             return;
         }
         if self.restoring.is_some() {
-            // An explicit close archives the last complete window. Never
-            // replace it with just the tabs loaded before the interruption.
+            // archive the last complete window on close even during partial restore
             if archive {
                 let id = self.partial_restore.as_deref().unwrap_or(&self.session.id);
                 let empty = SavedWindow {
@@ -690,8 +684,7 @@ impl Viewer {
             .as_ref()
             .and_then(|info| self.histories.get(&info.fingerprint))
         {
-            // A shared annotation history can gain imported highlights while
-            // the tab is inactive. Let MuPDF regenerate missing offsets.
+            // regenerate missing offsets for shared highlights imported while inactive
             let legacy = history.annotations.legacy_pages();
             tab.rasters.retain(|key, _| {
                 key.thumbnail
@@ -805,7 +798,7 @@ impl Viewer {
         let state = loop {
             match self.queued.pop_front() {
                 Some(FileRequest::Restore(restore)) => {
-                    // Finish any delayed save before loading a window from Recents.
+                    // finish any delayed save before loading a window from recents
                     self.save(false);
                     self.restoring = Some(restore);
                 }

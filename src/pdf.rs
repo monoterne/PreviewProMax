@@ -1,6 +1,5 @@
-//! A document and all its MuPDF handles live on one worker thread. The UI sends
-//! the current viewport, not a stream of individual page requests. Replacing it
-//! immediately invalidates obsolete work, even while the worker is rasterizing.
+//! one worker owns each document and its mupdf handles, and viewport changes cancel stale work
+//! even mid-render
 mod document;
 mod legacy;
 mod raster;
@@ -25,8 +24,7 @@ use std::{
 };
 use text::{Output, Search, Selection};
 
-// MuPDF asks the system for these names before falling back to its bundled
-// fonts. On Windows a missing PostScript name triggers a scan of every family.
+// missing postscript names trigger a full windows font scan before fallback
 const BASE14: [&str; 14] = [
     "Courier",
     "Courier-Bold",
@@ -48,7 +46,7 @@ struct Base14Fonts;
 
 impl FontLoader for Base14Fonts {
     fn load_font(&self, name: &str, hints: FontHints) -> Option<Font> {
-        // Font::new treats unknown names as file paths. Pass only constants.
+        // use constant font names because mupdf treats unknown names as paths
         let builtin = BASE14.into_iter().find(|&font| font == name)?;
         let font = Font::new(builtin).ok()?;
         if (hints.bold && !font.is_bold()) || (hints.italic && !font.is_italic()) {
@@ -58,7 +56,7 @@ impl FontLoader for Base14Fonts {
     }
 }
 
-// Configure the shared store and loader before any worker obtains a context.
+// configure the shared store and loader before any worker obtains a context
 static CONFIGURED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
     mupdf::set_font_loader(Base14Fonts);
     mupdf::set_store_max_size(64 << 20).is_ok()
@@ -127,7 +125,7 @@ pub struct Engine {
 impl Engine {
     pub fn open(path: PathBuf) -> (Self, Receiver<Event>) {
         let (wake, ready) = mpsc::sync_channel(1);
-        // Backpressure bounds retained pixel data if the UI is busy.
+        // backpressure bounds retained pixel data if the ui is busy
         let (events, receiver) = async_channel::bounded(1);
         let pending = Arc::new(Mutex::new(Requests::default()));
         let worker = Worker {
@@ -162,20 +160,19 @@ impl Engine {
         let _ = self.wake.try_send(());
     }
 
-    /// Register imported PDF.js text selections before requesting any rasters.
+    /// register imported text selections before requesting rasters
     pub fn legacy_pages(&self, pages: impl IntoIterator<Item = usize>) {
         self.pending.lock().unwrap().legacy_pages = pages.into_iter().collect();
     }
 
-    /// All missing pages and thumbnails, highest priority first. Pass an
-    /// empty vector to stop rendering a background tab.
+    /// request missing pages and thumbnails in priority order or pass an empty list to stop
+    /// rendering
     pub fn request(&self, pages: Vec<RenderKey>) {
         self.pending.lock().unwrap().pages = pages;
         let _ = self.wake.try_send(());
     }
 
-    /// Inclusive page/glyph endpoints. usize::MAX selects through page end.
-    /// The selection may span pages that have never been rendered.
+    /// inclusive endpoints can span unseen pages, with the maximum index marking page end
     pub fn copy(&self, id: u64, start: (usize, usize), end: (usize, usize)) {
         let mut pending = self.pending.lock().unwrap();
         if !pending.paused {
@@ -189,7 +186,7 @@ impl Engine {
         let _ = self.wake.try_send(());
     }
 
-    /// Resolve every page in the selection before delivering a single edit.
+    /// resolve every page in the selection before delivering a single edit
     pub fn markup(&self, id: u64, start: (usize, usize), end: (usize, usize), style: Style) {
         self.pending.lock().unwrap().markup = Some(Selection::new(
             id,
@@ -200,8 +197,7 @@ impl Engine {
         let _ = self.wake.try_send(());
     }
 
-    /// Only the two ends of a removal can partially cover a page. Imported
-    /// marks there need their PDF.js offsets even when neither end is cached.
+    /// only partial endpoints need imported offsets, even on uncached pages
     pub fn remove_markup(&self, id: u64, start: (usize, usize), end: (usize, usize)) {
         let mut pending = self.pending.lock().unwrap();
         let output = Output::Remove(Removal::new(start.0.min(end.0), start.0.max(end.0)));
@@ -209,8 +205,8 @@ impl Engine {
         let _ = self.wake.try_send(());
     }
 
-    /// A background tab suspends Find but finishes edits. Clipboard writes
-    /// expire on deactivation even if the user immediately reopens the tab.
+    /// background tabs pause search, finish edits and discard pending clipboard writes
+    /// permanently
     pub fn pause(&self, paused: bool) {
         let mut pending = self.pending.lock().unwrap();
         pending.paused = paused;
@@ -221,7 +217,7 @@ impl Engine {
         let _ = self.wake.try_send(());
     }
 
-    /// Replaces the previous search. Empty queries cancel without a reply.
+    /// replace the current search or cancel silently on an empty query
     pub fn find(&self, id: u64, query: String) {
         self.pending.lock().unwrap().find = Some((id, query));
         let _ = self.wake.try_send(());
@@ -230,7 +226,7 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        // Unblock a pending send. Dropping self.wake also wakes an idle worker.
+        // unblock pending sends and drop the wake channel to release idle workers
         self.events.close();
     }
 }
@@ -266,11 +262,11 @@ impl Worker {
     }
 
     fn load(&self, path: &Path) -> Result<(PdfDocument, Info)> {
-        // Check before opening so a named pipe cannot block the worker.
+        // check before opening so a named pipe cannot block the worker
         let before = path.metadata()?;
         ensure!(before.is_file(), "Expected a regular file");
-        // MuPDF opens by path. Confirm it still names the same file immediately
-        // after open, then keep our handle for hashing across the password prompt.
+        // recheck file identity after mupdf opens the path and retain the hashing handle
+        // through password entry
         let source = Handle::from_path(path)?;
         let mut document = open_document(path)?;
         ensure!(
@@ -305,8 +301,7 @@ impl Worker {
                 }
                 if pending.paused {
                     if pending.find.is_some() {
-                        // The replacement query waits for resume. Drop the
-                        // superseded matches before the worker goes to sleep.
+                        // discard stale matches before sleeping and run the new query on resume
                         search = None;
                     }
                     if markup.is_none() {
@@ -336,8 +331,7 @@ impl Worker {
                 let wanted = || {
                     !self.events.is_closed() && self.pending.lock().unwrap().pages.contains(&key)
                 };
-                // A canceled render must never consume a fresh request for
-                // the same key, even if the user has already jumped back.
+                // preserve fresh requests even when a canceled render has the same key
                 if let Some(result) =
                     raster::render(&document, &pages, key, legacy, wanted).transpose()
                     && wanted()
@@ -350,8 +344,7 @@ impl Worker {
                 }
             }
 
-            // Each text job gets one page per turn. Scrolling never queues
-            // behind an entire document's worth of extraction.
+            // process one page per text job per turn to keep scrolling responsive
             for job in [&mut copy, &mut markup] {
                 let Some(active) = job else { continue };
                 let legacy = {

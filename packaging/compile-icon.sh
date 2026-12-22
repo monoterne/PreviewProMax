@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compile the layered macOS icon or verify the prebuilt catalog on CLT-only Macs.
+# build the layered macos icon or verify the catalog on command line tools alone
 set -euo pipefail
 cd "$(dirname "$0")/icons"
 export LC_ALL=C

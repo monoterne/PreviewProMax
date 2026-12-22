@@ -1,4 +1,4 @@
-//! Shared profile for native windows. The old Tauri profile is an import source only.
+//! native windows share a profile and only read the old tauri profile for import
 pub mod file_path;
 mod legacy;
 
@@ -46,7 +46,7 @@ pub struct WindowFrame {
     pub size: [f32; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<[u8; 16]>,
-    // Import runs before GPUI knows which displays (and scales) are available.
+    // import precedes display and scale discovery
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy: Option<LegacyFrame>,
 }
@@ -78,7 +78,7 @@ pub struct SavedTab {
     pub selected: Option<usize>,
     pub thumbnail_top: f32,
     pub results_top: f32,
-    // The Find viewport can predate the window size if this tab is inactive.
+    // inactive tabs may retain an older search viewport
     #[serde(skip_serializing_if = "Option::is_none")]
     pub results_view: Option<[f32; 2]>,
 }
@@ -151,11 +151,10 @@ struct Sessions {
     open: Vec<String>,
     #[serde(deserialize_with = "legacy::frame")]
     last_frame: Option<WindowFrame>,
-    // Absent while a failed legacy import can retry. A native save, even
-    // of the defaults, takes precedence over any later import.
+    // allow failed imports to retry until any native save, even defaults
     preferences: Option<Preferences>,
     imported: bool,
-    // Existing native profiles have already decided which windows to keep.
+    // existing native profiles have already decided which windows to keep
     retry_sessions: bool,
 }
 
@@ -189,10 +188,9 @@ impl Sessions {
     }
 
     fn write(&self, dir: &Path) -> Result<()> {
-        // Keep the last complete snapshot available to readers throughout a save.
+        // keep the last complete snapshot available to readers throughout a save
         let mut pending = tempfile::NamedTempFile::new_in(dir)?;
-        // A preference change writes the full session. Batch the serializer's
-        // small writes before the atomic rename.
+        // buffer full session writes before atomic rename on preference changes
         let mut output = BufWriter::new(pending.as_file_mut());
         serde_json::to_writer(&mut output, self)?;
         output.flush()?;
@@ -225,7 +223,7 @@ impl Storage {
         Ok(directory)
     }
 
-    /// Open an independent profile without consulting a Tauri installation.
+    /// open an independent profile without consulting a tauri installation
     pub fn isolated(directory: PathBuf) -> Result<Self> {
         Self::load(directory, None, None)
     }
@@ -274,8 +272,7 @@ impl Storage {
             match serde_json::from_slice(&bytes) {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
-                    // A damaged session must not block opening a new document.
-                    // Preserve the original before allowing any further saves.
+                    // back up damaged sessions before saving and allow new documents to open
                     use std::io::Write;
                     let mut backup = tempfile::Builder::new()
                         .prefix("sessions-")
@@ -304,7 +301,7 @@ impl Storage {
         }
         sessions.normalize();
         if !sessions.imported {
-            // A retry never overwrites a native edit, even an empty annotation list.
+            // a retry never overwrites a native edit, even an empty annotation list
             match legacy::import(web_data, &mut db) {
                 Ok(prefs) => {
                     sessions.preferences.get_or_insert(prefs);
@@ -354,7 +351,7 @@ impl Storage {
         self.update(|s| s.preferences = Some(preferences))
     }
 
-    /// Convert imported frames, including recent windows, in one snapshot.
+    /// convert imported frames, including recent windows, in one snapshot
     pub fn migrate_frames(&self, convert: impl Fn(WindowFrame) -> WindowFrame) -> Result<()> {
         if !self
             .sessions()
@@ -392,7 +389,7 @@ impl Storage {
             .collect()
     }
 
-    /// Remove Find state left by older versions, including archived windows.
+    /// remove find state left by older versions, including archived windows
     pub fn forget_search(&self, path: &Path) -> Result<()> {
         let has_search = |tab: &SavedTab| {
             tab.path == path
@@ -416,12 +413,12 @@ impl Storage {
         })
     }
 
-    /// Save a live window. Leaving it open here restores it at next launch.
+    /// save open windows for restoration at launch
     pub fn save(&self, window: SavedWindow) -> Result<()> {
         self.save_replacing(window, None)
     }
 
-    /// Archive the full session and save its partial replacement in one write.
+    /// archive the full session and save its partial replacement in one write
     pub fn save_replacing(&self, mut window: SavedWindow, original: Option<&str>) -> Result<()> {
         if window.tabs.is_empty() && original.is_none() {
             return self.archive(&window.id, window.frame);
@@ -438,7 +435,7 @@ impl Storage {
                 .unwrap_or_default()
                 .as_millis() as u64;
             if let Some(id) = original {
-                // A long-running window may have fallen below the Recents limit.
+                // a long-running window may have fallen below the recents limit
                 if let Some(index) = s.windows.iter().position(|w| w.id == id) {
                     let mut full = s.windows.remove(index);
                     full.updated = window.updated;
@@ -460,7 +457,7 @@ impl Storage {
         })
     }
 
-    /// Close a window without discarding its last nonempty tab list.
+    /// close a window without discarding its last nonempty tab list
     pub fn archive(&self, id: &str, frame: Option<WindowFrame>) -> Result<()> {
         self.update(|s| {
             s.open.retain(|old| old != id);
@@ -479,8 +476,7 @@ impl Storage {
         prefix: Option<&str>,
     ) -> Result<Option<(String, i64)>> {
         let db = self.0.annotations.lock().unwrap_or_else(|e| e.into_inner());
-        // A pending import has newer native edits. For a digest we can only
-        // identify its old prefix now, when the document is actually opened.
+        // protect newer native edits by matching the legacy prefix when the document opens
         Ok(db
             .query_row(
                 "SELECT coalesce(p.data, old.data), d.revision

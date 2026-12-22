@@ -13,11 +13,10 @@ use unicode_segmentation::UnicodeSegmentation;
 #[derive(Clone, Debug)]
 pub struct Glyph {
     pub ch: char,
-    // Preserve glyph indices for selection and stored markup. A positioning
-    // gap can separate words without contributing a character of its own.
+    // preserve glyph indices because positioning gaps can separate words without adding
+    // characters
     pub(crate) space_before: bool,
-    // Keep an explicit or MuPDF-generated blank in the index even when
-    // PDF.js treats it as tracking rather than a separator.
+    // index explicit and generated blanks even when legacy extraction treats them as tracking
     pub(crate) suppressed: bool,
     pub rect: [f32; 4],
     pub line: usize,
@@ -26,15 +25,13 @@ pub struct Glyph {
 #[derive(Clone, Debug, Default)]
 pub struct PageText {
     pub glyphs: Vec<Glyph>,
-    /// Clockwise line orientation in page space, including PDF /Rotate.
+    /// clockwise line orientation including page rotation
     pub(crate) directions: Vec<u16>,
-    /// PDF.js item then DOM UTF-16 boundary to glyph index, only on pages
-    /// with imported markup. No valid index exists inside a surrogate pair.
+    /// map imported item and utf-16 boundaries to glyphs, excluding surrogate interiors
     pub legacy_offsets: Vec<Vec<Option<usize>>>,
 }
 
-// MuPDF assigns all of a ligature's advance to its first letter. Split
-// along the text baseline so individual hits also work on rotated pages.
+// split the first letter's ligature advance along the baseline for rotated hit testing
 fn letter_quad(quad: &Quad, i: usize, count: usize) -> Quad {
     let edge = |from: Point, to: Point, index: usize| {
         let t = index as f32 / count as f32;
@@ -59,8 +56,7 @@ impl PageText {
         Ok(text)
     }
 
-    // Extract the same page contents for selection and Find. Annotation
-    // appearances belong to the raster and must not shift saved text offsets.
+    // exclude annotation appearances from selection and search to preserve saved offsets
     fn extract(page: &Page, spacing: &mut super::legacy::Spacing<'_>) -> Result<Self> {
         let bounds = page.bounds()?;
         let text = page.to_text_page(TextPageFlags::CLIP)?;
@@ -81,7 +77,7 @@ impl PageText {
                     .peekable();
                 while let Some((glyph, ch, quad)) = chars.next() {
                     if line == directions.len() {
-                        // The top-to-bottom edge also works for zero-width glyphs.
+                        // the top-to-bottom edge also works for zero-width glyphs
                         let down = quad.ll - quad.ul;
                         directions.push(if down.x.abs() > down.y.abs() {
                             if down.x < 0. { 90 } else { 270 }
@@ -192,7 +188,7 @@ impl PageText {
             positions.push((line.len(), i));
             line.push(glyph.ch);
         }
-        // Segmentation uses byte offsets. Stored selections use glyph indices.
+        // convert segmentation byte offsets to saved glyph indices
         for (offset, word) in line.split_word_bound_indices() {
             let end = offset + word.len();
             if (offset..end).contains(&cursor) {
@@ -243,9 +239,7 @@ impl PageText {
             .filter(|([x0, y0, x1, y1], _)| x1 > x0 && y1 > y0)
     }
 
-    /// The web viewer saved a PDF.js text item and a DOM UTF-16 offset.
-    /// MuPDF can group runs differently. Reject offsets outside a run
-    /// instead of crossing into unrelated text.
+    /// reject legacy utf-16 offsets outside their item because mupdf may regroup runs
     pub fn legacy_range(
         &self,
         start_item: usize,
@@ -264,11 +258,11 @@ impl PageText {
 pub struct Hit {
     pub page: usize,
     pub occurrence: usize,
-    /// Zero-based glyph indices, including any hyphen at a line break.
+    /// zero-based glyph indices, including any hyphen at a line break
     pub range: Range<usize>,
     pub rects: Vec<[f32; 4]>,
     pub snippet: String,
-    /// UTF-8 byte range within snippet, for GPUI styled text.
+    /// utf-8 byte range within snippet, for gpui styled text
     pub matched: Range<usize>,
 }
 
@@ -322,12 +316,11 @@ impl Hit {
 #[derive(Default)]
 struct Folded {
     value: String,
-    // Source glyph for each UTF-8 byte, including expansions such as ﬁ -> fi.
+    // source glyph for each utf-8 byte, including expansions such as ﬁ -> fi
     source: Vec<usize>,
 }
 
-// PDF.js 6.5 keeps these marks meaningful even with accent matching off.
-// They include kana voicing marks, viramas and Tibetan vowel signs.
+// preserve kana voicing marks, viramas and tibetan vowels even in accent-insensitive search
 fn ignored_mark(ch: char) -> bool {
     const SIGNIFICANT: &[u32] = &[
         0x094d, 0x09cd, 0x0a4d, 0x0acd, 0x0b4d, 0x0bcd, 0x0c4d, 0x0c56, 0x0ccd, 0x0d3b, 0x0d3c,
@@ -339,9 +332,8 @@ fn ignored_mark(ch: char) -> bool {
     !ch.is_ascii() && is_combining_mark(ch) && !SIGNIFICANT.contains(&(ch as u32))
 }
 
-// PDF.js tests the letters before case folding. A lowercase letter before
-// an uppercase one signals a compound like non-English. A combining mark
-// immediately before the dash is handled as a continuation in its own right.
+// detect lowercase-to-uppercase compounds before folding and treat combining marks before
+// dashes as continuations
 fn broken_word(before: char, after: char) -> bool {
     let before = before.nfd().last().unwrap_or(before);
     is_combining_mark(before)
@@ -386,8 +378,7 @@ impl Folded {
             if glyph.suppressed {
                 continue;
             }
-            // Defer a blank until the next letter establishes whether the
-            // gap belongs to a word boundary or just pads a line break.
+            // wait for the next letter to distinguish word gaps from line padding
             if glyph.ch.is_whitespace() {
                 blank.get_or_insert(index);
                 continue;
@@ -401,7 +392,7 @@ impl Folded {
                                 folded.source.truncate(folded.value.len());
                             }
                         }
-                        // Ideographs and kana normally flow across lines without a space.
+                        // ideographs and kana normally flow across lines without a space
                         '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' => {}
                         _ => folded.push(' ', index),
                     }
@@ -421,9 +412,8 @@ impl Folded {
     }
 }
 
-// PDF.js allows extra spaces around a run of punctuation or an individual
-// + ^ $ |. Keep the query literal and record only the optional break points,
-// so even a long pasted query never becomes a user-supplied regex.
+// record optional spaces around punctuation runs and single + ^ $
+//  symbols while keeping queries literal
 struct Query {
     value: String,
     breaks: Vec<usize>,
@@ -452,8 +442,7 @@ impl Query {
             }
         };
         for mark in PUNCTUATION.find_iter(&value) {
-            // PDF.js treats repeated copies of the opening or closing
-            // punctuation like the edge token itself, e.g. "!a!".
+            // treat repeated opening or closing punctuation as the same edge token
             let opening = value.starts_with(mark.as_str());
             if !opening {
                 allow_space(mark.start());
@@ -486,10 +475,10 @@ impl Query {
             let mut rest = &text[start + first..];
             for (i, &from) in self.breaks.iter().enumerate() {
                 let to = self.breaks.get(i + 1).copied().unwrap_or(self.value.len());
-                // Folded collapses whitespace to a single ASCII space.
+                // collapse whitespace to one ascii space
                 rest = rest.strip_prefix(' ').unwrap_or(rest);
                 let Some(tail) = rest.strip_prefix(&self.value[from..to]) else {
-                    // A later candidate can overlap a failed prefix.
+                    // a later candidate can overlap a failed prefix
                     cursor = start + prefix.chars().next().unwrap().len_utf8();
                     continue 'candidate;
                 };
@@ -593,7 +582,7 @@ impl Selection {
                 let mark = Markup::from_text(page, *style, &text, start..end);
                 if !mark.rects.is_empty() {
                     marks.push(mark);
-                    // Only the two partial ends can split an existing highlight.
+                    // only the two partial ends can split an existing highlight
                     if matches!(style, Style::Highlight(_))
                         && (start > 0 || end < text.glyphs.len())
                     {

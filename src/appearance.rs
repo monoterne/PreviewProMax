@@ -1,6 +1,6 @@
 use gpui::{App, Global, WindowAppearance};
 
-/// All windows share the manual toggle until the system switches modes.
+/// manual theme overrides apply to all windows until the system theme changes
 pub struct Appearance {
     system_dark: bool,
     pub dark: bool,
@@ -12,8 +12,7 @@ impl Global for Appearance {}
 pub(crate) fn acrylic() -> bool {
     use std::sync::LazyLock;
     use windows::UI::ViewManagement::{AccessibilitySettings, UISettings};
-    // Both the D3D surface and the WinUI child must use the same material.
-    // Without DirectComposition a transparent swap chain isn't available.
+    // match d3d and winui materials because transparent swap chains require directcomposition
     static ENABLED: LazyLock<bool> = LazyLock::new(|| {
         std::env::var_os("GPUI_DISABLE_DIRECT_COMPOSITION").is_none()
             && UISettings::new()
@@ -36,7 +35,7 @@ impl Appearance {
             system,
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
-        // Focus, decorations and accent color can all change without a mode switch.
+        // focus, decorations and accents can change within a theme
         if cx
             .try_global::<Self>()
             .is_none_or(|a| a.system_dark != dark)
@@ -69,7 +68,7 @@ impl Appearance {
         let appearance = if self.system_dark == self.dark {
             None
         } else {
-            // SAFETY: Both are immutable AppKit appearance names.
+            // safety: both are immutable appkit appearance names
             let name = unsafe {
                 if self.dark {
                     NSAppearanceNameDarkAqua
@@ -79,7 +78,7 @@ impl Appearance {
             };
             NSAppearance::appearanceNamed(name)
         };
-        // AppKit synchronously notifies GPUI when the effective appearance changes.
+        // appkit reports appearance changes synchronously
         cx.foreground_executor()
             .spawn(async move {
                 window.setAppearance(appearance.as_deref());
@@ -88,8 +87,7 @@ impl Appearance {
     }
 }
 
-// GPUI's Win32 window cache depends on WM_SETTINGCHANGE/ImmersiveColorSet.
-// Also listen for the native color event and query UISettings on the UI thread.
+// query ui settings on the ui thread because gpui can miss win32 theme messages
 #[cfg(windows)]
 pub fn watch_colors(cx: &mut App) -> windows::core::Result<()> {
     use windows::{Foundation::TypedEventHandler, UI::ViewManagement::UISettings};
@@ -114,7 +112,7 @@ pub fn watch_colors(cx: &mut App) -> windows::core::Result<()> {
     Ok(())
 }
 
-// Keep the native caption in sync even when the window missed WM_SETTINGCHANGE.
+// sync the caption even after missed theme messages
 #[cfg(windows)]
 pub fn set_title_bar(w: &gpui::Window, dark: bool) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -130,7 +128,7 @@ pub fn set_title_bar(w: &gpui::Window, dark: bool) {
         return;
     };
     let value = i32::from(dark);
-    // SAFETY: The HWND is borrowed from the live window. DWM copies the BOOL synchronously.
+    // safety: the window is live and dwm copies the boolean synchronously
     unsafe {
         let _ = DwmSetWindowAttribute(
             HWND(raw.hwnd.get() as _),

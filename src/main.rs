@@ -37,8 +37,7 @@ fn main() -> anyhow::Result<()> {
         let marker = args
             .next()
             .ok_or_else(|| anyhow::anyhow!("missing test output path"))?;
-        // A Windows GUI process can start with no attached standard error.
-        // Leave the panic at the requested test output path in that case.
+        // save test panics to file when windows has no standard error stream
         #[cfg(windows)]
         {
             let path = marker.clone();
@@ -54,7 +53,7 @@ fn main() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("viewer.pdf");
         std::fs::write(&path, smoke::PDF)?;
-        // Executed on the startup thread before initializing any libraries.
+        // executed on the startup thread before initializing any libraries
         unsafe {
             std::env::set_var("PPM_PROFILE_DIR", temp.path());
         }
@@ -89,8 +88,7 @@ fn start(store: Storage, paths: Vec<PathBuf>, test: Option<PathBuf>, cx: &mut Ap
         }
     })
     .detach();
-    // Restore in launch order. The last window comes to the front, so give
-    // it any files requested at startup as well as the saved tabs.
+    // restore in launch order and add startup files to the last window brought forward
     let front = sessions.pop().unwrap_or_default();
     for session in sessions {
         open_window(session, Vec::new(), None, cx);
@@ -121,8 +119,7 @@ fn open_window(mut session: SavedWindow, paths: Vec<PathBuf>, test: Option<PathB
     let (display_id, bounds) = frame::placement(frame.filter(|f| f.legacy.is_none()), cx);
     let options = WindowOptions {
         display_id,
-        // On macOS and Windows GPUI can keep the window hidden until the
-        // initial draw. Linux maps the surface to obtain its output scale.
+        // hide until first draw except on linux where mapping determines scale
         show: cfg!(target_os = "linux"),
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(frame::minimum_size()),
@@ -156,8 +153,7 @@ fn open_window(mut session: SavedWindow, paths: Vec<PathBuf>, test: Option<PathB
     cx.open_window(options, move |w, cx| {
         #[cfg(target_os = "linux")]
         {
-            // Linux's output scale is available only after mapping the surface.
-            // X11 also adds two pixels to x during GPUI window creation.
+            // linux needs mapping for scale and gpui adds two pixels to x on x11
             let store = store.clone();
             w.on_next_frame(move |w, cx| {
                 frame::migrate(&store, cx, w.scale_factor());

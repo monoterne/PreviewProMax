@@ -154,7 +154,7 @@ fn committing_a_page_number_cannot_draw_or_erase_on_the_old_page(cx: &mut TestAp
     cx.simulate_mouse_down(at, Left, Modifiers::none());
     cx.simulate_mouse_move(end, Left, Modifiers::none());
     cx.simulate_mouse_up(end, Left, Modifiers::none());
-    // The old frame is still on screen and must not accept a new stroke.
+    // the old frame is still on screen and must not accept a new stroke
     cx.simulate_click(at, Modifiers::none());
     view.read_with(cx, |v, _| {
         assert_eq!(v.tab().state.page, 12);
@@ -175,7 +175,7 @@ fn committing_a_page_number_cannot_draw_or_erase_on_the_old_page(cx: &mut TestAp
         assert_eq!(v.tab().state.page, 1);
         assert_eq!(v.edits().unwrap().drawings().len(), 1);
     });
-    // A keyboard jump while the button is down must also leave page 1 alone.
+    // a keyboard jump while the button is down must also leave page 1 alone
     wait(&view, cx, "page 1 drawn", |v| !v.tab().holding);
     cx.simulate_keystrokes("p");
     cx.simulate_mouse_down(at, Left, Modifiers::none());

@@ -1,4 +1,4 @@
-# Exercise the installed desktop entry and single-instance forwarding on an isolated display.
+# test the installed launcher and single-instance forwarding on an isolated display
 set -euo pipefail
 fixture=${1:?Pass the path to the smoke test PDF}
 work=$(mktemp -d)
@@ -9,8 +9,8 @@ cleanup() {
     if [[ -f "${session:-}" ]]; then cat "$session" >&2; fi
   fi
   if [[ "${viewer:-}" =~ ^[1-9][0-9]+$ ]]; then kill "$viewer" 2>/dev/null || true; fi
-  # dbus-run-session outlives this script. Detach just its document
-  # portal in our private runtime directory before deleting the profile.
+  # detach only the private document portal before cleanup because the session bus outlives this
+  # script
   local doc="$work/runtime/doc"
   if [[ -d "$doc" ]] && mountpoint -q "$doc"; then
     local helper=fusermount3
@@ -25,7 +25,7 @@ export XDG_RUNTIME_DIR="$work/runtime"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 unset WAYLAND_DISPLAY
 export LIBGL_ALWAYS_SOFTWARE=1 PPM_PROFILE_DIR="$work/profile"
-# The session bus starts before xvfb-run sets DISPLAY and XAUTHORITY.
+# the session bus starts before xvfb sets display credentials
 if [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]] && command -v dbus-update-activation-environment >/dev/null; then
   dbus-update-activation-environment DISPLAY XAUTHORITY XDG_RUNTIME_DIR
 fi
@@ -91,8 +91,7 @@ last_update=$(jq -er '.windows[0].updated' "$session")
 preview-pro-max &
 viewer=$!
 window=$(timeout 30 xdotool search --sync --all --onlyvisible --limit 1 --pid "$viewer" --name 'Preview Pro Max$')
-# X11 maps the window before GPUI reapplies the saved frame. Check both the
-# next persisted session and the actual server geometry after restoration.
+# verify saved and live geometry because x11 maps the window before gpui restores it
 wait_for_tabs "$all_tabs" "$last_update"
 wait_for_session "$frame_filter"
 for ((i=0; i<60; i++)); do

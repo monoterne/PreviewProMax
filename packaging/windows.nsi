@@ -31,7 +31,7 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 monoterne"
 !insertmacro MUI_LANGUAGE "Russian"
 
 Function SkipDirectoryIfPassive
-  ; WinGet passes /P for a progress-only install, /S for a silent install.
+  ; winget supports progress-only and silent installs
   ${GetParameters} $0
   ClearErrors
   ${GetOptions} $0 "/P" $1
@@ -60,7 +60,7 @@ Section
   WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
-  ; Register Open With and leave the user's default PDF viewer intact.
+  ; preserve the default pdf viewer when registering open with
   WriteRegStr HKCU "Software\Classes\${APP_ID}" "" "${NAME}"
   WriteRegStr HKCU "Software\Classes\${APP_ID}\DefaultIcon" "" '"$INSTDIR\preview-pro-max.exe",0'
   WriteRegStr HKCU "Software\Classes\${APP_ID}\shell\open\command" "" '"$INSTDIR\preview-pro-max.exe" "%1"'

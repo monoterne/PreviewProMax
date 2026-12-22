@@ -1,5 +1,4 @@
-//! Overlay scrollbars for virtualized lists. Offsets belong to the document
-//! or sidebar, so dragging uses the same path as scrolling with a wheel.
+//! scrollbar drags and wheel events share document or sidebar offsets
 use crate::{chrome::Theme, viewer::Viewer};
 use gpui::{prelude::*, *};
 use std::time::Duration;
@@ -33,7 +32,7 @@ pub struct Scrollbar {
     pub viewport: f32,
     pub max: f32,
     pub position: f32,
-    // The sidebar starts below its tabs. Document tracks share a corner.
+    // sidebar tracks start below tabs and document tracks share a corner
     pub inset: f32,
     pub corner: f32,
 }
@@ -123,7 +122,7 @@ impl Scrollbar {
             .on_mouse_up(MouseButton::Left, release.clone())
             .on_mouse_up_out(MouseButton::Left, release)
             .child(handle)
-            // Keep tracking the thumb even outside this narrow hitbox.
+            // keep tracking the thumb even outside this narrow hitbox
             .child(
                 canvas(
                     |_, _, _| (),
@@ -186,7 +185,7 @@ mod tests {
         let (x, y, right, bottom) = view.read_with(cx, |v, _| {
             (v.side, v.top, v.side + v.view[0], v.top + v.view[1])
         });
-        // Both drags end outside the original track, one over the sidebar.
+        // both drags end outside the original track, one over the sidebar
         drag(
             cx,
             point(px(x + 6.), px(bottom - 5.)),

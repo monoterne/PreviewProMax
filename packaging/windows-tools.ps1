@@ -1,5 +1,4 @@
-# Dot-source this from the build shell. MuPDF compiles with MSVC and uses
-# Visual Studio's libclang to generate the Rust bindings.
+# dot-source in the build shell for msvc and visual studio libclang bindings
 $ppmRustHost = (rustc -vV | Select-String '^host: ').Line -replace '^host: '
 $ppmArchitecture = switch ($ppmRustHost) {
     'x86_64-pc-windows-msvc' { 'x64' }

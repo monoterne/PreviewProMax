@@ -1,6 +1,5 @@
-//! Import the reference viewer's sessions and localStorage keys. All lookups
-//! stay within application-specific directories. SQLite opens disposable copies
-//! so even WAL recovery cannot touch the previous installation's data.
+//! import sessions and local storage only from app directories using disposable sqlite copies
+//! for safe wal recovery
 use super::{LegacyFrame, Preferences, Sessions, WindowFrame};
 use crate::annotations::Layers;
 use anyhow::Result;
@@ -13,7 +12,7 @@ use std::path::Path;
 pub(super) fn frame<'de, D: Deserializer<'de>>(d: D) -> Result<Option<WindowFrame>, D::Error> {
     let value = serde_json::Value::deserialize(d)?;
     if let Some(descriptor) = value.get("descriptor").and_then(|v| v.as_str()) {
-        // AppKit stores window and screen rectangles with a bottom-left origin.
+        // appkit stores window and screen rectangles with a bottom-left origin
         let numbers = descriptor
             .split_whitespace()
             .map(str::parse::<f32>)
@@ -38,8 +37,7 @@ pub(super) fn frame<'de, D: Deserializer<'de>>(d: D) -> Result<Option<WindowFram
         .filter(|f| f.size.iter().all(|n| *n > 0. && n.is_finite())))
 }
 
-// A missing file is normal on a clean install. Permission and I/O errors
-// must leave migration pending. Never follow links into another profile.
+// allow missing files, retry access errors and never follow links into another profile
 fn kind(path: &Path) -> std::io::Result<Option<fs::FileType>> {
     match fs::symlink_metadata(path) {
         Ok(meta) => Ok(Some(meta.file_type())),
@@ -62,12 +60,12 @@ pub(super) fn sessions(root: &Path, current: &mut Sessions) -> Result<()> {
         return Ok(());
     }
     let mut sessions: Sessions = serde_json::from_slice(&fs::read(path)?)?;
-    // Only the old Tauri profile used physical desktop coordinates. Existing
-    // native sessions also use "kind": "desktop" but already contain points.
+    // convert only tauri desktop coordinates from pixels because native sessions already use
+    // points
     for frame in sessions.frames_mut() {
         frame.legacy.get_or_insert(LegacyFrame::Physical);
     }
-    // A previous attempt may have left usable native windows and settings.
+    // a previous attempt may have left usable native windows and settings
     sessions
         .windows
         .retain(|old| !current.windows.iter().any(|w| w.id == old.id));
@@ -109,8 +107,7 @@ pub(super) fn import(root: Option<&Path>, db: &mut Connection) -> Result<Prefere
     }
     let tx = db.transaction()?;
     if !documents.is_empty() {
-        // A user could annotate an ID-less PDF before the old profile became
-        // readable. Its prefix is unknown until it opens again.
+        // match edits to id-less pdfs by prefix on reopen after delayed import
         tx.execute(
             "INSERT OR IGNORE INTO pending_imports(fingerprint)
              SELECT fingerprint FROM documents WHERE fingerprint GLOB 'sha256:*'",
@@ -194,7 +191,7 @@ fn read_webkit(path: &Path, items: &mut Items) -> Result<()> {
 
 #[cfg(any(not(windows), test))]
 fn webkit(root: &Path, items: &mut Items) -> Result<()> {
-    // Older WKWebView and WebKitGTK use an origin in the file name.
+    // older wkwebview and webkitgtk use an origin in the file name
     for folder in ["LocalStorage", "localstorage"] {
         let dir = root.join(folder);
         if !directory(&dir)? {
@@ -202,8 +199,7 @@ fn webkit(root: &Path, items: &mut Items) -> Result<()> {
         }
         read_webkit(&dir.join("tauri_localhost_0.localstorage"), items)?;
     }
-    // Unified WebKit storage nests two hashed origins under Default (macOS)
-    // or storage (Linux). Only inspect the LocalStorage database there.
+    // inspect only local storage under both hashed origins in the platform's webkit directory
     for layout in ["Default", "storage"] {
         let base = root.join(layout);
         if !directory(&base)? {
@@ -261,7 +257,7 @@ fn webview2(root: &Path, items: &mut Items) -> Result<()> {
 
     let path = profile.join("LocalStorage");
     if file(&path)? {
-        // Recent Chromium builds store larger localStorage values as Zstd.
+        // recent chromium builds store larger localstorage values as zstd
         return sqlite(&path, |db| {
             let mut query = db.prepare(
                 "SELECT key, value, value_compression_type FROM map_entries
@@ -299,8 +295,7 @@ fn webview2(root: &Path, items: &mut Items) -> Result<()> {
     if !directory(&local)? || !directory(&level)? {
         return Ok(());
     }
-    // Sequence numbers span both compacted tables and the active write log.
-    // Include tombstones when choosing the last version of a key.
+    // choose the latest sequence across tables and logs, including deletions
     let mut latest = BTreeMap::<String, (u64, Option<String>)>::new();
     for entry in fs::read_dir(level)? {
         let entry = entry?;

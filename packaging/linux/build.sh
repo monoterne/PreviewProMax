@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stage one file tree for the deb, rpm and Flatpak export.
+# stage one file tree for the deb, rpm and flatpak export
 set -euo pipefail
 release=$1
 version=$2
@@ -15,7 +15,7 @@ mkdir -p "$bundle/deb" "$bundle/rpm"
 binary="$stage/usr/bin/preview-pro-max"
 install -Dm755 "$release/preview-pro-max" "$binary"
 install -Dm644 packaging/linux/preview-pro-max.desktop "$stage/usr/share/applications/preview-pro-max.desktop"
-# Preserve existing launcher pins without duplicating the app in desktop menus.
+# keep existing pins without duplicate menu entries
 legacy="$stage/usr/share/applications/Preview Pro Max.desktop"
 cp packaging/linux/preview-pro-max.desktop "$legacy"
 echo "NoDisplay=true" >> "$legacy"
@@ -26,7 +26,7 @@ for size in 32 128 256; do
 done
 install -Dm644 LICENSE NOTICE LICENSE-APACHE LICENSE-BSD "$release/THIRD-PARTY.txt.gz" -t "$stage/usr/share/doc/preview-pro-max"
 
-# dpkg-shlibdeps covers linked libraries. Wayland and wgpu also use dlopen.
+# list libraries opened by wayland and wgpu because dpkg-shlibdeps misses them
 mkdir "$stage/DEBIAN" "$stage/debian"
 cat > "$stage/debian/control" <<CONTROL
 Source: preview-pro-max

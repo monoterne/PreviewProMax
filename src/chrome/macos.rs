@@ -1,4 +1,4 @@
-//! Native window controls. The GPUI viewer owns the commands and document state.
+//! native controls delegate commands and document state to gpui
 use crate::{frame, i18n::tr, viewer::Viewer};
 use gpui::{Context, Window};
 use objc2::{
@@ -52,8 +52,8 @@ pub(crate) struct ToolbarData {
 }
 
 define_class!(
-    // SAFETY: NSObject has no subclassing requirements. AppKit calls this
-    // delegate and the target/action methods only on the main thread.
+    // safety: nsobject allows subclassing and appkit invokes delegates and actions on the main
+    // thread
     #[unsafe(super = NSObject)]
     #[thread_kind = MainThreadOnly]
     #[name = "PPMToolbarDelegate"]
@@ -92,10 +92,10 @@ define_class!(
 );
 
 fn identifiers() -> Retained<NSArray<NSString>> {
-    // Fixed spaces separate glass groups. Flexible spaces flank navigation.
+    // fixed gaps separate glass groups and flexible gaps flank navigation
     let mut ids = Vec::new();
     for &(command, _) in BUTTONS {
-        // SAFETY: Both are immutable AppKit constants.
+        // safety: both are immutable appkit constants
         match command {
             "previousPage" | "drawingTools" => {
                 ids.push(unsafe { NSToolbarFlexibleSpaceItemIdentifier }.to_owned())
@@ -138,7 +138,7 @@ impl Toolbar {
             commands,
             last: Cell::new(None),
         });
-        // SAFETY: NSObject's default initializer takes no arguments.
+        // safety: nsobject's default initializer takes no arguments
         let delegate: Retained<Self> = unsafe { msg_send![super(this), init] };
         let bar =
             NSToolbar::initWithIdentifier(NSToolbar::alloc(main), ns_string!("PreviewToolbar"));
@@ -171,16 +171,14 @@ impl Toolbar {
         let (command, symbol) = BUTTONS[index];
         let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(self.mtm()), id);
         item.setTag(index as isize);
-        // SAFETY: The target implements performCommand: with one object
-        // parameter. The viewer retains the delegate for the window.
+        // safety: the viewer retains the delegate and the command selector takes one object
         unsafe {
             item.setTarget(Some(self));
             item.setAction(Some(sel!(performCommand:)));
         }
         item.setAutovalidates(false);
-        // Sequoia and apps linked against its SDK default to borderless
-        // items. Ask AppKit for the native button padding in that case.
-        // Glass already supplies it, including on newer macOS releases.
+        // request padding for borderless sequoia items because only glass supplies it
+        // automatically
         if !item.isBordered() {
             item.setBordered(true);
         }
@@ -203,8 +201,7 @@ impl Toolbar {
         Some(item)
     }
 
-    // Run only under --ui-test, before the viewer starts consuming commands.
-    // Check the installed targets without opening a file picker or extra windows.
+    // check targets under --ui-test before command handling can open dialogs or windows
     fn check_actions(&self, bar: &NSToolbar, inbox: &async_channel::Receiver<&str>) {
         let app = NSApplication::sharedApplication(self.mtm());
         let mut commands = BUTTONS.iter();
@@ -223,7 +220,7 @@ impl Toolbar {
             let target = item.target().unwrap();
             assert!(std::ptr::eq(target.downcast_ref::<Self>().unwrap(), self));
             assert_eq!(item.action(), Some(sel!(performCommand:)), "{name}");
-            // SAFETY: The target implements this selector for an object sender.
+            // safety: the target implements this selector for an object sender
             assert!(unsafe {
                 app.sendAction_to_from(sel!(performCommand:), Some(self), Some(&item))
             });
@@ -235,8 +232,7 @@ impl Toolbar {
 
     pub(crate) fn height(&self, w: &Window) -> Option<f32> {
         let window = frame::native(w)?;
-        // GPUI uses a full-size content view. AppKit changes the usable
-        // rectangle when entering fullscreen and when the toolbar collapses.
+        // fullscreen and toolbar changes resize appkit's usable content area
         let rect = window.contentLayoutRect();
         let height = window.contentView()?.bounds().size.height;
         Some((height - rect.origin.y - rect.size.height).max(0.) as f32)
@@ -325,7 +321,7 @@ impl Toolbar {
 }
 
 fn set_value(item: &NSToolbarItem, name: &str, value: String) {
-    // VoiceOver and the overflow menu use the label, not the visible title.
+    // voiceover and overflow use the label
     item.setTitle(&NSString::from_str(&value));
     item.setLabel(&NSString::from_str(&format!("{} · {value}", tr(name))));
 }

@@ -1,5 +1,5 @@
-//! Native WinUI 3 controls. GPUI owns the top-level window, PDF, tabs and commands.
-//! Reactor owns a single STA dispatcher shared by all of the viewer's windows.
+//! gpui owns windows, tabs, documents and commands while winui controls share one reactor sta
+//! dispatcher
 use super::{Theme, WINDOW_CONTROLS_WIDTH, caption, help, label_key, row};
 use crate::{i18n::tr, viewer::Viewer};
 use gpui::{Context, Div, Window, div, prelude::*, px, rgb};
@@ -31,11 +31,11 @@ use windows_sys::Win32::{
 const HEIGHT: f32 = 48.;
 const CAPTION_HEIGHT: f32 = 36.;
 
-// Avoid Reactor's install prompt on machines without a compatible framework.
+// skip reactor's install prompt on incompatible systems
 static AVAILABLE: LazyLock<bool> = LazyLock::new(|| {
     let family = windows_sys::w!("Microsoft.WindowsAppRuntime.2_8wekyb3d8bbwe");
     let (mut count, mut length) = (0, 0);
-    // SAFETY: First request the sizes, then supply both buffers for the same call.
+    // safety: query sizes before supplying both buffers together
     unsafe {
         if !IsApiSetImplemented(windows::core::s!("api-ms-win-appmodel-runtime-l1-1-5")).as_bool() {
             return false;
@@ -110,8 +110,7 @@ enum Message {
     Close,
 }
 
-// Multiple documents may restore concurrently, before the first WinUI window
-// exists. Queue those requests until a component can call open_window.
+// queue concurrent restores until a winui component can open windows
 #[derive(Default)]
 struct Dispatcher {
     started: bool,
@@ -120,12 +119,10 @@ struct Dispatcher {
 }
 static DISPATCHER: LazyLock<Mutex<Dispatcher>> = LazyLock::new(Default::default);
 
-// The XAML island may take focus when its first button finishes loading.
-// Route document shortcuts back to the same viewer, leaving Tab, arrows,
-// Space and Enter with the native controls.
+// route document shortcuts back to the viewer when xaml takes focus and keep navigation keys
+// native
 unsafe extern "system" fn focus_keys(code: i32, action: usize, data: isize) -> isize {
-    // SAFETY: WH_GETMESSAGE supplies a mutable MSG for nonnegative codes.
-    // This filter is installed only on the app's own Reactor dispatcher.
+    // safety: nonnegative hook codes provide a mutable message on our reactor dispatcher
     unsafe {
         if code >= 0 && action == PM_REMOVE as usize {
             let msg = &mut *(data as *mut MSG);
@@ -164,7 +161,7 @@ fn open(request: Request) {
     } else {
         dispatcher.started = true;
         std::thread::spawn(move || {
-            // SAFETY: Restrict the callback to our toolbar's own dispatcher thread.
+            // safety: run only on the toolbar dispatcher thread
             let keys = unsafe {
                 SetWindowsHookExW(
                     WH_GETMESSAGE,
@@ -218,9 +215,8 @@ impl Toolbar {
         let RawWindowHandle::Win32(raw) = handle.as_raw() else {
             return;
         };
-        // GPUI shows each restored window asynchronously. A WinUI child
-        // attached before its parent is shown can stay blank until resized.
-        // SAFETY: GPUI owns the borrowed window for the duration of this call.
+        // safety: gpui keeps the window alive during this call, and waiting for a visible
+        // parent prevents blank children
         if unsafe { IsWindowVisible(raw.hwnd.get() as HWND) } == 0 {
             cx.on_next_frame(w, |_, w, cx| Self::install(w, cx));
             return;
@@ -274,8 +270,7 @@ impl Drop for Bar {
 }
 
 fn attach(child: HWND, parent: HWND) -> bool {
-    // SAFETY: Called on the Reactor STA with its own window handle. The GPUI
-    // window can close asynchronously, so verify the parent before showing.
+    // safety: use the reactor sta's own handle and recheck the parent in case gpui closed it
     unsafe {
         ShowWindow(child, SW_HIDE);
         if IsWindow(parent) == 0 {
@@ -328,7 +323,7 @@ impl Component for Bar {
                     let initial = self.state.is_none();
                     let parent = self.parent;
                     let _ = cx.run_window(move |handle| {
-                        // SAFETY: The HWND is borrowed only during this callback.
+                        // safety: the hwnd is borrowed only during this callback
                         unsafe {
                             layout.clip_groups(handle.as_raw());
                             SetWindowPos(
@@ -354,7 +349,7 @@ impl Component for Bar {
                 let _ = self.first.request_focus();
             }
             Message::Command(name) => {
-                // Return native keyboard focus before GPUI selects a text field.
+                // restore native focus before gpui selects a text field
                 unsafe {
                     SetFocus(self.parent as HWND);
                 }
@@ -367,9 +362,7 @@ impl Component for Bar {
     }
 
     fn view(&self, _: &Request, cx: &mut ViewContext<Self>) -> View {
-        // A child HWND has no AppWindow title bar. Changing WindowVisuals
-        // after attachment would ask WinUI to style that nonexistent bar.
-        // Keep the host stable and theme the individual controls instead.
+        // theme controls individually because the child window has no title bar to style
         let mut visuals = WindowVisuals::new().initial_position(ScreenPoint::new(-32000, -32000));
         if crate::appearance::acrylic() {
             visuals = visuals.backdrop(SystemBackdrop::Acrylic);
@@ -382,8 +375,7 @@ impl Component for Bar {
     }
 }
 
-// Command groups in tab order. New Tab and New Window belong to the shared
-// document strip, so neither command needs a second native button.
+// keep commands in tab order and leave new tab and window actions on the shared strip
 const GROUPS: &[&[(&str, &str)]] = &[
     &[("toggleSidebar", "\u{e8a0}")],
     &[
@@ -454,8 +446,7 @@ impl Layout {
             scale,
             stacked: false,
         };
-        // Tighten the gaps first. Only move to a separate row when the
-        // filename and the system buttons can no longer share this one.
+        // shrink gaps before moving the filename and buttons to separate rows
         let mut gap = 16.;
         let mut length = layout.measure(count, gap);
         if length + 120. > inline {
@@ -534,12 +525,11 @@ impl Layout {
         unreachable!("unknown toolbar button {target}")
     }
 
-    // Only the buttons belong to the child HWND. The filename and all the
-    // gaps remain visible, draggable parts of the GPUI caption underneath.
+    // limit the child window to buttons so the filename and gaps stay draggable
     fn clip_groups(self, hwnd: HWND) {
         let top = (HEIGHT - BUTTON_HEIGHT) / 2.;
-        // SAFETY: CombineRgn copies each temporary region. Windows takes
-        // ownership of the combined region only if SetWindowRgn succeeds.
+        // safety: combining copies temporary regions and windows takes ownership only on
+        // success
         unsafe {
             let region = CreateRectRgn(0, 0, 0, 0);
             if region.is_null() {

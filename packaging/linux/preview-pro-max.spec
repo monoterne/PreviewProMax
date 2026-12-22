@@ -7,8 +7,8 @@ URL: https://github.com/monoterne/PreviewProMax
 Requires: libwayland-client, libxcb, vulkan-loader, xdg-utils
 Recommends: xdg-desktop-portal, mesa-vulkan-drivers
 
-# Keep the hidden launcher for existing pins. RPM's desktop generator splits
-# its filename at spaces and would advertise unrelated capabilities like Pro.
+# keep the hidden launcher for existing pins but skip rpm capability generation because it
+# splits names at spaces
 %global __provides_exclude_from ^%{_datadir}/applications/Preview[[:space:]]Pro[[:space:]]Max[.]desktop$
 
 %description

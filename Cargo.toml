@@ -19,7 +19,7 @@ mupdf = { git = "https://github.com/messense/mupdf-rs", rev = "d03a17106e0164fe8
 notify = "9"
 raw-window-handle = "0.6"
 regex = "1"
-# macOS 15 ships SQLite 3.43.2, below rusqlite 0.44's minimum of 3.45.3.
+# macos 15 ships an older sqlite than rusqlite requires
 rusqlite = { version = "0.44", features = ["bundled"] }
 same-file = "1"
 serde = { version = "1", features = ["derive"] }
@@ -68,7 +68,7 @@ gpui-toolbar = []
 visual = ["gpui-kit/test-support"]
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-# The Metal tests run off the main thread, without an AppKit application.
+# metal tests run off the main thread without an appkit application
 gpui_platform_apple = "=0.3.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]

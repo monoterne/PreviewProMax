@@ -1,5 +1,5 @@
-//! Sessions and launch requests keep ordinary paths as plain JSON strings.
-//! Serde's native OsString representation also preserves non-Unicode names.
+//! store ordinary paths as json strings and preserve non-unicode names with native
+//! serialization
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

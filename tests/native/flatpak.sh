@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercise the release exporter with a throwaway key and a local-only remote.
+# test release export with a disposable key and local remote
 set -euo pipefail
 deb=$1
 id=com.previewpromax.viewer

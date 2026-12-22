@@ -21,7 +21,7 @@ pub struct TextDrag {
     scroll: Option<Task<()>>,
 }
 
-// Pointer samples belong to the page as it was drawn on mouse-down.
+// pointer samples belong to the page as it was drawn on mouse-down
 #[derive(Clone, Copy, PartialEq)]
 struct PageFrame {
     tab: u64,
@@ -43,8 +43,7 @@ pub struct Stroke {
     drawing: Drawing,
 }
 
-// Keep the last painted geometry across a jump, including when the sidebar
-// changes width while MuPDF is drawing. Images share their pixel buffers.
+// preserve painted bounds and shared pixels during jumps and sidebar resizes
 pub struct DisplayedPage {
     pub page: usize,
     bounds: Rect,
@@ -58,8 +57,7 @@ impl Tab {
     fn painted_pages(&self) -> impl Iterator<Item = (&DisplayedPage, Rect)> {
         let [w, h] = self.layout.viewport;
         let [old_w, old_h] = self.displayed_viewport;
-        // Crop symmetrically across the width. If the window gets shorter,
-        // trim unloaded space above the first image before clipping its pixels.
+        // crop width evenly and trim unloaded space above images before clipping pixels
         let dx = (w - old_w).min(0.) / 2.;
         let dy = if h < old_h
             && let Some(first) = self.displayed.iter().find(|p| p.image.is_some())
@@ -126,7 +124,7 @@ impl Tab {
             .clone()
             .map(|n| key(n, self.layout.page(n, t).w, false))
             .collect::<Vec<_>>();
-        // Only visible pages can delay a jump. An error must also end the wait.
+        // wait only for visible pages and stop on error
         let swap = self.holding
             && wanted
                 .iter()
@@ -147,8 +145,8 @@ impl Tab {
         }
         for n in neighbors {
             if n > 0 && n <= count {
-                // Prefetch at most one screen ahead or behind. A zoomed page
-                // can be several screens tall with two 8 MP paper surfaces.
+                // prefetch at most one screen each way because each zoomed page can hold two 8
+                // mp surfaces
                 let page = self.layout.page(n, &self.state);
                 if page.y < 2. * view[1] && page.y + page.h > -view[1] {
                     wanted.push(key(n, page.w, false));
@@ -159,12 +157,12 @@ impl Tab {
         if !swap && !changed {
             return;
         }
-        // Going straight back should restore input without another PDF draw.
-        // Release this extra viewport on swap, even if the request hasn't changed.
+        // retain the old viewport for instant return and release it on swap even for identical
+        // requests
         let held = |n| self.holding && self.displayed.iter().any(|page| page.page == n);
         self.failed.retain(|k| wanted.contains(k));
         self.rasters.retain(|k, image| {
-            // Keep the last frame during a pinch or an image inversion change.
+            // keep the last frame during a pinch or an image inversion change
             let keep = k.rotation == rotation
                 && ((!k.thumbnail && held(k.page))
                     || wanted
@@ -192,8 +190,7 @@ impl Tab {
     }
 }
 
-// Each page paints its own paper. A gap gets the shadows of
-// both adjoining pages, while each side margin gets only its own shadow.
+// draw both adjacent shadows in gaps and only the nearest shadow in side margins
 fn paint_margins(view: Bounds<Pixels>, pages: &[Bounds<Pixels>], theme: Theme, w: &mut Window) {
     let shadows = theme.page_shadow();
     let mut paint = |a, b, adjacent: [Option<Bounds<Pixels>>; 2]| {
@@ -392,7 +389,7 @@ impl Viewer {
         cx.notify();
     }
     fn drag(&mut self, pos: Point<Pixels>, w: &Window, cx: &mut Context<Self>) {
-        // A release can arrive before GPUI paints the changed layout.
+        // a release can arrive before gpui paints the changed layout
         self.cancel_moved_stroke(w);
         if let Some(page) = self.stroke.as_ref().map(|s| s.frame.page) {
             let mut end = self.normalized(page, self.local(pos));
@@ -449,14 +446,14 @@ impl Viewer {
     fn refresh_selection(&mut self, cx: &mut Context<Self>) {
         let Some(drag) = &self.selecting else { return };
         let Some(pos) = drag.position else { return };
-        // The text at the edge can arrive after the pointer has stopped.
+        // the text at the edge can arrive after the pointer has stopped
         self.extend_selection(drag.start, pos);
         let delta = self.edge_scroll(pos);
         let drag = self.selecting.as_mut().unwrap();
         if delta == [0.; 2] {
             drag.scroll = None;
         } else if drag.scroll.is_none() {
-            // Dropping the drag cancels the next tick, including on Escape.
+            // dropping the drag cancels the next tick, including on escape
             drag.scroll = Some(cx.spawn(async move |v, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
@@ -492,7 +489,7 @@ impl Viewer {
         let view = self.view;
         let dark = self.dark_paper;
         let invert = self.invert;
-        // GPUI reports blur after drawing, too late to preserve the input here.
+        // gpui reports blur after drawing, too late to preserve the input here
         let editing = self.number.read(cx).focus_handle.is_focused(w);
         if !editing {
             self.commit_number(w, cx);
@@ -513,7 +510,7 @@ impl Viewer {
         let drag = cx.listener(|v, e: &MouseMoveEvent, w, cx| v.drag(e.position, w, cx));
         let release = cx.listener(Self::finish_drag);
         let selecting = self.selecting.is_some();
-        // Use GPUI's final, pixel-aligned rectangles for the background too.
+        // use gpui's final, pixel-aligned rectangles for the background too
         let paper = Rc::new(Cell::new(Vec::new()));
         let measured = paper.clone();
         let mut sheets = div()
@@ -526,7 +523,7 @@ impl Viewer {
             .overflow_hidden()
             .w(px(view[0]))
             .h(px(view[1]))
-            // A click that commits a page number still targets the old page.
+            // a click that commits a page number still targets the old page
             .capture_any_mouse_down(cx.listener(|v, e: &MouseDownEvent, w, cx| {
                 if e.button == MouseButton::Left && v.number.read(cx).edited() {
                     let top = v.tab().state.top;
@@ -546,7 +543,7 @@ impl Viewer {
                     cx.notify();
                 }),
             )
-            // Keep an active drag when the pointer leaves the page or window.
+            // keep an active drag when the pointer leaves the page or window
             .child(
                 canvas(
                     |_, _, _| (),
@@ -583,14 +580,12 @@ impl Viewer {
                     v.scroll(-dx, -dy, cx);
                 }
             }))
-            // GPUI suppresses hover after a key press, including for pinch
-            // events. Check the actual document bounds during capture.
+            // check document bounds during capture because key presses suppress gpui hover
             .capture_pinch(cx.listener(move |v, e: &PinchEvent, _, cx| {
                 let at = v.local(e.position);
                 let inside = (0.0..view[0]).contains(&at[0]) && (0.0..view[1]).contains(&at[1]);
                 let t = v.tab();
-                // Repeatedly sampling the moving centroid loses the original
-                // PDF point when a gesture reverses or scrolling clamps.
+                // keep the original pinch anchor across reversals and scroll limits
                 let anchor = pinch.update(cx, |fixed, _| {
                     if !inside
                         || v.modal.is_some()
@@ -715,7 +710,7 @@ impl Viewer {
             );
         }
         container = container.child(sheets);
-        // Avoid intercepting the last few pixels of a selection or drawing.
+        // avoid intercepting the last few pixels of a selection or drawing
         if self.selecting.is_none() && self.stroke.is_none() {
             let max = t.layout.max_scroll();
             for (i, axis) in [Axis::Horizontal, Axis::Vertical].into_iter().enumerate() {
@@ -1046,8 +1041,7 @@ mod tests {
         cx.simulate_event(pinch(TouchPhase::Ended, 0., 0.));
         assert!(offsets.iter().all(|d| *d < 3.), "{offsets:?}");
 
-        // A new gesture may already magnify in its first event. This point
-        // is off-center, so the narrow intermediate page cannot stay under it.
+        // the first event can zoom before a narrow page can reach the off-center anchor
         let second = [center[0] + 100., center[1] - 100.];
         let at = view.read_with(cx, |v, _| {
             let t = v.tab();

@@ -1,5 +1,5 @@
-//! Tabs displaying the same document share one ordered edit history in this window.
-//! Only extraction needs the worker. Later gestures wait behind it, including Undo.
+//! tabs in this window share history per document and queue edits and undo behind worker
+//! extraction
 use super::{Annotations, Drawing, Event, Info, RenderKey, Selection, Tab, Viewer};
 use crate::{
     annotations::{Layers, Markup, Style},
@@ -43,7 +43,7 @@ impl History {
         if pages.is_empty() {
             return Ok(());
         }
-        // Each tab has its own worker, even when it shares this history.
+        // each tab has its own worker, even when it shares this history
         tab.engine
             .as_ref()
             .unwrap()
@@ -67,8 +67,7 @@ impl History {
         Ok(())
     }
 
-    // A cross-window undo can introduce an imported mark after the page was
-    // rendered, or while it is still rendering without offsets. Retry once.
+    // retry offsets once if cross-window undo restores an import during or after rendering
     pub(super) fn refresh_legacy(&mut self, tab: &Tab, arriving: Option<RenderKey>) {
         if self.awaiting_legacy.is_empty() {
             return;
@@ -76,8 +75,7 @@ impl History {
         let mut retry = false;
         let mut requested = Vec::new();
         for key in &tab.wanted {
-            // While zooming, text from the previous resolution can still
-            // be cached. Wait for the current request before retrying it.
+            // wait for current text before retrying because zoom can leave older results cached
             let ready = arriving == Some(*key) || tab.rasters.contains_key(key);
             let stale = ready
                 && !key.thumbnail
@@ -85,7 +83,7 @@ impl History {
                     self.awaiting_legacy.remove(&key.page) && text.legacy_offsets.is_empty()
                 });
             retry |= stale;
-            // request() replaces the queue, so keep outstanding work too.
+            // include pending work because each request replaces the queue
             if stale || (!ready && !tab.failed.contains(key)) {
                 requested.push(*key);
             }
@@ -194,7 +192,7 @@ impl Viewer {
                 return self.complete_open(info, w, cx);
             }
         };
-        // Keep this tab pending so a batch of files can only show one prompt at a time.
+        // keep the tab pending to serialize password prompts across a batch
         let tab = self.pending.as_ref().unwrap();
         let mut details = tab.state.path.display().to_string();
         if info.legacy_fingerprint.is_some() {
@@ -205,7 +203,7 @@ impl Viewer {
             details.push_str("\n\n");
             details.push_str(tr("mergeAnnotationsHint"));
         }
-        // A release delivered to the separate prompt bypasses the viewer.
+        // a release delivered to the separate prompt bypasses the viewer
         if let Some(keys) = &mut self.x11_keys {
             keys.clear();
         }
@@ -269,7 +267,7 @@ impl Viewer {
             && let Some(history) = self.histories.get_mut(&info.fingerprint)
         {
             if result.is_err() {
-                // In particular, do not undo an earlier edit if this selection failed.
+                // a failed selection must not undo an earlier edit
                 history.pending.clear();
             }
             if std::mem::take(&mut history.wrote) {
@@ -297,8 +295,8 @@ impl Viewer {
         cx.notify();
     }
 
-    // GPUI destroys windows before polling asynchronous quit handlers. Drain only
-    // outstanding writes while their workers and receivers are still alive.
+    // drain writes while workers and receivers live because gpui destroys windows before quit
+    // handlers run
     pub(super) fn finish_writes(&mut self, index: usize) -> anyhow::Result<()> {
         let tab = &self.tabs[index];
         let Some(history) = tab
@@ -314,8 +312,8 @@ impl Viewer {
         tab.engine.as_ref().unwrap().pause(true);
         let events = tab.events.as_ref().unwrap();
         while !history.pending.is_empty() {
-            // The foreground listener can still own the next wakeup, but cannot
-            // run during shutdown. A second blocking receiver would miss it.
+            // avoid blocking a second receiver when the suspended foreground listener owns the
+            // next wakeup
             let event = match events.try_recv() {
                 Ok(event) => event,
                 Err(async_channel::TryRecvError::Empty) => {
@@ -397,7 +395,7 @@ mod tests {
                     cx.update(|w, _| w.has_active_prompt())
                 });
                 if index == 1 {
-                    // A key still held from the previous dialog must not answer this one.
+                    // a key still held from the previous dialog must not answer this one
                     for key in ["enter", "space"] {
                         let keystroke = gpui::Keystroke::parse(key).unwrap();
                         cx.simulate_event(gpui::KeyDownEvent {
@@ -413,7 +411,7 @@ mod tests {
                 for key in keys.split_whitespace() {
                     cx.simulate_keystrokes(key);
                     if matches!(key, "enter" | "space" | "escape") {
-                        // X11 repeats do not set is_held. Only the release should answer.
+                        // answer only on release because x11 repeats look like fresh presses
                         cx.simulate_keystrokes(key);
                         assert!(cx.update(|w, _| w.has_active_prompt()));
                     }
@@ -457,7 +455,7 @@ mod tests {
     }
 
     fn imported_marks(v: &Viewer, data: &str) -> Annotations {
-        // Seed the isolated profile with the unresolved geometry left by import.
+        // seed the isolated profile with the unresolved geometry left by import
         let key = &v.tab().info.as_ref().unwrap().fingerprint;
         let db =
             rusqlite::Connection::open(v.store.directory().join("annotations.sqlite3")).unwrap();
@@ -509,7 +507,7 @@ mod tests {
         });
         view.update_in(cx, |v, w, cx| {
             v.command("undo", w, cx);
-            // Inspect before another frame or worker event can repair the mark.
+            // inspect before another frame or worker event can repair the mark
             assert_underline(v);
         });
         if duplicate {
@@ -579,8 +577,7 @@ mod tests {
     ) {
         let (_dir, view, cx) = mount(cx);
         view.update_in(cx, |v, w, cx| {
-            // Page 24 hasn't been rendered. It has two imported marks
-            // on "Page 24", one touching the selection and one outside it.
+            // unseen page 24 has two imported marks and only one touches the selection
             let data = r#"{"drawings":[],"markup":[
                 {"page":1,"style":"underline","rects":[],
                  "legacy":{"startItem":0,"startOffset":0,"endItem":0,"endOffset":4}},
@@ -595,7 +592,7 @@ mod tests {
             v.sync(w, cx);
             assert!(!v.tab().text.contains_key(&12));
             assert!(!v.tab().text.contains_key(&24));
-            // A reversed drag, inclusive of the first four glyphs on page 24.
+            // a reversed drag, inclusive of the first four glyphs on page 24
             v.selection = Some(Selection {
                 start: (24, 3),
                 end: (1, 4),

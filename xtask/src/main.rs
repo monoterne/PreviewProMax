@@ -83,7 +83,7 @@ fn metadata() -> Result<Metadata> {
     Ok(serde_json::from_str(&json)?)
 }
 
-// Command-line Cargo overrides used to launch xtask need not reach this build.
+// command-line cargo overrides used to launch xtask need not reach this build
 fn build_viewer(notices: Option<&Path>) -> Result<PathBuf> {
     let mut cargo = Command::new("cargo");
     if OS == "windows"
@@ -144,7 +144,7 @@ fn dist(icon: Option<&OsStr>) -> Result<()> {
         .find(|p| p.name == APP)
         .context("Missing viewer package")?
         .version;
-    // Windows embeds notices during the build, before Cargo reports the executable.
+    // windows embeds notices during the build, before cargo reports the executable
     let stage = tempfile::tempdir()?;
     let staged = stage.path().join("THIRD-PARTY.txt.gz");
     notices::write(&staged, &meta)?;
@@ -185,7 +185,7 @@ fn windows(release: &Path, version: &str, binary: &Path, notices: &Path) -> Resu
     }
     fs::copy(notices, dir.join("THIRD-PARTY.txt.gz"))?;
     let installer = dir.join(format!("Preview_Pro_Max_{version}_{arch}-setup.exe"));
-    // Prefer the pinned NSIS supplied on PATH by the Windows build job.
+    // prefer the pinned nsis supplied on path by the windows build job
     let compiler = env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .map(|dir| dir.join("makensis.exe"))
         .chain(
@@ -221,7 +221,7 @@ fn test_native(path: Option<&Path>) -> Result<()> {
     let profile = tempfile::tempdir()?;
     let marker = profile.path().join("ui-passed");
     for test in ["--smoke-test", "--ui-test"] {
-        // Use the same app bundle as cargo run for an unpackaged Mac UI test.
+        // use the same app bundle as cargo run for an unpackaged mac ui test
         let mut cmd = if test == "--ui-test" && OS == "macos" && path.is_none() {
             let mut runner = Command::new("packaging/run-mac.sh");
             runner.arg(&binary);

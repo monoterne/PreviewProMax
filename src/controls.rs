@@ -64,7 +64,7 @@ impl Viewer {
     fn entered_page(&self, step: i8, cx: &App) -> usize {
         let input = self.number.read(cx);
         let value = input.content.trim().parse::<f64>().unwrap_or_default();
-        // Arrow keys step to the next integer. Enter and blur round to the nearest.
+        // arrows step to integers while enter and blur round to nearest
         let page = match step {
             1 => value.floor() + 1.,
             -1 => value.ceil() - 1.,
@@ -379,7 +379,7 @@ impl Viewer {
                 w.focus(self.tools_return_focus(), cx);
             }
             "undo" | "redo" => {
-                // Mouse-up must not commit a new edit after history changed.
+                // mouse-up must not commit a new edit after history changed
                 self.stroke = None;
                 let operation = if name == "undo" {
                     Operation::Undo
@@ -494,8 +494,7 @@ impl Viewer {
             }
             self.reveal_focused_link(w, cx);
             if self.popup.is_some() && !self.palette_focus.contains_focused(w, cx) {
-                // A deferred panel renders after the rest of the window. Resume
-                // the toolbar's order when leaving its last control.
+                // resume toolbar tab order after the deferred panel's last control
                 if !m.shift {
                     w.focus(self.tools_return_focus(), cx);
                     w.focus_next(cx);
@@ -544,7 +543,7 @@ impl Viewer {
             return;
         }
         if k == "enter" && number && !self.number.read(cx).composing() {
-            // Enter and Tab share the page field's blur handler.
+            // enter and tab share the page field's blur handler
             w.focus(&self.focus, cx);
             cx.notify();
             return;

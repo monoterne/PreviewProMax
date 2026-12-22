@@ -9,7 +9,7 @@ use std::ops::Range;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct RenderKey {
     pub page: usize,
-    /// Desired width after rotation, in physical pixels.
+    /// desired width after rotation, in physical pixels
     pub width: u32,
     pub rotation: u16,
     pub invert_images: bool,
@@ -21,18 +21,16 @@ pub struct Raster {
     pub key: RenderKey,
     pub width: u32,
     pub height: u32,
-    /// Two presentations of the same MuPDF draw, with identical glyph geometry.
-    /// Main pages use straight alpha for ink over the viewer's paper color.
+    /// both themes share glyph geometry and use straight alpha over viewer paper
     pub light: Vec<u8>,
-    /// Image-only pages can use the same straight-alpha pixels over either paper.
+    /// image-only pages can use the same straight-alpha pixels over either paper
     pub dark: Option<Vec<u8>>,
     pub text: Option<PageText>,
     pub links: Vec<Link>,
 }
 
 fn transform(bounds: Rect, key: RenderKey) -> Result<(Matrix, u32, u32)> {
-    // Match the web viewer's 8 MP ceiling. Cap either dimension separately
-    // for very tall plots and GPU texture limits. Apply caps before rounding.
+    // cap at 8 mp and enforce texture limits per dimension before rounding
     ensure!(
         key.rotation.is_multiple_of(90) && key.width > 0,
         "Invalid page request"
@@ -62,8 +60,7 @@ type Pixel = [u8; 4];
 const DARK_PAPER: Pixel = [40, 36, 35, 255];
 const CLEAR_INK: Pixel = [255, 255, 255, 0];
 
-// Most text pages are blank paper. Handle 64 bytes of white at a time
-// outside image bounds, where white cannot be part of a photo.
+// process white paper outside photos in 64-byte chunks
 fn paper_ink(light: &mut [Pixel], dark: &mut [Pixel], thumbnail: bool) {
     let (light, remaining_light) = light.as_chunks_mut::<16>();
     let (dark, remaining_dark) = dark.as_chunks_mut::<16>();
@@ -94,7 +91,7 @@ fn convert_pixels(
         if image[3] == 255 {
             continue;
         }
-        // Flat fills and repeated image samples often span a whole run.
+        // flat fills and repeated image samples often span a whole run
         let source = (*pixel, image);
         if let Some((key, light_pixel, dark_pixel)) = previous
             && source == key
@@ -122,17 +119,14 @@ fn page_ink(light: &mut Pixel, pixel: &mut Pixel, thumbnail: bool) {
         }
         return;
     }
-    // Separate neutral ink from white paper, including antialiased edges.
-    // GPUI can then put any solid fill behind the same glyphs without a
-    // new page render or a third texture.
+    // separate neutral ink and antialiasing from paper so fills need no extra render or texture
     if !thumbnail && pixel[0] == pixel[1] && pixel[1] == pixel[2] {
         let ink = 255 - pixel[0];
         *light = [0, 0, 0, ink];
         *pixel = [255, 255, 255, (f32::from(ink) * 1.15).round() as u8];
         return;
     }
-    // Remove the shared white component from colored edges too. Otherwise
-    // the original paper leaves a white outline around colored lettering.
+    // strip white from colored edges to prevent halos
     let [b, g, r, _] = *pixel;
     if !thumbnail {
         let paper = b.min(g).min(r);
@@ -141,8 +135,8 @@ fn page_ink(light: &mut Pixel, pixel: &mut Pixel, thumbnail: bool) {
         *light = [ink(b), ink(g), ink(r), alpha];
     }
 
-    // Invert, hue-rotate, brighten, then screen over #232428. Factor out
-    // the largest channel's coverage to retain the same color on dark paper.
+    // invert, rotate hue, brighten and screen over #232428, then factor out peak coverage for
+    // dark paper
     let coverage = inverted_ink([b, g, r].map(|v| 255 - v), 255);
     let alpha = if thumbnail {
         255.
@@ -167,7 +161,7 @@ fn inverted_ink(ink: [u8; 3], limit: u8) -> [f32; 3] {
 fn blend_image_edge(pixel: Pixel, image: Pixel, thumbnail: bool) -> Pixel {
     let coverage = image[3];
     let uncovered = 255 - coverage;
-    // Subtract the actual image contribution before inverting underlying ink.
+    // subtract the actual image contribution before inverting underlying ink
     let background =
         std::array::from_fn(|i| uncovered.saturating_sub(pixel[i].saturating_sub(image[i])));
     if !thumbnail && background.iter().all(|&v| v <= 1) {
@@ -205,8 +199,7 @@ fn painted_span(row: &[Pixel]) -> Option<Range<usize>> {
     Some(first..last + 1)
 }
 
-// GPUI supplies both paper colors, including behind thumbnails. Leave
-// opaque scans alone and convert translucent samples to straight alpha.
+// keep opaque scans intact and use straight alpha for translucent pixels over gpui paper
 fn image_pixels(pixels: &mut [Pixel], width: usize) {
     for row in (0..pixels.len()).step_by(width) {
         let line = &mut pixels[row..row + width];
@@ -224,9 +217,8 @@ fn image_pixels(pixels: &mut [Pixel], width: usize) {
     }
 }
 
-// GPUI filters straight RGB before applying alpha during a zoom. Extend
-// the image color one texel into transparent paper so white ink at zero
-// opacity cannot leak into a neighboring image sample.
+// extend color one texel into transparent paper to prevent white bleed when gpui filters rgb
+// before alpha
 fn extend_edges(pixels: &mut [Pixel], width: usize, row: usize, range: Range<usize>) {
     for x in range {
         let i = row + x;
@@ -254,8 +246,7 @@ fn extend_edges(pixels: &mut [Pixel], width: usize, row: usize, range: Range<usi
     }
 }
 
-// Stamps and logos can be far apart. Keep all blank rows and margins
-// on the text-only path, including the space between images.
+// use the text path for blank rows and margins even between distant images
 fn mixed_band(
     light: &mut [Pixel],
     dark: &mut [Pixel],
@@ -309,7 +300,7 @@ fn mixed_band(
 
 #[test]
 fn paper_separates_from_black_and_colored_edges_without_changing_photos() {
-    // BGRA pixels for half-covered black and red, solid red, and a photo.
+    // bgra pixels for half-covered black and red, solid red, and a photo
     let original = [
         [127, 127, 127, 255],
         [127, 127, 255, 255],
@@ -324,8 +315,7 @@ fn paper_separates_from_black_and_colored_edges_without_changing_photos() {
     assert_eq!(light[2..], original[2..]);
     assert_eq!(dark[3], original[3]);
 
-    // Compositing the transparent page over ordinary dark paper should still
-    // match the thumbnail, which has its paper baked in.
+    // dark paper compositing should match the opaque thumbnail
     let mut thumbnail = original;
     let mut opaque = original;
     convert_pixels(&mut opaque, &mut thumbnail, Some(&images), true);
@@ -355,8 +345,8 @@ pub(super) fn render(
         return Ok(None);
     }
 
-    // The worker exclusively owns MuPDF. Replay in bands for bounded scratch
-    // memory and cancellation points without sharing a raw fz_cookie pointer.
+    // replay in bands to bound scratch memory and cancel without sharing a raw cookie across
+    // threads
     let colorspace = Colorspace::device_bgr();
     let bytes = (width * height * 4) as usize;
     let mut light = Vec::with_capacity(bytes);
@@ -388,7 +378,7 @@ pub(super) fn render(
         let start = light.len();
         light.extend_from_slice(band.samples());
         if !matches!(content, Band::Images | Band::Opaque) {
-            // Allocate on the first band that differs and copy any shared prefix.
+            // allocate on the first band that differs and copy any shared prefix
             dark.get_or_insert_with(|| {
                 let mut pixels = Vec::with_capacity(bytes);
                 pixels.extend_from_slice(&light[..start]);

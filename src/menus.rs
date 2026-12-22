@@ -14,8 +14,7 @@ actions!(
     [About, Hide, HideOthers, Quit, Minimize, Zoom, Fullscreen]
 );
 
-// KeyBinding::new parses static, explicit modifiers. These are also used to
-// populate the native menu's displayed shortcut equivalents.
+// share explicit shortcut modifiers with native menus
 macro_rules! primary {
     ($key:literal) => {
         if cfg!(target_os = "macos") {
@@ -26,9 +25,7 @@ macro_rules! primary {
     };
 }
 
-// GPUI dispatches global bindings before KeyDownEvent and drops is_held.
-// Keep menu equivalents in the keymap, but activate this context only in
-// the viewer's key-down handler, where the repeat flag is still available.
+// keep menu shortcuts registered but activate them on key down before gpui loses repeat state
 const MENU: &str = "ViewerMenu";
 
 pub fn setup(cx: &mut App) {
@@ -147,7 +144,7 @@ pub fn bind(root: Stateful<Div>, cx: &mut Context<Viewer>) -> Stateful<Div> {
         .on_action(|_: &Zoom, window, _| window.zoom_window())
         .on_action(|_: &Fullscreen, window, _| window.toggle_fullscreen());
 
-    // TextInput consumes the editing actions first when it has focus.
+    // focused text fields consume editing actions first
     root.capture_key_down(cx.listener(shortcut))
         .capture_key_up(cx.listener(|viewer, event: &gpui::KeyUpEvent, _, _| {
             if let Some(keys) = &mut viewer.x11_keys {
@@ -190,7 +187,7 @@ mod tests {
     fn x11_repeats_navigation_and_typing_but_not_commands(cx: &mut TestAppContext) {
         let (_dir, view, cx) = mount(cx);
         view.update(cx, |v, _| v.x11_keys = Some(Default::default()));
-        // X11 sends two ordinary presses and one release for a held key.
+        // x11 sends two ordinary presses and one release for a held key
         let repeat = |cx: &mut VisualTestContext, key| {
             cx.simulate_keystrokes(key);
             cx.simulate_keystrokes(key);

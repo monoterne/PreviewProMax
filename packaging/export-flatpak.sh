@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Append one architecture to the signed stable channel in a distribution checkout.
+# add one architecture to the signed stable channel
 set -euo pipefail
 deb=${1:?Pass a Preview Pro Max deb}
 channel=${2:?Pass the Flatpak distribution checkout}
@@ -19,14 +19,14 @@ case "$(dpkg-deb -f "$deb" Architecture)" in
 esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-# Clients pin this public key when they add the remote.
+# clients pin this public key when they add the remote
 gpg --batch --export "$key" > "$work/public.gpg"
 test -s "$work/public.gpg"
 if [[ -e "$channel/release.gpg" ]]; then
   cmp "$channel/release.gpg" "$work/public.gpg"
 fi
 repo="$channel/repo"
-# Git omits the empty ref directories in a fresh distribution checkout.
+# restore empty ref directories omitted by git
 mkdir -p "$repo/refs/remotes" "$repo/refs/mirrors"
 ostree init --repo="$repo" --mode=archive-z2
 dpkg-deb -x "$deb" "$work/deb"
@@ -41,7 +41,7 @@ META
 install -Dm755 "$work/deb/usr/bin/preview-pro-max" "$app/files/bin/$id"
 desktop="$app/files/share/applications/$id.desktop"
 install -Dm644 "$work/deb/usr/share/applications/preview-pro-max.desktop" "$desktop"
-# GPUI uses FLATPAK_ID for the desktop identity. Forward files through the portal.
+# use the flatpak id for gpui and forward files through the portal
 sed -i -e "s/^Exec=preview-pro-max %F$/Exec=$id %F/" -e "s/^Icon=preview-pro-max$/Icon=$id/" \
   -e "s/^StartupWMClass=preview-pro-max$/StartupWMClass=$id/" "$desktop"
 for icon in "$work/deb"/usr/share/icons/hicolor/*/apps/preview-pro-max.png; do

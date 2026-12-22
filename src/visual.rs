@@ -1,6 +1,5 @@
-//! Run on a Metal-capable Mac with `cargo test --features visual --bin preview-pro-max visual::`.
-//! GPUI renders the actual viewer into textures. No user windows, profile, or
-//! documents participate. Native title bar buttons are drawn by macOS separately.
+//! run on a metal mac with `cargo test --features visual --bin preview-pro-max visual::` using
+//! isolated viewer textures without native title bar buttons
 #![cfg(target_os = "macos")]
 
 use crate::{
@@ -131,7 +130,7 @@ impl Capture {
                     && !tab.wanted.is_empty()
                     && tab.wanted.iter().all(|key| tab.rasters.contains_key(key)))
         })?;
-        // A drop or password prompt is captured on entry over the settled welcome screen.
+        // a drop or password prompt is captured on entry over the settled welcome screen
         let image = if matches!(name, "drop" | "password") {
             self.app.capture_screenshot(self.window.into())?
         } else {
@@ -169,7 +168,7 @@ impl Capture {
         let image = self.capture("pages")?;
         let toolbar = if self.width <= 800 { 94. } else { 48. };
         let top = toolbar + 37.;
-        // A single tab stays compact even on a wide window and a Retina display.
+        // a single tab stays compact even on a wide window and a retina display
         let palette = Theme::new(self.dark);
         assert_eq!(self.pixel(&image, [50., toolbar + 10.]), palette.panel);
         assert_eq!(self.pixel(&image, [225., toolbar + 10.]), palette.viewer);
@@ -178,8 +177,7 @@ impl Capture {
             self.pixel(&image, [4., top + 55.]),
             Theme::new(self.dark).subtle
         );
-        // The middle of the active sidebar button must contain an SVG
-        // stroke. A tinted circular background alone used to pass this test.
+        // require a central svg stroke because the tinted background alone can pass
         let fill = Theme::new(self.dark).soft;
         let x0 = if self.width <= 960 { 92 } else { 96 };
         assert_eq!(self.pixel(&image, [(x0 + 5) as f32, 24.]), fill);
@@ -225,7 +223,7 @@ impl Capture {
         self.capture("tools")?;
         self.command("red")?;
         let selected = self.capture("swatches")?;
-        // The palette ends directly below the drawing button.
+        // the palette ends directly below the drawing button
         let red = crate::annotations::COLORS[0];
         let right = (0..self.width)
             .rev()
@@ -435,13 +433,13 @@ fn tabs_resize_from_their_current_edges_on_open_and_close() -> Result<()> {
         let mut capture = Capture::open(dir.path(), width, 1, dark)?;
         capture.wait(|v| v.tab().image(1, true).is_some())?;
         let animate = capture.app.update(|cx| crate::chrome::motion_enabled(cx));
-        // Fill the strip beyond the width cap before exercising shrink and grow.
+        // fill the strip beyond the width cap before exercising shrink and grow
         for _ in 1..count {
             capture.command("newTab")?;
         }
         capture.frame(0)?;
         let filled = capture.frame(220)?;
-        // Scan the top of the first tab, above the title and close button.
+        // scan the top of the first tab, above the title and close button
         let edge = |image: &RgbaImage| {
             let fill = image[(60, 57)];
             (61..width).find(|&x| image[(x, 57)] != fill).unwrap()
@@ -489,8 +487,7 @@ fn filling_a_blank_tab_mid_resize_keeps_its_moving_edge() -> Result<()> {
         .window
         .update(&mut capture.app, |v, w, cx| v.close_tab(0, w, cx))?;
     capture.frame(0)?;
-    // The title and close button sit below this scan line. The selected
-    // tab is the rightmost solid fill; a fading gap remains on the left.
+    // scan above the labels for the rightmost solid tab fill beside the fading gap
     let edge = |image: &RgbaImage| {
         let fill = image[(180, 57)];
         (0..180).rev().find(|&x| image[(x, 57)] != fill).unwrap()
@@ -532,14 +529,13 @@ fn closing_the_middle_tab_moves_the_hit_target_with_its_neighbor() -> Result<()>
     })?;
     capture.frame(0)?;
     capture.frame(220)?;
-    capture.click(402., 66.)?; // Close the middle tab.
+    capture.click(402., 66.)?; // close the middle tab
     capture.frame(0)?;
     capture.window.update(&mut capture.app, |v, _, _| {
         assert_eq!(v.tabs.len(), 2);
         assert_eq!(v.tabs[1].id, last);
     })?;
-    // The disappearing background can't react to a click. Once the last
-    // tab reaches the same spot, it should already accept clicks.
+    // ignore clicks on the fading background but accept them when the last tab reaches it
     if capture.app.update(|cx| crate::chrome::motion_enabled(cx)) {
         capture.click(360., 66.)?;
         assert_eq!(
@@ -600,7 +596,7 @@ fn switching_tabs_paints_cached_pages_and_animates_the_selection() -> Result<()>
     assert!(pixels_match(&restored, &middle));
     assert!(pixels_match(&restored, &settled));
     let animate = capture.app.update(|cx| crate::chrome::motion_enabled(cx));
-    // Both the outgoing and incoming tab fills change behind their stationary labels.
+    // both the outgoing and incoming tab fills change behind their stationary labels
     for x in [100, 520] {
         let fill = |image: &RgbaImage| image[(x, 132)];
         assert_eq!(fill(&restored) != fill(&middle), animate);
@@ -651,7 +647,7 @@ fn sidebar_selection_slides_and_can_reverse_in_place() -> Result<()> {
         capture.wait(|v| v.tab().image(1, true).is_some())?;
         let animate = capture.app.update(|cx| crate::chrome::motion_enabled(cx));
         let y = if width <= 800 { 152 } else { 106 };
-        // Sample the top of the pill above all three labels.
+        // sample the top of the pill above all three labels
         let [_, r, g, b] = Theme::new(dark).panel.to_be_bytes();
         let pill = |image: &RgbaImage| {
             (14..200)
@@ -714,7 +710,7 @@ fn toolbar_button_responds_to_hover_and_click_without_delaying_the_action() -> R
     capture.app.update(|cx| cx.set_reduce_motion(true));
     capture.click(112., 24.)?;
     let reduced = capture.frame(0)?;
-    // The tooltip appears after 500 ms of total pointer dwell.
+    // the tooltip appears after 500 ms of total pointer dwell
     assert!(!changed(&reduced, &capture.frame(150)?));
     Ok(())
 }
@@ -769,7 +765,7 @@ fn sidebar_jump_keeps_the_last_frame_until_the_destination_is_ready() -> Result<
             v.tab().engine.as_ref().unwrap().pause(true);
             v.side as u32
         })?;
-        // Force two uncached jumps before the worker can return either page.
+        // force two uncached jumps before the worker can return either page
         for page in [18, 24] {
             capture
                 .window
@@ -831,7 +827,7 @@ fn theme_switch() -> Result<()> {
     capture.wait(ready)?;
     let center = capture.page_point(2, [0.5, 0.5])?;
     let paper = capture.page_point(2, [0.7, 0.5])?;
-    // Locate the fixture's red square inside page two's thumbnail.
+    // locate the fixture's red square inside page two's thumbnail
     let initial = capture.app.capture_screenshot(capture.window.into())?;
     let thumb_y = (180..760)
         .find(|&y| capture.pixel(&initial, [112., y as f32]) == 0xff0000)
@@ -847,7 +843,7 @@ fn theme_switch() -> Result<()> {
         } else {
             capture.command("darkMode")?;
         }
-        // Inspect exactly one draw, without letting the PDF worker catch up.
+        // inspect exactly one draw, without letting the pdf worker catch up
         capture
             .app
             .update_window(capture.window.into(), |_, w, cx| w.draw(cx).clear(cx))?;
@@ -876,9 +872,9 @@ fn theme_switch() -> Result<()> {
     Ok(())
 }
 
-/// Synchronous, simulated scrolling on the real scene and Metal renderer.
-/// Set PPM_BENCH_PDF to a synthetic document, optionally PPM_BENCH_THEME=dark.
-/// cargo test --release --features visual --bin preview-pro-max visual::scroll -- --ignored --nocapture
+/// benchmark metal scrolling on synthetic pdfs with an optional dark theme
+/// cargo test --release --features visual --bin preview-pro-max visual::scroll -- --ignored
+/// --nocapture
 #[test]
 #[ignore = "manual scrolling and raster retention measurement"]
 fn scroll() -> Result<()> {
@@ -891,8 +887,7 @@ fn scroll() -> Result<()> {
     }
     let dark = std::env::var("PPM_BENCH_THEME").as_deref() == Ok("dark");
 
-    // Include isolated profile, window and renderer setup, document open and
-    // the first GPU readback. Exclude fixture generation and PNG encoding.
+    // time setup through first gpu readback without fixture generation or png encoding
     let start = Instant::now();
     let mut capture = Capture::open(dir.path(), 1080, 1, dark)?;
     let ready = |view: &Viewer| {
@@ -926,8 +921,7 @@ fn scroll() -> Result<()> {
             break;
         }
 
-        // Rebuild the scene until the page and its current thumbnail are
-        // present. Readback synchronizes GPU completion, unlike draw() alone.
+        // redraw until page and thumbnail appear and use readback to wait for gpu completion
         capture.wait(ready)?;
         let frame = capture.app.capture_screenshot(capture.window.into())?;
         frames.push(start.elapsed().as_secs_f64() * 1000.);
@@ -1002,7 +996,7 @@ fn truncated_tab_tooltip() -> Result<()> {
     capture.app.run_until_parked();
     capture.app.advance_clock(Duration::from_secs(1));
     let after = capture.capture("tab-title")?;
-    // Beyond the tab itself, require enough width for both the filename and shortcuts.
+    // reserve room for the tab, filename and shortcuts
     let changed = (118..151)
         .flat_map(|y| (360..620).map(move |x| (x, y)))
         .filter(|&(x, y)| before.get_pixel(x, y) != after.get_pixel(x, y))

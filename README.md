@@ -51,8 +51,8 @@ On Windows, install **Desktop development with C++** in Visual Studio Installer,
 
 ```sh
 cargo run --locked           # launch the viewer
-cargo xtask dist             # package for this OS
-cargo xtask dist legacy      # macOS 15 icon even on macOS 26+
+cargo xtask dist             # package for the host os
+cargo xtask dist legacy      # use the macos 15 icon even on macos 26+
 ```
 
 Downloads appear in `target/release/bundle/`. macOS 26+ builds use the adaptive icon by default. The [publishing guide](packaging/README.md) covers release sources and package channels.
@@ -76,7 +76,7 @@ To preview the classic AppKit toolbar on a newer Mac with the macOS 15.2 SDK ins
 ```sh
 cargo check --locked --workspace --all-targets
 cargo test --locked --workspace
-cargo xtask test-native      # builds and tests the release on a graphical desktop
+cargo xtask test-native      # build and test the release on a graphical desktop
 ```
 
 ## Keyboard shortcuts

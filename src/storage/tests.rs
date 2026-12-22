@@ -185,7 +185,7 @@ fn scales_only_tauri_desktop_frames_once_including_recent_and_last() -> Result<(
     );
     fs::write(old.join("sessions.json"), &snapshot)?;
     let native = old.join("native");
-    // Interruption after import must not lose the source units.
+    // interruption after import must not lose the source units
     drop(Storage::load(native.clone(), Some(old), None)?);
     let store = Storage::load(native.clone(), Some(old), None)?;
     store.migrate_frames(|frame| frame.logical(2.))?;
@@ -343,7 +343,7 @@ fn imports_only_active_webview2_keys() -> Result<()> {
     let root = dir.path();
     let local = root.join("EBWebView/Default/Local Storage/leveldb");
     fs::create_dir_all(&local)?;
-    // Single synthetic LevelDB FULL record with a precomputed masked CRC32C.
+    // synthetic full leveldb record with precomputed masked crc32c
     let mut log = 0xc47b96e2u32.to_le_bytes().to_vec();
     log.extend([188, 0, 1]);
     log.extend(18u64.to_le_bytes());
@@ -526,7 +526,7 @@ fn inaccessible_legacy_folder_keeps_import_pending_until_access_returns() -> Res
     let readable = path.try_exists().is_ok();
     let result = load();
     fs::set_permissions(&local, fs::Permissions::from_mode(0o700))?;
-    // Privileged test runners can read even a mode-000 directory.
+    // privileged test runners can read even a mode-000 directory
     if !readable {
         assert!(result?.import_pending());
     }

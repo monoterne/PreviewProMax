@@ -1,5 +1,4 @@
-//! Composite highlights, PDF ink and drawings in page space. Rotation applies
-//! to geometry only. Stroke widths remain in logical display pixels.
+//! rotate page geometry but keep highlight and drawing stroke widths in logical pixels
 use crate::{
     annotations::{Annotations, COLORS, Drawing, Shape, Style, highlight_color},
     layout::rotate,
@@ -150,7 +149,7 @@ impl PageContent<'_> {
             hits,
             selected,
         } = self;
-        // Hold only this page's geometry and shared textures for the paint callback.
+        // hold only this page's geometry and shared textures for the paint callback
         let image = image.clone();
         let mut fills = Vec::new();
         let mut lines = Vec::new();
@@ -210,11 +209,8 @@ impl PageContent<'_> {
                         eprintln!("Unable to paint PDF image: {error}");
                     }
                 };
-                // Paint the background before the ink. Where the fill needs a
-                // different ink color, clip the other presentation of the same
-                // raster to the line, keeping its subpixel alignment unchanged.
-                // Allow a physical pixel for ascenders and overhanging glyphs
-                // that reach the very edge of MuPDF's character boxes.
+                // paint fill first and clip alternate ink to each line without shifting pixels,
+                // allowing one pixel for glyph overhang
                 let inset = px(1. / window.scale_factor());
                 let background = |rect| paper.rect(rect).dilate(inset);
                 let split = fills

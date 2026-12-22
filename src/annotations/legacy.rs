@@ -28,7 +28,7 @@ fn drawing(value: Value) -> Option<Drawing> {
     if !drawing.valid() || !matches!(old.rotation, 0 | 90 | 180 | 270) {
         return None;
     }
-    // SVG points were saved in the rotation in effect during the stroke.
+    // svg points use the rotation at draw time
     for p in &mut drawing.points {
         for _ in 0..old.rotation / 90 {
             *p = [p[1], 1. - p[0]];
@@ -43,7 +43,7 @@ fn markup(value: Value) -> Option<Markup> {
         "highlight" => Style::Highlight(palette(value["color"].as_str()?)?),
         "underline" => Style::Underline,
         "strike" => Style::Strike,
-        // The first four highlighter swatches predate the drawing palette.
+        // the first four highlighter swatches predate the drawing palette
         "yellow" => Style::Highlight(0xffdd3d),
         "green" => Style::Highlight(0x6ed78f),
         "blue" => Style::Highlight(0x69b4ff),

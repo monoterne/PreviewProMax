@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Only wrap the viewer. Cargo also uses the runner for tests and tools.
+# wrap only the viewer because cargo also runs tests and tools
 set -euo pipefail
 [[ ${1##*/} == preview-pro-max ]] || exec "$@"
 
@@ -10,5 +10,5 @@ shift
   id=$(cargo pkgid --locked -p preview-pro-max)
   bash packaging/mac.sh "$profile" "${id##*[@#]}" --dev
 )
-# Keep the caller's working directory for relative PDF paths.
+# keep the caller's working directory for relative pdf paths
 exec "$profile/bundle/mac-dev/Preview Pro Max.app/Contents/MacOS/preview-pro-max" "$@"

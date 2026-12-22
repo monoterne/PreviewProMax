@@ -16,7 +16,7 @@ const TABS: [&str; 3] = ["pages", "find", "contents"];
 const PAGES_TOP: f32 = 87.;
 const RESULTS_TOP: f32 = 158.;
 const OUTLINE_TOP: f32 = 48.;
-// Card padding, border, page number and spacing below the thumbnail.
+// card padding, border, page number and spacing below the thumbnail
 const CARD_EXTRA: f32 = 43.;
 const CARD_GAP: f32 = 8.;
 
@@ -38,8 +38,7 @@ fn bottom(rows: &[Row]) -> f32 {
     rows.last().map_or(0., |r| r.y + r.h)
 }
 
-// Page sizes are fixed for the lifetime of an open document. Opposite
-// rotations share a layout, so turning a page just swaps the active index.
+// fixed page sizes let opposite rotations share a layout index
 #[derive(Default)]
 pub struct ThumbnailRows([Vec<Row>; 2]);
 
@@ -64,8 +63,7 @@ fn page_rows(tab: &Tab) -> &[Row] {
     &tab.thumbnail_rows.0[usize::from(!tab.state.rotation.is_multiple_of(180))]
 }
 
-// Painting and prefetching share the same clamp after a rotation or restore.
-// Only compute image sizes for the visible cards plus the prefetch margin.
+// share scroll limits after rotation or restore and size only visible and prefetched cards
 fn page_cards(
     tab: &Tab,
     height: f32,
@@ -100,8 +98,7 @@ pub fn thumbnails(tab: &Tab, height: f32) -> Vec<(usize, f32)> {
         .collect()
 }
 
-// Index both line-wrap thresholds when a search finishes, including the
-// narrower sidebar. Accumulate in integers so very long lists don't drift.
+// index both sidebar wrap widths after search and sum integer heights to avoid drift
 #[derive(Default)]
 pub struct HitRows {
     rows: [Vec<Row>; 2],
@@ -143,8 +140,7 @@ fn hit_rows(tab: &Tab) -> &[Row] {
     &tab.hit_rows.rows[usize::from(results_width(tab) <= 200.)]
 }
 
-// Remap the first visible snippet when the sidebar changes width. A manual
-// scroll away from the selection must survive the change, too.
+// preserve the first visible snippet across width changes even after manual scrolling
 pub(crate) fn resize_results(tab: &mut Tab, width: f32, height: f32) {
     if tab.hits.is_empty() {
         tab.state.results_view = None;
@@ -201,8 +197,7 @@ pub fn reveal(tab: &mut Tab, height: f32) {
     };
     if let Some(&Row { y, h }) = row {
         if active == "find" {
-            // Until Find renders again the rows still wrap at the old width,
-            // but this scroll uses the new height.
+            // rows keep their old wrapping until redraw but scrolling uses the new height
             resize_results(tab, results_width(tab), height);
         }
         let view = height - offset(tab);
@@ -239,8 +234,7 @@ fn scroll_top(tab: &mut Tab) -> &mut f32 {
     }
 }
 
-// One focus handle travels with the destination button, even when it didn't
-// exist in the previous frame. Only the visible buttons have GPUI elements.
+// move one focus handle to the destination even when virtualization just created the button
 struct Navigation {
     focus: FocusHandle,
     index: usize,
@@ -296,7 +290,7 @@ fn row_action(
         let Some(row) = rows.get(index) else { return };
         let last = rows.len() - 1;
         let next = match key {
-            // At either end, let the window continue its normal Tab order.
+            // resume window tab order at either end
             "tab" if (m.shift && index == 0) || (!m.shift && index == last) => return,
             "home" => 0,
             "end" => last,
@@ -357,7 +351,7 @@ fn scroll_area(
         .overflow_hidden()
         .children(rows)
         .on_key_down(|e, _, cx| {
-            // Space activates the focused button on key-up. Don't scroll the PDF too.
+            // space activates on release without scrolling the pdf
             if e.keystroke.key == "space" {
                 cx.stop_propagation();
             }
@@ -835,7 +829,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = panel(self.tab());
-        // A restored search has a scroll position before it has any rows.
+        // a restored search has a scroll position before it has any rows
         if active == "find" && !self.tab().searching {
             resize_results(self.tab_mut(), width, height);
         }
@@ -856,8 +850,7 @@ impl Viewer {
             .rounded(cx.theme().radius_lg)
             .bg(rgb(theme.hover))
             .when(theme.motion, |tabs| {
-                // Only the background moves. The labels, focus ring and
-                // pointer targets stay at the three fixed segment positions.
+                // animate only the background so labels, focus and hit targets stay fixed
                 let index = TABS.iter().position(|&name| name == active).unwrap();
                 let inner = width - 1. - 2. * (12. + 4.);
                 let step = (inner + 4.) / TABS.len() as f32;
@@ -876,7 +869,7 @@ impl Viewer {
             })
             .children(TABS.into_iter().enumerate().map(|(i, name)| {
                 let current = name == active;
-                // The selected tab keeps the same focus handle across arrow-key changes.
+                // the selected tab keeps the same focus handle across arrow-key changes
                 let id = if current { "sidebar-active" } else { name };
                 Button::new(id)
                     .ghost()
@@ -1196,7 +1189,8 @@ mod tests {
     }
 
     fn activate(cx: &mut gpui::VisualTestContext, key: &'static str) {
-        // GPUI buttons click on release. simulate_keystrokes only sends key down.
+        // send key release explicitly because simulated presses omit it and gpui clicks on
+        // release
         cx.simulate_keystrokes(key);
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse(key).unwrap(),
@@ -1223,7 +1217,7 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        // From the canvas, move back over the thumbnail list to the tab strip.
+        // from the canvas, move back over the thumbnail list to the tab strip
         cx.simulate_keystrokes("shift-tab home shift-tab");
         for (key, panel) in [
             ("right", "find"),

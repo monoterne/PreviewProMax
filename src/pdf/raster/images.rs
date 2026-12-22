@@ -7,15 +7,15 @@ use std::{cell::RefCell, num::NonZeroI32, rc::Rc};
 
 pub(super) enum Band {
     Ink,
-    // Preserve the actual alpha of an image-only band over either paper.
+    // preserve the actual alpha of an image-only band over either paper
     Images,
-    // The full page draw includes ink, but photos cover the whole background.
+    // the full page draw includes ink, but photos cover the whole background
     Opaque,
     Mixed(Pixmap),
 }
 
-// A dry replay distinguishes scans and text from mixed bands. Only mixed
-// bands need a second surface to isolate the premultiplied image colors.
+// use dry replay to allocate a second surface only for mixed bands needing isolated image
+// colors
 #[derive(Default)]
 struct Images {
     draw: Option<Device>,
@@ -24,8 +24,8 @@ struct Images {
     tile_depth: usize,
     ink: bool,
     mask_depth: usize,
-    // A clip or translucent group can expose the true color at any edge.
-    // After either, use the source images for the rest of the band.
+    // clips and translucent groups can reveal edges, so use source images for the rest of the
+    // band
     proxy: Option<Image>,
 }
 
@@ -42,7 +42,8 @@ impl Images {
         Ok(images)
     }
 
-    // Native callbacks cannot return errors. Report the first one after replay.
+    // report the first callback error after replay because native callbacks cannot return
+    // errors
     fn paint(&mut self, f: impl FnOnce(&Device) -> Result<(), mupdf::Error>) {
         if let Some(draw) = &self.draw
             && self.error.is_none()
@@ -51,7 +52,7 @@ impl Images {
         }
     }
 
-    // Paint vector marks only when they define the shape of a soft mask.
+    // paint vector marks only when they define the shape of a soft mask
     fn mark(&mut self, f: impl FnOnce(&Device) -> Result<(), mupdf::Error>) {
         if self.mask_depth > 0 {
             self.paint(f);
@@ -68,7 +69,7 @@ impl NativeDevice for Images {
         }
         let Some(draw) = &self.draw else {
             if self.mask_depth == 0 {
-                // A tiling pattern repeats outside its source image's bounds.
+                // a tiling pattern repeats outside its source image's bounds
                 let rect = Rect::new(0., 0., 1., 1.).transform(&matrix);
                 self.area = if self.tile_depth > 0 {
                     IRect::INF
@@ -78,8 +79,7 @@ impl NativeDevice for Images {
             }
             return;
         };
-        // An opaque photo only needs to mark its footprint. Keep MuPDF's
-        // grid fitting without decoding the photo twice.
+        // mark opaque photo bounds with mupdf grid fitting to avoid decoding twice
         if self.error.is_none() {
             let source = self
                 .proxy
@@ -234,7 +234,7 @@ impl NativeDevice for Images {
         _: Option<NonZeroI32>,
     ) -> Option<NonZeroI32> {
         self.tile_depth += 1;
-        // Omit cache IDs so the mask never shares tiles with the color draw.
+        // omit cache ids so the mask never shares tiles with the color draw
         self.paint(|d| {
             d.begin_tile(area, view, x_step, y_step, &ctm, None, None)
                 .map(|_| ())

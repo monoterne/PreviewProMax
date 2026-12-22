@@ -33,8 +33,7 @@ impl Rect {
     }
 }
 
-// The web viewer tracks the page one third of the way down the viewport.
-// Keep links and Find aligned with that same point during the next scroll.
+// align links and search jumps with the page tracker one third down the viewport
 const ACTIVE_PAGE_OFFSET: f32 = 0.32;
 
 #[derive(Clone, Copy)]
@@ -44,8 +43,7 @@ pub struct ZoomAnchor {
     screen: [f32; 2],
 }
 
-// Keep the PDF coordinates of the last jump through a change in fit width.
-// The selected Find index survives other navigation and cannot serve this role.
+// preserve the last jump across fit changes because the search index survives other jumps
 #[derive(Clone, Copy)]
 enum Destination {
     Page(Option<[f32; 2]>),
@@ -83,8 +81,7 @@ impl Layout {
             .partition_point(|p| p.y < t.top + self.viewport[1]);
         start + 1..end + 1
     }
-    // A single horizontal scrollbar spans the widest page. Map its travel
-    // to each page's own overflow so both edges remain reachable at any width.
+    // map the widest scrollbar to each page's overflow so both edges stay reachable
     fn pan_scale(&self, p: Rect) -> f32 {
         if p.w <= self.viewport[0] {
             0.
@@ -135,8 +132,8 @@ impl Layout {
         if (t.left, t.top) == before || self.pages.is_empty() {
             return ScrollChange::None;
         }
-        // A foldout elsewhere can move the scrollbar without moving any
-        // visible page. Only scrolling the content cancels queued navigation.
+        // cancel navigation only on content movement because offscreen foldouts can move the
+        // scrollbar
         if t.top == before.1 {
             let overflows = |n: usize| self.pages[n - 1].w > self.viewport[0];
             if !self.visible(t).any(overflows) {
@@ -210,7 +207,7 @@ impl Layout {
             |[l, top, r, b]: [f32; 4]| [[l, top], [r, b]].map(|at| p.at(rotate(at, t.rotation)));
         let [mut a, mut b] = corners(bounds);
         let [width, height] = self.viewport;
-        // A very long match may span several screens. Show its first line.
+        // show the first line of long matches
         if (b[0] - a[0]).abs() > width || (b[1] - a[1]).abs() > height {
             [a, b] = corners(first);
         }
@@ -240,8 +237,7 @@ impl Layout {
         })
     }
 
-    /// Keep a PDF point at its original screen position, even when a temporary
-    /// loss of scroll range during a pinch prevented doing so in the last frame.
+    /// keep the pinch anchor fixed across temporary scroll limits
     pub fn update(
         &mut self,
         sizes: &[[f32; 2]],
@@ -250,7 +246,7 @@ impl Layout {
         window_width: f32,
         anchor: Option<ZoomAnchor>,
     ) {
-        // A 960 px and a 984 px window can both have a 760 px document viewport.
+        // both window widths can yield a 760 px viewport
         let margin = if window_width <= 960. { 48. } else { 64. };
         let saved_zoom = t.zoom;
         if t.fit {
@@ -280,8 +276,7 @@ impl Layout {
             let [width, height] = oriented(size, t.rotation);
             let [w, h] = [width, height].map(|d| (d * t.zoom).max(1.));
             if rescaled && i < saved {
-                // Only page content scales. Rebuild the old page origin with
-                // its fixed gaps and preserve the offset inside the saved page.
+                // scale page content with fixed gaps and preserve the saved page offset
                 let old_h = (height * saved_zoom).max(1.);
                 if i + 1 == saved {
                     t.top = y - 24. + (t.top + 24. - old_y) * (h / old_h);
@@ -326,8 +321,8 @@ impl Layout {
         }
         self.clamp_offsets(t);
         self.follow_scroll(t);
-        // Restore and fit-width changes should keep the selected page in view.
-        // Only a deliberate zoom around another point may move away from it.
+        // keep the selected page visible on restore and fit changes unless zoom targets another
+        // point
         if anchor.is_none() {
             if self.visible(t).contains(&saved) {
                 t.page = saved;
@@ -465,7 +460,7 @@ mod tests {
             assert!(restored.visible(&tab).contains(&12));
             assert!((restored.page(12, &tab).relative([0., 24.])[1] - position).abs() < 0.001);
         }
-        // A stale position from a replaced file cannot override its saved page.
+        // a stale position from a replaced file cannot override its saved page
         tab.top = 10.;
         let mut restored = Layout::default();
         restored.update(&pages, &mut tab, [1096., 580.], 1320., None);
@@ -486,8 +481,7 @@ mod tests {
         layout.scroll(&mut tab, 36., 0.);
         layout.scroll(&mut tab, 0., 50.);
         assert_eq!((tab.page, tab.left, tab.top), before);
-        // A landscape page elsewhere in the PDF adds horizontal travel
-        // even though the destination page fits and stays centered.
+        // a wider page allows horizontal scrolling while the destination stays centered
         pages[2] = [792., 612.];
         layout = Layout::default();
         layout.update(&pages, &mut tab, [560., 765.], 760., None);

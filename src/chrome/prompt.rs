@@ -1,5 +1,5 @@
-// GPUI's X11 and Wayland fallback has mouse-only buttons. Keep the platform
-// dialogs on macOS and Windows, and use GPUI's focus restoration on Linux.
+// use native dialogs on macos and windows and restore focus on linux where fallback buttons
+// require a mouse
 use super::*;
 
 pub(crate) fn setup(cx: &mut App) {
@@ -47,8 +47,7 @@ impl Render for Prompt {
                 .when(i == 0 && !action.is_cancel(), |el| el.primary())
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(PromptResponse(i))))
                 .capture_key_down(cx.listener(move |p, e: &KeyDownEvent, w, cx| {
-                    // GPUI clicks on key-up. Ignore repeats before they can
-                    // arm a button on a newly opened prompt.
+                    // ignore repeats so key release cannot activate a new prompt
                     if e.is_held {
                         cx.stop_propagation();
                         return;

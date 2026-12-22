@@ -1,10 +1,10 @@
-# Check that the installed launcher matches the app ID sent to a Wayland compositor.
+# match the installed launcher to the wayland app id
 set -euo pipefail
 work=$(mktemp -d)
 cleanup() {
   jobs -pr | xargs -r kill 2>/dev/null || true
-  # dbus-run-session outlives this script. Detach just its document
-  # portal in our private runtime directory before deleting the profile.
+  # detach only the private document portal before cleanup because the session bus outlives this
+  # script
   local doc="$work/runtime/doc"
   if [[ -d "$doc" ]] && mountpoint -q "$doc"; then
     local helper=fusermount3
@@ -18,8 +18,7 @@ export XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" XDG_CACHE_HOME=
 export XDG_RUNTIME_DIR="$work/runtime" WAYLAND_DISPLAY=preview-wayland PPM_PROFILE_DIR="$work/profile"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 
-# The headless backend has no wl_seat. Give Weston a virtual input seat
-# on Xvfb, then restrict the viewer itself to the Wayland socket.
+# run weston on xvfb for a virtual input seat and restrict the viewer to wayland
 weston --backend=x11-backend.so --renderer=pixman --shell=kiosk-shell.so --socket="$WAYLAND_DISPLAY" --idle-time=0 >"$work/weston.log" 2>&1 &
 for ((attempt=0; attempt<100; attempt++)); do
   if [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then break; fi

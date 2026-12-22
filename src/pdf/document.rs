@@ -11,11 +11,11 @@ use url::Url;
 
 #[derive(Clone, Debug)]
 pub struct Info {
-    /// The original PDF trailer ID, or the SHA-256 of the entire file.
+    /// original pdf trailer id or full-file sha-256
     pub fingerprint: String,
-    /// PDF.js' prefix hash is useful for finding old saves, never for new edits.
+    /// use the prefix hash only to locate legacy saves
     pub legacy_fingerprint: Option<String>,
-    /// MuPDF page space includes the document's own /Rotate and CropBox.
+    /// mupdf page space includes intrinsic rotation and cropping
     pub pages: Vec<[f32; 2]>,
     pub outline: Vec<Outline>,
     pub outline_error: bool,
@@ -72,7 +72,7 @@ fn fingerprint(
 }
 
 fn file_fingerprints(mut file: impl Read, closed: impl Fn() -> bool) -> Result<(String, String)> {
-    // Hash the original bytes before adding the padding PDF.js used for short files.
+    // hash original bytes before applying legacy padding to short files
     let mut prefix = Vec::with_capacity(1024);
     file.by_ref().take(1024).read_to_end(&mut prefix)?;
     let mut digest = Sha256::new();
@@ -134,8 +134,7 @@ fn outlines(
     parent: Option<PdfObject>,
     pages: &[[f32; 2]],
 ) -> Vec<Outline> {
-    // MuPDF resolves the title, URI and named destinations. Its safe Outline
-    // wrapper omits the expanded state, which is the sign of the PDF Count.
+    // read expansion from the sign of the outline count because mupdf's wrapper omits it
     let mut current = parent.and_then(|root| entry(&root, "First"));
     items
         .into_iter()
@@ -173,7 +172,7 @@ fn destination(dest: LinkDestination, pages: &[[f32; 2]]) -> Option<(usize, Opti
         FitH { top } | FitBH { top } => (None, top),
         FitV { left } | FitBV { left } => (left, None),
         XYZ { left, top, .. } => (left, top),
-        // In Fitz coordinates y increases downward.
+        // in fitz coordinates y increases downward
         FitR {
             left, bottom, top, ..
         } => (Some(left), Some(bottom.min(top))),
@@ -188,7 +187,7 @@ fn destination(dest: LinkDestination, pages: &[[f32; 2]]) -> Option<(usize, Opti
 }
 
 pub(super) fn external(uri: &str) -> Option<String> {
-    // Only the absolute URL schemes recognized by the previous viewer.
+    // only the absolute url schemes recognized by the previous viewer
     let url = Url::parse(uri).ok()?;
     matches!(url.scheme(), "http" | "https" | "ftp" | "mailto" | "tel").then(|| url.into())
 }

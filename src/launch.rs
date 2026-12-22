@@ -1,5 +1,4 @@
-//! Route launch requests to one viewer per profile. Finder supplies file URLs
-//! through AppKit. Linux and Windows launch a new process for every request.
+//! route launches to one viewer per profile via appkit urls or separate processes
 #[cfg(target_os = "macos")]
 use crate::open_in_front as forward;
 use crate::storage::Storage;
@@ -17,7 +16,7 @@ pub fn run(mut paths: Vec<PathBuf>, test: Option<PathBuf>) -> Result<()> {
     let instance = instance::open(&root, send.clone())?;
     let store = match &instance {
         Some(_) => Some(Storage::open()?),
-        // Finder delivers files through AppKit while the second copy starts.
+        // finder delivers files through appkit while the second copy starts
         None if cfg!(target_os = "macos") && paths.is_empty() => None,
         None => return instance::post(&root, paths),
     };
@@ -25,7 +24,7 @@ pub fn run(mut paths: Vec<PathBuf>, test: Option<PathBuf>) -> Result<()> {
     let app = gpui::application();
     #[cfg(target_os = "macos")]
     let app = if store.is_none() {
-        // Collect the startup event without showing a second Dock icon.
+        // collect the startup event without showing a second dock icon
         app.with_windowing(gpui::WindowingRequest::Headless)
     } else {
         app
@@ -44,8 +43,7 @@ pub fn run(mut paths: Vec<PathBuf>, test: Option<PathBuf>) -> Result<()> {
         });
     }
     app.run(move |cx| {
-        // Merge early Finder events into the initial session. Other platforms
-        // must deliver each launch separately, including empty requests.
+        // merge early finder events but deliver other launches separately, even empty ones
         #[cfg(target_os = "macos")]
         while let Ok(files) = receive.try_recv() {
             paths.extend(files);
@@ -138,7 +136,7 @@ fn second_launch_opens_blank_window_but_files_and_reopen_use_the_front(
         assert!(Instant::now() < deadline, "forwarded PDF did not open");
         std::thread::sleep(Duration::from_millis(2));
     }
-    // A macOS Dock reopen activates the existing window.
+    // a macos dock reopen activates the existing window
     #[cfg(target_os = "macos")]
     cx.update(|cx| forward(vec![], cx));
     cx.run_until_parked();
@@ -155,8 +153,7 @@ mod instance {
     use std::fs::{self, File, TryLockError};
     use std::path::{Path, PathBuf};
 
-    // The lock is held for the run loop's lifetime and released by the OS on
-    // crash. The inbox works across Flatpak sandboxes and needs no network.
+    // the os releases the lock on exit and the inbox crosses flatpak sandboxes offline
     pub struct Primary {
         _watcher: RecommendedWatcher,
         _lock: File,
@@ -175,7 +172,7 @@ mod instance {
     #[derive(serde::Serialize, serde::Deserialize)]
     struct LaunchPath(#[serde(with = "crate::storage::file_path")] PathBuf);
 
-    // Publish the entire list atomically, including an empty reopen request.
+    // publish the entire list atomically, including an empty reopen request
     pub fn post(root: &Path, paths: Vec<PathBuf>) -> Result<()> {
         let mut packet = tempfile::Builder::new()
             .prefix("open-")
@@ -219,7 +216,7 @@ mod instance {
                 Err(error) => eprintln!("Watching for launches failed: {error}"),
             })?;
         watcher.watch(&inbox, RecursiveMode::NonRecursive)?;
-        // Recover any requests that arrived before watch() or during shutdown.
+        // recover any requests that arrived before watch() or during shutdown
         drain(&inbox, &send)?;
         Ok(Some(Primary {
             _watcher: watcher,
@@ -240,7 +237,7 @@ mod instance {
             }
             let path = entry.path();
             let Ok(bytes) = fs::read(&path) else { continue };
-            // Only the first reader removes a packet and delivers it.
+            // only the first reader removes a packet and delivers it
             if fs::remove_file(&path).is_ok()
                 && let Ok(files) = serde_json::from_slice::<Vec<LaunchPath>>(&bytes)
             {
@@ -280,7 +277,7 @@ mod instance {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         fs::write(root.join(&file), crate::smoke::PDF).unwrap();
-        // Fail immediately if the child tries to open storage or start a GUI.
+        // fail immediately if the child tries to open storage or start a gui
         fs::create_dir(root.join("annotations.sqlite3")).unwrap();
         let owner = File::create(root.join("viewer.lock")).unwrap();
         owner.lock().unwrap();

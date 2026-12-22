@@ -56,8 +56,7 @@ public static class ViewerFrame {
     public static void Move(IntPtr window) {
         IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
         try {
-            // Restore clamps the client area to the desktop above the taskbar.
-            // Keep the whole test window inside it, even with a hidden title bar.
+            // keep the full test window above the taskbar to avoid clamping on restore
             const uint SPI_GETWORKAREA = 0x0030;
             Rect work;
             if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, out work, 0)) throw new Exception("Cannot read desktop work area");
@@ -85,7 +84,7 @@ function Assert-AppMachine([string] $Path) {
   if ($imports -match 'vcruntime|msvcp[0-9]|WebView2|mupdf') { throw 'Non-portable DLL dependency' }
   $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
   try {
-    # The DOS header points to the PE signature, followed by the COFF machine ID.
+    # the dos header points to the pe signature, followed by the coff machine id
     $reader.BaseStream.Position = 0x3C
     $reader.BaseStream.Position = $reader.ReadInt32()
     if ($reader.ReadUInt32() -ne 0x4550) { throw "Missing PE signature in $Path" }
@@ -160,7 +159,7 @@ function Test-FrameRestore([string] $Path, [string] $Fixture) {
     for ($attempt = 0; $attempt -lt 80; $attempt++) {
       $saved = Get-Content -LiteralPath $session -Raw | ConvertFrom-Json
       $frame = ($saved.windows | Where-Object { $_.tabs.path -contains $Fixture } | Select-Object -First 1).frame
-      # GPUI stores logical client coordinates. Compare physical window bounds after relaunch.
+      # compare physical bounds after relaunch despite gpui saving logical coordinates
       if ($frame.kind -eq 'desktop' -and $frame.position -and ($frame.position -join ',') -ne ($previous.position -join ',')) {
         $stored = $true
         break
@@ -194,8 +193,7 @@ Copy-Item -LiteralPath $fixture -Destination $installedFixture
 Assert-AppMachine $portablePath
 $marker = Join-Path $env:RUNNER_TEMP 'ui-passed'
 foreach ($flags in @('--smoke-test', ('--ui-test "{0}"' -f $marker))) {
-  # A GUI application has no console. Capture test output explicitly so
-  # release panics include the failing Rust call site in the workflow log.
+  # capture gui test output so release panic locations reach ci logs without a console
   $stdout = Join-Path $env:RUNNER_TEMP 'viewer-out.log'
   $stderr = Join-Path $env:RUNNER_TEMP 'viewer-err.log'
   $test = Start-Process -FilePath $portablePath -ArgumentList $flags -Wait -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
@@ -207,7 +205,7 @@ foreach ($flags in @('--smoke-test', ('--ui-test "{0}"' -f $marker))) {
 }
 if (!(Test-Path -LiteralPath $marker) -or (Get-Content -LiteralPath $marker -Raw).Trim() -ne 'ok') { throw 'Native UI did not pass' }
 
-# NSIS uses a 32-bit installer stub. Check the architecture of the installed app.
+# check the installed app's architecture because the nsis stub is always 32-bit
 $installDir = Join-Path $env:RUNNER_TEMP 'Preview Pro Max'
 $setup = Start-Process -FilePath $installerPath -ArgumentList "/S /D=$installDir" -PassThru -Wait
 if ($setup.ExitCode -ne 0) { throw "NSIS installer exited with code $($setup.ExitCode)" }
