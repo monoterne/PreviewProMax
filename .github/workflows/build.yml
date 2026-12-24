@@ -28,7 +28,7 @@ jobs:
           - os: macos-15
             target: mac-legacy
             icon: legacy
-          - os: macos-26
+          - os: xcode-27
             target: mac-adaptive
             icon: adaptive
           - os: ubuntu-24.04
