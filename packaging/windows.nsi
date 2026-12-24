@@ -31,7 +31,7 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 monoterne"
 !insertmacro MUI_LANGUAGE "Russian"
 
 Function SkipDirectoryIfPassive
-  ; winget supports progress-only and silent installs
+  ; skip the directory page for passive installs
   ${GetParameters} $0
   ClearErrors
   ${GetOptions} $0 "/P" $1

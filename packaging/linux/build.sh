@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# stage one file tree for the deb, rpm and flatpak export
+# stage one file tree for the deb and rpm
 set -euo pipefail
 release=$1
 version=$2

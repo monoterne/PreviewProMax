@@ -9,21 +9,16 @@ A desktop PDF viewer for macOS, Windows, and Linux built with [GPUI Kit](https:/
 
 ## Install and update
 
-**macOS** (Apple Silicon, macOS 15 or later for the native viewer)
+Download the latest version from [GitHub Releases](https://github.com/monoterne/PreviewProMax/releases/latest). To update, quit Preview Pro Max and install the new version the same way.
 
-```sh
-brew tap monoterne/preview-pro-max
-brew install --cask monoterne/preview-pro-max/preview-pro-max
-```
+**macOS** (Apple Silicon, macOS 15 or later)
 
-To update, run `brew upgrade --cask preview-pro-max`.
-
-For a manual install, open the [disk image](#build) for your version of macOS (`legacy` for macOS 15 or `adaptive` for macOS 26+). Drag **Preview Pro Max** to **Applications**, then eject the disk image.
+Open `PreviewProMax-mac-legacy.dmg` for macOS 15 or `PreviewProMax-mac-adaptive.dmg` for macOS 26+. Drag **Preview Pro Max** to **Applications**, then eject the disk image.
 
 > [!IMPORTANT]
 > The macOS app uses an ad hoc signature and ships without Apple Developer ID signing or notarization. Gatekeeper may block it on first launch. After trying to open it, go to **System Settings → Privacy & Security** and select **Open Anyway** if you trust the download. See [Apple's Gatekeeper instructions](https://support.apple.com/en-us/102445).
 
-The following Terminal command removes the app's quarantine attribute. Use it for copies installed through Homebrew or downloaded from [GitHub Releases](https://github.com/monoterne/PreviewProMax/releases).
+If you trust the copy from GitHub Releases, you can remove its quarantine attribute in Terminal.
 
 ```sh
 xattr -dr com.apple.quarantine "/Applications/Preview Pro Max.app"
@@ -35,28 +30,13 @@ To open all PDFs in Preview Pro Max by default, launch the installed app and cho
 
 **Windows** (x64 and ARM64)
 
-WinGet uses the project's self-signed certificate to verify the source index and selects the installer for your PC. To verify the certificate fingerprint and add the source, follow the [WinGet source setup](https://github.com/monoterne/preview-pro-max-winget#preview-pro-max-winget-source).
-
-```powershell
-winget install --id Monoterne.PreviewProMax --exact --source preview-pro-max
-```
-
-To update, run `winget upgrade --id Monoterne.PreviewProMax --exact --source preview-pro-max`.
+Run the installer ending in `_x64-setup.exe` or `_arm64-setup.exe` for your PC. For a portable copy, download `PreviewProMax-portable.exe` (x64) or `PreviewProMax-arm64-portable.exe` (ARM64).
 
 The Windows installers are unsigned, so Microsoft Defender SmartScreen may show **Windows protected your PC**. If you trust the installer you obtained from the project's releases, select **More info → Run anyway** if offered. See [Microsoft's SmartScreen guidance](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation).
 
-**Linux**
+**Linux** (x86-64 and ARM64)
 
-Flatpak is available for x86-64 and ARM64. It verifies releases with the GPG key included in the [project's Flatpak remote configuration](https://raw.githubusercontent.com/monoterne/preview-pro-max-flatpak/main/preview-pro-max.flatpakrepo).
-
-```sh
-flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-flatpak remote-add --user --if-not-exists preview-pro-max https://raw.githubusercontent.com/monoterne/preview-pro-max-flatpak/main/preview-pro-max.flatpakrepo
-flatpak install --user preview-pro-max com.previewpromax.viewer
-flatpak run com.previewpromax.viewer
-```
-
-To update, run `flatpak update --user com.previewpromax.viewer`.
+Download the package for your distribution and processor. From the download directory, run `sudo apt install ./Preview_Pro_Max_VERSION_ARCH.deb` on Ubuntu or `sudo dnf install ./preview-pro-max-VERSION-1.ARCH.rpm` on Fedora. Replace `VERSION` and `ARCH` with the values in the downloaded filename.
 
 ## Build
 
@@ -70,7 +50,7 @@ cargo xtask dist             # package for the host os
 cargo xtask dist legacy      # use the macos 15 icon even on macos 26+
 ```
 
-Downloads appear in `target/release/bundle/`. Each macOS build produces a DMG installer and an app ZIP for Homebrew. macOS 26+ builds use the adaptive icon by default. The [publishing guide](packaging/README.md) covers release sources and package channels.
+Downloads appear in `target/release/bundle/`. Each macOS build produces a DMG installer and a standalone app ZIP. macOS 26+ builds use the adaptive icon by default. The [publishing guide](packaging/README.md) covers the matching source archive and release files.
 
 On Windows 11, the native toolbar uses the installed Windows App Runtime 2.6.4 or newer in the 2.x family, matching the viewer's architecture. The viewer keeps the GPUI Kit toolbar if the runtime is unavailable. Only the top toolbar uses acrylic when Windows transparency effects and DirectComposition are available. The tab strip, New Tab page and sidebar stay opaque. Restart the viewer after changing transparency settings.
 

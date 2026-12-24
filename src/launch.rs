@@ -59,7 +59,11 @@ pub fn run(mut paths: Vec<PathBuf>, test: Option<PathBuf>) -> Result<()> {
         #[cfg(target_os = "linux")]
         crate::chrome::prompt::setup(cx);
         crate::menus::setup(cx);
+        let check_source = test.is_none() && !store.source_notice_dismissed();
         crate::start(store, paths, test, cx);
+        if check_source {
+            crate::viewer::distribution::check(cx);
+        }
         cx.spawn(async move |cx| {
             while let Ok(files) = receive.recv().await {
                 cx.update(|cx| forward(files, cx));

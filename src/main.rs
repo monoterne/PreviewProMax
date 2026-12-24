@@ -97,12 +97,15 @@ fn start(store: Storage, paths: Vec<PathBuf>, test: Option<PathBuf>, cx: &mut Ap
     cx.activate(true);
 }
 
-fn open_in_front(paths: Vec<PathBuf>, cx: &mut App) {
-    let front = cx
-        .active_window()
+fn front_window(cx: &App) -> Option<WindowHandle<Viewer>> {
+    cx.active_window()
         .or_else(|| cx.window_stack()?.into_iter().next())
-        .or_else(|| cx.windows().into_iter().next());
-    if let Some(window) = front.and_then(|w| w.downcast::<Viewer>()) {
+        .or_else(|| cx.windows().into_iter().next())?
+        .downcast::<Viewer>()
+}
+
+fn open_in_front(paths: Vec<PathBuf>, cx: &mut App) {
+    if let Some(window) = front_window(cx) {
         let _ = window.update(cx, |v, w, cx| {
             w.activate_window();
             v.open_paths(paths, w, cx);

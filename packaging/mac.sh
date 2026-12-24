@@ -40,7 +40,7 @@ fi
 codesign --force --sign - --timestamp=none "$app"
 if [[ "$variant" == --dev ]]; then exit 0; fi
 
-# verify the homebrew release zip
+# verify the standalone app zip
 package="$bundle/PreviewProMax-mac-$icon"
 zip="$package.app.zip"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"

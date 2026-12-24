@@ -153,6 +153,7 @@ struct Sessions {
     last_frame: Option<WindowFrame>,
     // allow failed imports to retry until any native save, even defaults
     preferences: Option<Preferences>,
+    source_notice_dismissed: bool,
     imported: bool,
     // existing native profiles have already decided which windows to keep
     retry_sessions: bool,
@@ -349,6 +350,14 @@ impl Storage {
 
     pub fn save_preferences(&self, preferences: Preferences) -> Result<()> {
         self.update(|s| s.preferences = Some(preferences))
+    }
+
+    pub fn source_notice_dismissed(&self) -> bool {
+        self.sessions().source_notice_dismissed
+    }
+
+    pub fn dismiss_source_notice(&self) -> Result<()> {
+        self.update(|s| s.source_notice_dismissed = true)
     }
 
     /// convert imported frames, including recent windows, in one snapshot

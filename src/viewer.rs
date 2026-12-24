@@ -1,3 +1,4 @@
+pub(crate) mod distribution;
 mod edits;
 use edits::History;
 pub use edits::Operation;
@@ -292,6 +293,7 @@ impl Selection {
 enum FileRequest {
     Open(SavedTab),
     Restore(Restore),
+    SourceNotice(distribution::Notice),
 }
 
 // missing files and canceled passwords must not shift the saved selection
@@ -365,6 +367,7 @@ pub struct Viewer {
     partial_restore: Option<String>,
     serial: u64,
     queued: VecDeque<FileRequest>,
+    showing_source_notice: bool,
     pending: Option<Tab>,
     restoring: Option<Restore>,
     save_timer: Option<Task<()>>,
@@ -510,6 +513,7 @@ impl Viewer {
             test_step: 0,
             restoring,
             queued,
+            showing_source_notice: false,
             session,
             partial_restore: None,
             serial: 0,
@@ -824,7 +828,7 @@ impl Viewer {
         self.next(w, cx);
     }
     fn next(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.showing_source_notice {
             return;
         }
         let state = loop {
@@ -835,6 +839,9 @@ impl Viewer {
                     self.restoring = Some(restore);
                 }
                 Some(FileRequest::Open(state)) => break state,
+                Some(FileRequest::SourceNotice(notice)) => {
+                    return self.show_source_notice(notice, false, w, cx);
+                }
                 None => return,
             }
         };

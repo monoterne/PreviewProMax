@@ -5587,7 +5587,7 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
 name = "preview-pro-max"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5617,8 +5617,10 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "url",
+ "wait-timeout",
  "windows 0.62.2",
  "windows-reactor",
+ "windows-registry",
  "windows-sys 0.61.2",
  "winresource",
  "x11rb 0.14.0",
