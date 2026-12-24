@@ -1,4 +1,4 @@
-# Desktop app icon
+# Desktop icons
 
 `PreviewProMax.icon` is the editable Icon Composer project. The original artwork
 uses a document, a blue mountain photograph, and a magnifier to echo the visual
@@ -12,10 +12,17 @@ legible against light and dark desktops. Legacy icon formats do not provide
 the system appearance switching of the layered macOS icon.
 
 Edit the layered artwork in `PreviewProMax.icon` with Apple's Icon Composer.
-The flattened source for other desktops is `icon.svg`. From the repository
-root, regenerate the PNG and Windows ICO files with
-`cargo xtask icons`. On macOS this also
-builds the legacy ICNS with `iconutil`.
+The flattened source for other desktops is `icon.svg`.
+
+Windows File Explorer uses `pdf.ico` for PDFs associated with Preview Pro Max.
+The executable embeds the app icon as resource 1 and the PDF icon as resource 2.
+The installer selects resource 2 with `DefaultIcon` set to the executable path
+followed by `,-2`. It leaves the user's default viewer unchanged.
+
+Edit `pdf.svg` for sizes of 32 pixels and above. The 16, 20 and 24 pixel
+frames use `pdf-small.svg` to keep the lettering legible.
+Run `cargo xtask icons` from the repository root to regenerate the PNG and
+Windows ICO files. On macOS this also builds the legacy ICNS with `iconutil`.
 
 The checked-in catalog lets macOS builds use the adaptive icon with Command Line
 Tools alone. The build verifies its source and catalog hashes before using it.

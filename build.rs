@@ -8,10 +8,12 @@ fn main() {
             println!("cargo:rustc-link-arg-bins=delayimp.lib");
         }
         println!("cargo:rerun-if-changed=packaging/icons/icon.ico");
+        println!("cargo:rerun-if-changed=packaging/icons/pdf.ico");
         // gpui supplies the process manifest and loads icon resource 1
         let mut resources = winresource::WindowsResource::new();
         resources
             .set_icon("packaging/icons/icon.ico")
+            .set_icon_with_id("packaging/icons/pdf.ico", "2")
             .set("ProductName", "Preview Pro Max")
             .set("FileDescription", "Preview Pro Max")
             .set("OriginalFilename", "preview-pro-max.exe");

@@ -62,7 +62,7 @@ Section
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
   ; preserve the default pdf viewer when registering open with
   WriteRegStr HKCU "Software\Classes\${APP_ID}" "" "${NAME}"
-  WriteRegStr HKCU "Software\Classes\${APP_ID}\DefaultIcon" "" '"$INSTDIR\preview-pro-max.exe",0'
+  WriteRegStr HKCU "Software\Classes\${APP_ID}\DefaultIcon" "" '"$INSTDIR\preview-pro-max.exe",-2'
   WriteRegStr HKCU "Software\Classes\${APP_ID}\shell\open\command" "" '"$INSTDIR\preview-pro-max.exe" "%1"'
   WriteRegStr HKCU "Software\Classes\.pdf\OpenWithProgids" "${APP_ID}" ""
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'

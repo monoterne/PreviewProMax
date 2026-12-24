@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="paper" x2=".28" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".55" stop-color="#f6faff"/>
+      <stop offset="1" stop-color="#d5e2f2"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="0" y1="1" x2=".63" y2=".37">
+      <stop stop-color="#fff"/>
+      <stop offset=".5" stop-color="#e6f0fb"/>
+      <stop offset="1" stop-color="#b2c8e2"/>
+    </linearGradient>
+    <linearGradient id="red" x2=".18" y2="1">
+      <stop stop-color="#ff5043"/>
+      <stop offset=".54" stop-color="#ec2636"/>
+      <stop offset="1" stop-color="#cc102b"/>
+    </linearGradient>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#368fe5"/>
+      <stop offset="1" stop-color="#c2e6fb"/>
+    </linearGradient>
+    <linearGradient id="near" x2="0" y2="1">
+      <stop stop-color="#237db5"/>
+      <stop offset="1" stop-color="#104a84"/>
+    </linearGradient>
+    <linearGradient id="rim" x2=".8" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".3" stop-color="#e7f1fa"/>
+      <stop offset=".52" stop-color="#819bb7"/>
+      <stop offset=".75" stop-color="#e0eaf6"/>
+      <stop offset="1" stop-color="#a0b5cd"/>
+    </linearGradient>
+    <linearGradient id="lens" x2=".7" y2="1">
+      <stop stop-color="#e6f8ff" stop-opacity=".52"/>
+      <stop offset="1" stop-color="#70c3f2" stop-opacity=".2"/>
+    </linearGradient>
+    <filter id="shadow" x="-.3" y="-.3" width="1.6" height="1.6">
+      <feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#102541" flood-opacity=".28"/>
+    </filter>
+    <clipPath id="picture"><rect x="61" y="122" width="128" height="82" rx="2"/></clipPath>
+  </defs>
+
+  <path d="M56 8H154Q162 8 168 14L218 64Q224 70 224 78V230Q224 246 208 246H56Q40 246 40 230V24Q40 8 56 8Z"
+        fill="url(#paper)" stroke="#97abc4" stroke-width="2" filter="url(#shadow)"/>
+  <path d="M154 8Q162 8 168 14L218 64Q224 70 224 78Q224 68 214 68H180Q164 68 164 52V18Q164 8 154 8Z"
+        fill="url(#fold)" filter="url(#shadow)"/>
+
+  <path d="M20 46Q20 34 40 28V107Q20 103 20 92Z" fill="#9b1027"/>
+  <rect x="20" y="36" width="130" height="64" rx="10" fill="url(#red)" filter="url(#shadow)"/>
+  <g fill="#fff" fill-rule="evenodd">
+    <path d="M32 48H49C59 48 65 53 65 62S59 76 49 76H43V88H32ZM43 56V68H49Q55 68 55 62Q55 56 49 56Z"/>
+    <path d="M71 48H86Q106 48 106 68T86 88H71ZM82 56V80H86Q96 80 96 68T86 56Z"/>
+    <path d="M112 48H140V56H123V65H138V73H123V88H112Z"/>
+  </g>
+
+  <g transform="rotate(-9 125 165)" filter="url(#shadow)">
+    <rect x="55" y="116" width="140" height="98" rx="6" fill="#fbfdff"/>
+    <g clip-path="url(#picture)">
+      <rect x="61" y="122" width="128" height="82" fill="url(#sky)"/>
+      <circle cx="162" cy="140" r="8" fill="#f4faff"/>
+      <path d="M56 186 102 136 142 185 166 156 195 190V208H56Z" fill="#80bade"/>
+      <path d="M88 151 102 136 116 153 103 149 96 153Z" fill="#eef8ff"/>
+      <path d="M53 203 96 168 127 191 154 167 199 206V215H53Z" fill="url(#near)"/>
+      <path d="M60 197Q88 189 118 199T190 198V210H60Z" fill="#143e68"/>
+    </g>
+  </g>
+  <g filter="url(#shadow)">
+    <path d="M198 209 222 234" stroke="#bbcde2" stroke-width="16" stroke-linecap="round"/>
+    <path d="M201 212 222 234" stroke="#202e41" stroke-width="12" stroke-linecap="round"/>
+    <circle cx="173" cy="183" r="35" fill="url(#lens)" stroke="url(#rim)" stroke-width="7"/>
+    <circle cx="173" cy="183" r="31.5" fill="none" stroke="#29496b" stroke-opacity=".6"/>
+    <path d="M149 177A26 26 0 0 1 170 158" fill="none" stroke="#fff" stroke-opacity=".85" stroke-width="2.5" stroke-linecap="round"/>
+  </g>
+</svg>

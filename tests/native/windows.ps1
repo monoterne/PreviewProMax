@@ -27,10 +27,10 @@ public static class ViewerFrame {
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindResource(IntPtr module, IntPtr name, IntPtr type);
     [DllImport("kernel32.dll")] static extern bool FreeLibrary(IntPtr module);
 
-    public static bool HasIcon(string path) {
+    public static bool HasIcon(string path, int id) {
         IntPtr module = LoadLibraryEx(path, IntPtr.Zero, 2);
         if (module == IntPtr.Zero) return false;
-        try { return FindResource(module, new IntPtr(1), new IntPtr(14)) != IntPtr.Zero; }
+        try { return FindResource(module, new IntPtr(id), new IntPtr(14)) != IntPtr.Zero; }
         finally { FreeLibrary(module); }
     }
 
@@ -71,7 +71,8 @@ public static class ViewerFrame {
 '@
 
 function Assert-AppMachine([string] $Path) {
-  if (![ViewerFrame]::HasIcon($Path)) { throw "Missing application icon in $Path" }
+  if (![ViewerFrame]::HasIcon($Path, 1)) { throw "Missing application icon in $Path" }
+  if (![ViewerFrame]::HasIcon($Path, 2)) { throw "Missing PDF icon in $Path" }
   if ((Get-Item -LiteralPath $Path).VersionInfo.ProductName -ne 'Preview Pro Max') {
     throw "Missing product information in $Path"
   }
@@ -214,6 +215,8 @@ Assert-AppMachine $installedApp
 if ((Get-FileHash $installedApp).Hash -ne (Get-FileHash $portablePath).Hash) { throw 'Installer changed the app executable' }
 $association = Get-Item 'HKCU:\Software\Classes\com.previewpromax.viewer\shell\open\command'
 if ($association.GetValue('') -ne ('"{0}" "%1"' -f $installedApp)) { throw 'Missing PDF open command' }
+$icon = Get-Item 'HKCU:\Software\Classes\com.previewpromax.viewer\DefaultIcon'
+if ($icon.GetValue('') -ne ('"{0}",-2' -f $installedApp)) { throw 'Incorrect PDF icon' }
 $forward = Join-Path $env:RUNNER_TEMP 'forwarded document.pdf'
 Copy-Item -LiteralPath $fixture -Destination $forward
 Test-PdfOpen $installedApp $installedFixture $forward
