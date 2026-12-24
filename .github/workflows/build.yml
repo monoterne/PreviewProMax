@@ -82,11 +82,18 @@ jobs:
           $nsis >> $env:GITHUB_PATH
       - run: cargo xtask dist ${{ matrix.icon }}
 
-      - name: Exercise packaged macOS viewer
+      - name: Test macOS disk image and viewer
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          exe="target/release/bundle/${{ matrix.target }}/Preview Pro Max.app/Contents/MacOS/preview-pro-max"
+          bundle="$PWD/target/release/bundle/${{ matrix.target }}"
+          volume="$bundle/volume"
+          hdiutil attach -verify -readonly -nobrowse -mountpoint "$volume" "$bundle/PreviewProMax-${{ matrix.target }}.dmg"
+          trap 'hdiutil detach "$volume"' EXIT
+          test "$(readlink "$volume/Applications")" = /Applications
+          app="$volume/Preview Pro Max.app"
+          codesign --verify --deep --strict "$app"
+          exe="$app/Contents/MacOS/preview-pro-max"
           metal=$(swift -e 'import Metal; print(MTLCreateSystemDefaultDevice() != nil)')
           if [[ "$metal" == true ]]; then
             cargo xtask test-native "$exe"
@@ -154,14 +161,21 @@ jobs:
           path: target/release/bundle/rpm/*.rpm
           compression-level: 0
           if-no-files-found: error
-      - name: Upload legacy macOS download
+      - name: Upload macOS disk image
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          path: target/release/bundle/${{ matrix.target }}/PreviewProMax-${{ matrix.target }}.dmg
+          archive: false
+          if-no-files-found: error
+      - name: Upload legacy macOS ZIP
         if: matrix.target == 'mac-legacy'
         uses: actions/upload-artifact@v7
         with:
           path: target/release/bundle/mac-legacy/PreviewProMax-mac-legacy.app.zip
           archive: false
           if-no-files-found: error
-      - name: Upload adaptive macOS download
+      - name: Upload adaptive macOS ZIP
         if: matrix.target == 'mac-adaptive'
         uses: actions/upload-artifact@v7
         with:

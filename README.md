@@ -18,6 +18,8 @@ brew install --cask monoterne/preview-pro-max/preview-pro-max
 
 To update, run `brew upgrade --cask preview-pro-max`.
 
+For a manual install, open the [disk image](#build) for your version of macOS (`legacy` for macOS 15 or `adaptive` for macOS 26+). Drag **Preview Pro Max** to **Applications**, then eject the disk image.
+
 > [!IMPORTANT]
 > The macOS app uses an ad hoc signature and ships without Apple Developer ID signing or notarization. Gatekeeper may block it on first launch. After trying to open it, go to **System Settings → Privacy & Security** and select **Open Anyway** if you trust the download. See [Apple's Gatekeeper instructions](https://support.apple.com/en-us/102445).
 
@@ -68,7 +70,7 @@ cargo xtask dist             # package for the host os
 cargo xtask dist legacy      # use the macos 15 icon even on macos 26+
 ```
 
-Downloads appear in `target/release/bundle/`. macOS 26+ builds use the adaptive icon by default. The [publishing guide](packaging/README.md) covers release sources and package channels.
+Downloads appear in `target/release/bundle/`. Each macOS build produces a DMG installer and an app ZIP for Homebrew. macOS 26+ builds use the adaptive icon by default. The [publishing guide](packaging/README.md) covers release sources and package channels.
 
 On Windows 11, the native toolbar uses the installed Windows App Runtime 2.6.4 or newer in the 2.x family, matching the viewer's architecture. The viewer keeps the GPUI Kit toolbar if the runtime is unavailable. Only the top toolbar uses acrylic when Windows transparency effects and DirectComposition are available. The tab strip, New Tab page and sidebar stay opaque. Restart the viewer after changing transparency settings.
 
@@ -78,6 +80,8 @@ To preview the classic AppKit toolbar on a newer Mac with the macOS 15.2 SDK ins
 
 | GitHub Actions artifact | Contents |
 | --- | --- |
+| `PreviewProMax-mac-legacy.dmg` | macOS 15 installer |
+| `PreviewProMax-mac-adaptive.dmg` | macOS 26+ installer |
 | `PreviewProMax-mac-legacy.app.zip` | macOS 15 app |
 | `preview-pro-max-mac-adaptive` | macOS 26+ app ZIP |
 | `preview-pro-max-win`, `preview-pro-max-win-arm64` | `-setup.exe` and `-portable.exe` |

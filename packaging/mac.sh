@@ -37,10 +37,12 @@ codesign --force --sign - --timestamp=none "$app"
 if [[ "$variant" == --dev ]]; then exit 0; fi
 
 # verify the homebrew release zip
-zip="$bundle/PreviewProMax-mac-$icon.app.zip"
+package="$bundle/PreviewProMax-mac-$icon"
+zip="$package.app.zip"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
-unpacked=$(mktemp -d)
-trap 'rm -rf "$unpacked"' EXIT
+temp=$(mktemp -d)
+trap 'rm -rf "$temp"' EXIT
+unpacked="$temp/installer"
 ditto -x -k "$zip" "$unpacked"
 app="$unpacked/Preview Pro Max.app"
 binary="$app/Contents/MacOS/preview-pro-max"
@@ -65,9 +67,14 @@ else
   cmp packaging/icons/icon.icns "$app/Contents/Resources/icon.icns"
   test ! -e "$app/Contents/Resources/Assets.car"
 fi
-stat -f '%N %z bytes' "$binary" "$zip"
 find "$app" -type f -exec stat -f '%z' {} + | awk '{n+=$1} END{print "App", n, "bytes"}'
 otool -L "$binary" | awk '
   NR > 1 && $1 !~ "^(/System/Library|/usr/lib)/" { print "Unexpected library", $1; bad=1 }
   END { exit bad+0 }
 '
+
+# reuse the verified app for drag and drop installation
+ln -s /Applications "$unpacked/Applications"
+hdiutil create -ov -format UDZO -fs HFS+ -volname "Preview Pro Max" \
+  -srcfolder "$unpacked" "$package.dmg"
+stat -f '%N %z bytes' "$binary" "$zip" "$package.dmg"

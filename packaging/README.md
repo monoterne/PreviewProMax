@@ -6,6 +6,10 @@ All three channels follow versioned releases. Users receive a new build when the
 
 Build from a clean versioned commit. Attach the workflow's `PreviewProMax-source.tar.gz` beside all downloads on the release. `packaging/source.sh` combines the committed sources with locked Rust dependencies and a Cargo configuration for building without network access. Check the extracted archive with `cargo build --offline --locked --release` using an installed Rust toolchain, C++ tools and libclang. Keep the licenses, `NOTICE` and `THIRD-PARTY.txt.gz` with the downloads. Retain the matching source for each distributed version.
 
+## macOS installers
+
+The desktop workflow builds and tests two disk images. Attach `PreviewProMax-mac-legacy.dmg` for macOS 15 and `PreviewProMax-mac-adaptive.dmg` for macOS 26+ to the GitHub release alongside the Homebrew ZIPs.
+
 ## Homebrew
 
 1. Build the two Apple silicon app ZIPs from the same versioned source using `cargo xtask dist legacy` and `cargo xtask dist adaptive` in the desktop workflow. Verify each extracted app with `codesign --verify --deep --strict`.
