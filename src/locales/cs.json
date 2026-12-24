@@ -112,6 +112,9 @@
   "unableToOpenPdf": "PDF se nepodařilo otevřít",
   "unableToOpenFile": "Soubor se nepodařilo otevřít",
   "unableToOpenNewWindow": "Nové okno se nepodařilo otevřít",
+  "openAppBundle": "Chcete-li nastavit výchozí prohlížeč PDF, otevřete Preview Pro Max.app",
+  "defaultPdfViewer": "Preview Pro Max je výchozí prohlížeč PDF",
+  "defaultPdfViewerUnchanged": "Výchozí prohlížeč PDF se nezměnil",
   "unavailableFiles": {
     "one": "Nepodařilo se otevřít {count} dříve otevřený soubor",
     "few": "Nepodařilo se otevřít {count} dříve otevřené soubory",
@@ -119,6 +122,7 @@
   },
   "menu": {
     "about": "O aplikaci Preview Pro Max",
+    "makeDefaultPdfViewer": "Nastavit jako výchozí prohlížeč PDF…",
     "services": "Služby",
     "hide": "Skrýt Preview Pro Max",
     "hideOthers": "Skrýt ostatní",

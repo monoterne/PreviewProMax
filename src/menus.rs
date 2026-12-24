@@ -11,7 +11,16 @@ actions!(
 #[cfg(target_os = "macos")]
 actions!(
     viewer,
-    [About, Hide, HideOthers, Quit, Minimize, Zoom, Fullscreen]
+    [
+        About,
+        MakeDefaultPdfViewer,
+        Hide,
+        HideOthers,
+        Quit,
+        Minimize,
+        Zoom,
+        Fullscreen
+    ]
 );
 
 // share explicit shortcut modifiers with native menus
@@ -103,6 +112,8 @@ fn macos(cx: &mut App) {
         Menu::new(crate::TITLE).items([
             Item::action(tr("menu.about"), About),
             Item::separator(),
+            Item::action(tr("menu.makeDefaultPdfViewer"), MakeDefaultPdfViewer),
+            Item::separator(),
             Item::os_submenu(tr("menu.services"), SystemMenuType::Services),
             Item::separator(),
             Item::action(tr("menu.hide"), Hide),
@@ -140,6 +151,9 @@ fn macos(cx: &mut App) {
 pub fn bind(root: Stateful<Div>, cx: &mut Context<Viewer>) -> Stateful<Div> {
     #[cfg(target_os = "macos")]
     let root = root
+        .on_action(cx.listener(|v, _: &MakeDefaultPdfViewer, w, cx| {
+            crate::chrome::macos::make_default_pdf_viewer(v, w, cx)
+        }))
         .on_action(|_: &Minimize, window, _| window.minimize_window())
         .on_action(|_: &Zoom, window, _| window.zoom_window())
         .on_action(|_: &Fullscreen, window, _| window.toggle_fullscreen());
@@ -172,6 +186,23 @@ mod tests {
     use super::*;
     use crate::viewer::tests::mount;
     use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn default_pdf_viewer_is_available_without_an_open_document(cx: &mut TestAppContext) {
+        let (_dir, _view, cx) = mount(cx);
+        cx.dispatch_action(NewTab);
+        cx.update(|w, cx| {
+            let menus = cx.get_menus().unwrap();
+            assert!(menus[0].items.iter().any(|item| matches!(
+                item,
+                gpui::OwnedMenuItem::Action { name, action, disabled: false, .. }
+                    if name == crate::i18n::tr("menu.makeDefaultPdfViewer")
+                        && action.as_any().is::<MakeDefaultPdfViewer>()
+                        && w.is_action_available(action.as_ref(), cx)
+            )));
+        });
+    }
 
     fn held(cx: &mut VisualTestContext, key: &'static str) {
         let keystroke = Keystroke::parse(key).unwrap();

@@ -29,6 +29,8 @@ xattr -dr com.apple.quarantine "/Applications/Preview Pro Max.app"
 
 Use the app's actual path if you installed it outside `/Applications`, then open it again.
 
+To open all PDFs in Preview Pro Max by default, launch the installed app and choose **Preview Pro Max → Make Default PDF Viewer…**. Confirm the change if macOS asks. You can also select a PDF in Finder, choose **File → Get Info**, select **Preview Pro Max** under **Open with**, then click **Change All…**.
+
 **Windows** (x64 and ARM64)
 
 WinGet uses the project's self-signed certificate to verify the source index and selects the installer for your PC. To verify the certificate fingerprint and add the source, follow the [WinGet source setup](https://github.com/monoterne/preview-pro-max-winget#preview-pro-max-winget-source).

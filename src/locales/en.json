@@ -109,12 +109,16 @@
   "unableToOpenPdf": "Unable to open PDF",
   "unableToOpenFile": "Unable to open file",
   "unableToOpenNewWindow": "Unable to open a new window",
+  "openAppBundle": "Open Preview Pro Max.app to set the default PDF viewer",
+  "defaultPdfViewer": "Preview Pro Max is the default PDF viewer",
+  "defaultPdfViewerUnchanged": "The default PDF viewer hasn’t changed",
   "unavailableFiles": {
     "one": "{count} previously open file could not be opened",
     "other": "{count} previously open files could not be opened"
   },
   "menu": {
     "about": "About Preview Pro Max",
+    "makeDefaultPdfViewer": "Make Default PDF Viewer…",
     "services": "Services",
     "hide": "Hide Preview Pro Max",
     "hideOthers": "Hide Others",

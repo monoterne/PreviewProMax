@@ -54,6 +54,8 @@ test "$(plutil -extract CFBundleIdentifier raw "$plist")" = com.previewpromax.vi
 test "$(plutil -extract CFBundleDisplayName raw "$plist")" = "Preview Pro Max"
 test "$(plutil -extract CFBundleName raw "$plist")" = "Preview Pro Max"
 test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$version"
+test "$(plutil -extract CFBundleDocumentTypes.0.CFBundleTypeRole raw "$plist")" = Viewer
+test "$(plutil -extract CFBundleDocumentTypes.0.LSHandlerRank raw "$plist")" = Default
 test "$(plutil -extract CFBundleDocumentTypes.0.LSItemContentTypes.0 raw "$plist")" = com.adobe.pdf
 if [[ "$icon" == adaptive ]]; then
   test ! -e "$app/Contents/Resources/icon.icns"

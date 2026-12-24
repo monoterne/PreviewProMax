@@ -21,7 +21,7 @@
       <key>CFBundleTypeName</key><string>PDF document</string>
       <key>CFBundleTypeRole</key><string>Viewer</string>
       <key>CFBundleTypeExtensions</key><array><string>pdf</string></array>
-      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSHandlerRank</key><string>Default</string>
       <key>LSItemContentTypes</key><array><string>com.adobe.pdf</string></array>
     </dict>
   </array>

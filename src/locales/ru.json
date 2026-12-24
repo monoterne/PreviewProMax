@@ -115,6 +115,9 @@
   "unableToOpenPdf": "Не удалось открыть PDF",
   "unableToOpenFile": "Не удалось открыть файл",
   "unableToOpenNewWindow": "Не удалось открыть новое окно",
+  "openAppBundle": "Чтобы выбрать приложение для просмотра PDF по умолчанию, откройте Preview Pro Max.app",
+  "defaultPdfViewer": "Preview Pro Max открывает PDF по умолчанию",
+  "defaultPdfViewerUnchanged": "Приложение для просмотра PDF по умолчанию не изменилось",
   "unavailableFiles": {
     "one": "Не удалось открыть {count} ранее открытый файл",
     "few": "Не удалось открыть {count} ранее открытых файла",
@@ -123,6 +126,7 @@
   },
   "menu": {
     "about": "О программе Preview Pro Max",
+    "makeDefaultPdfViewer": "Открывать PDF по умолчанию…",
     "services": "Службы",
     "hide": "Скрыть Preview Pro Max",
     "hideOthers": "Скрыть остальные",

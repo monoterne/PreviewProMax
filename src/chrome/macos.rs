@@ -1,5 +1,6 @@
 //! native controls delegate commands and document state to gpui
 use crate::{frame, i18n::tr, viewer::Viewer};
+use block2::RcBlock;
 use gpui::{Context, Window};
 use objc2::{
     DefinedClass, MainThreadOnly, define_class, msg_send,
@@ -11,10 +12,41 @@ use objc2_app_kit::{
     NSApplication, NSImage, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode,
     NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem, NSToolbarItemVisibilityPriorityHigh,
     NSToolbarItemVisibilityPriorityLow, NSToolbarSpaceItemIdentifier, NSWindowTitleVisibility,
-    NSWindowToolbarStyle,
+    NSWindowToolbarStyle, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSSet, NSString, ns_string};
+use objc2_foundation::{
+    NSArray, NSBundle, NSError, NSObject, NSObjectProtocol, NSSet, NSString, ns_string,
+};
+use objc2_uniform_type_identifiers::UTTypePDF;
 use std::cell::Cell;
+
+pub(crate) fn make_default_pdf_viewer(viewer: &mut Viewer, w: &Window, cx: &mut Context<Viewer>) {
+    let app = NSBundle::mainBundle().bundleURL();
+    if app.pathExtension().as_deref() != Some(ns_string!("app")) {
+        viewer.message(tr("openAppBundle"), w, cx);
+        return;
+    }
+
+    // appkit can complete on a background thread after asking for consent
+    let (send, receive) = async_channel::bounded(1);
+    let completion = RcBlock::new(move |error: *mut NSError| {
+        let _ = send.try_send(error.is_null());
+    });
+    NSWorkspace::sharedWorkspace().setDefaultApplicationAtURL_toOpenContentType_completionHandler(
+        &app,
+        // safety: the system pdf type is an immutable constant
+        unsafe { UTTypePDF },
+        Some(&completion),
+    );
+    cx.spawn_in(w, async move |view, cx| {
+        let message = match receive.recv().await {
+            Ok(true) => tr("defaultPdfViewer"),
+            _ => tr("defaultPdfViewerUnchanged"),
+        };
+        let _ = view.update_in(cx, |v, w, cx| v.message(message, w, cx));
+    })
+    .detach();
+}
 
 const BUTTONS: &[(&str, &str)] = &[
     ("toggleSidebar", "sidebar.left"),

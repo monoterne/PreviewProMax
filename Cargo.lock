@@ -5591,6 +5591,7 @@ version = "0.5.2"
 dependencies = [
  "anyhow",
  "async-channel",
+ "block2 0.6.2",
  "dirs 6.0.0",
  "gpui-kit",
  "gpui_platform_apple",
@@ -5602,6 +5603,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "objc2-uniform-type-identifiers",
  "raw-window-handle",
  "regex",
  "rusqlite",
