@@ -1,111 +1,125 @@
 {
-  "fill": {
-    "linear-gradient": [
-      "srgb:0.94,0.97,1,1",
-      "srgb:0.76,0.84,0.93,1"
+  "features" : [
+    "refractivity",
+    "specular-location"
+  ],
+  "fill" : {
+    "linear-gradient" : [
+      "srgb:0.94000,0.97000,1.00000,1.00000",
+      "srgb:0.76000,0.84000,0.93000,1.00000"
     ]
   },
-  "fill-specializations": [
+  "groups" : [
     {
-      "appearance": "dark",
-      "value": "system-dark"
-    }
-  ],
-  "groups": [
-    {
-      "name": "Magnifier",
-      "layers": [
+      "blur-material" : 0,
+      "layers" : [
         {
-          "name": "Glass lens",
-          "image-name": "lens.svg",
-          "glass": true
+          "glass" : true,
+          "image-name" : "lens.svg",
+          "name" : "Glass lens"
         },
         {
-          "name": "Handle",
-          "image-name": "handle.svg",
-          "glass": false
+          "glass" : true,
+          "image-name" : "handle.svg",
+          "name" : "Handle"
         }
       ],
-      "lighting": "individual",
-      "blur-material": 0,
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.25
+      "lighting" : "individual",
+      "name" : "Magnifier",
+      "refractivity" : {
+        "depth" : 0.06,
+        "enabled" : true,
+        "strength" : 0.18
       },
-      "translucency": {
-        "enabled": true,
-        "value": 0.12
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.25
+      },
+      "specular" : "inside",
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.35
       }
     },
     {
-      "name": "Landscape",
-      "layers": [
+      "blur-material" : 0.32,
+      "layers" : [
         {
-          "name": "Blue mountains",
-          "image-name": "landscape.svg",
-          "glass": false
+          "glass" : true,
+          "image-name" : "frost.svg",
+          "name" : "Frosted gradient"
         },
         {
-          "name": "Photo frame",
-          "image-name": "frame.svg",
-          "glass": true,
-          "fill-specializations": [
+          "fill-specializations" : [
             {
-              "appearance": "dark",
-              "value": {
-                "solid": "srgb:0.31,0.39,0.49,1"
+              "appearance" : "dark",
+              "value" : {
+                "solid" : "srgb:0.31000,0.39000,0.49000,1.00000"
               }
-            }
-          ]
-        }
-      ],
-      "lighting": "individual",
-      "blur-material": 0,
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.25
-      },
-      "translucency": {
-        "enabled": false,
-        "value": 0
-      }
-    },
-    {
-      "name": "Document",
-      "layers": [
-        {
-          "name": "Document",
-          "image-name": "paper.svg",
-          "glass": true,
-          "image-name-specializations": [
-            {
-              "appearance": "dark",
-              "value": "paper-dark.svg"
             }
           ],
-          "fill-specializations": [
-            {
-              "appearance": "dark",
-              "value": {
-                "solid": "srgb:0.24,0.31,0.4,1"
-              }
-            }
-          ]
+          "glass" : true,
+          "image-name" : "frame.svg",
+          "name" : "Photo frame"
         }
       ],
-      "lighting": "individual",
-      "blur-material": 0,
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.25
+      "lighting" : "individual",
+      "name" : "Photo",
+      "refractivity" : {
+        "depth" : 0.16,
+        "enabled" : true,
+        "strength" : 0.32
       },
-      "translucency": {
-        "enabled": false,
-        "value": 0
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.25
+      },
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.18
+      }
+    },
+    {
+      "blur-material" : 0,
+      "layers" : [
+        {
+          "glass" : false,
+          "image-name" : "text-lines.svg",
+          "name" : "Text lines"
+        },
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "solid" : "srgb:0.24000,0.31000,0.40000,1.00000"
+              }
+            }
+          ],
+          "glass" : true,
+          "image-name" : "paper.svg",
+          "name" : "Document"
+        }
+      ],
+      "lighting" : "individual",
+      "name" : "Document",
+      "refractivity" : {
+        "depth" : 0.2,
+        "enabled" : true,
+        "strength" : 0.36
+      },
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.25
+      },
+      "specular" : "inside",
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.5
       }
     }
   ],
-  "supported-platforms": {
-    "squares": "shared"
+  "supported-platforms" : {
+    "squares" : "shared"
   }
 }

@@ -1,8 +1,8 @@
 # Desktop icons
 
 `PreviewProMax.icon` is the editable Icon Composer project. The original artwork
-uses a document, a blue mountain photograph, and a magnifier to echo the visual
-language of Preview on macOS 15. It does not contain Apple's artwork.
+combines a document, a framed blue and violet gradient, and a glass magnifier.
+The text lines have their own layer so the dark page fill leaves them visible.
 
 On macOS 26 and later, the app uses the layered project compiled into `Assets.car`.
 The icon has Default and Dark appearances. Icon Composer also derives the
@@ -26,6 +26,8 @@ Windows ICO files. On macOS this also builds the legacy ICNS with `iconutil`.
 
 The checked-in catalog lets macOS builds use the adaptive icon with Command Line
 Tools alone. The build verifies its source and catalog hashes before using it.
+If the catalog is stale and `actool` is unavailable, `cargo run` uses the flat
+icon. Adaptive release builds still require a matching catalog.
 After changing the artwork, regenerate the catalog with full Xcode 26 or newer
 (Command Line Tools alone do not include `actool`):
 

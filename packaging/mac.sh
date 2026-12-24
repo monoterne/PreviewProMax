@@ -10,8 +10,12 @@ if [[ -z "$variant" || "$variant" == --dev ]]; then
   if (( ${os%%.*} >= 26 )); then icon=adaptive; else icon=legacy; fi
 fi
 [[ "$icon" == adaptive || "$icon" == legacy ]] || { echo "Use adaptive or legacy" >&2; exit 1; }
-if [[ "$icon" == adaptive ]]; then
-  bash packaging/compile-icon.sh "$variant"
+if [[ "$icon" == adaptive ]] && ! bash packaging/compile-icon.sh "$variant"; then
+  if [[ "$variant" != --dev ]] || xcrun --find actool >/dev/null 2>&1; then
+    exit 1
+  fi
+  echo "Using the flat icon for this development build." >&2
+  icon=legacy
 fi
 bundle="$release/bundle/mac-$icon"
 if [[ "$variant" == --dev ]]; then bundle="$release/bundle/mac-dev"; fi

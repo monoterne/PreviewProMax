@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="glass" x1=".03" y1=".24" x2=".95" y2=".8">
+      <stop stop-color="#0e80ff"/>
+      <stop offset=".34" stop-color="#3044ed"/>
+      <stop offset=".7" stop-color="#8337f6"/>
+      <stop offset="1" stop-color="#4f1dd8"/>
+    </linearGradient>
+    <radialGradient id="ice" cx=".04" cy=".58" r=".65">
+      <stop stop-color="#9dffff"/>
+      <stop offset=".35" stop-color="#25dcff" stop-opacity=".95"/>
+      <stop offset=".73" stop-color="#00baff" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#009aff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="lilac" cx=".88" cy=".07" r=".74">
+      <stop stop-color="#e8a7ff"/>
+      <stop offset=".36" stop-color="#b351ff" stop-opacity=".9"/>
+      <stop offset=".7" stop-color="#7723f2" stop-opacity=".65"/>
+      <stop offset="1" stop-color="#715cff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="silk" x1=".29" y1="0" x2=".58" y2=".9">
+      <stop stop-color="#fff" stop-opacity=".88"/>
+      <stop offset=".13" stop-color="#d7ecff" stop-opacity=".52"/>
+      <stop offset=".44" stop-color="#76baff" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#60acff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="pool" x1=".14" y1=".14" x2=".64" y2=".91">
+      <stop stop-color="#87faff" stop-opacity=".27"/>
+      <stop offset=".55" stop-color="#0b61ff" stop-opacity=".82"/>
+      <stop offset="1" stop-color="#1b1dbd" stop-opacity=".88"/>
+    </linearGradient>
+    <radialGradient id="bloom" cx=".63" cy=".32" r=".41" gradientTransform="matrix(.92 -.58 .42 .97 -.07 .38)">
+      <stop stop-color="#fcf6ff" stop-opacity=".69"/>
+      <stop offset=".48" stop-color="#d6e0ff" stop-opacity=".34"/>
+      <stop offset="1" stop-color="#a4bdff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <g transform="rotate(-9 451 504)">
+    <rect x="187" y="333" width="532" height="339" rx="18" fill="url(#glass)"/>
+    <rect x="187" y="333" width="532" height="339" rx="18" fill="url(#ice)"/>
+    <rect x="187" y="333" width="532" height="339" rx="18" fill="url(#lilac)"/>
+    <path d="M187 551C455 614 454 356 719 384V654A18 18 0 0 1 701 672H205A18 18 0 0 1 187 654Z" fill="url(#silk)"/>
+    <path d="M187 614C390 658 555 414 719 456V654A18 18 0 0 1 701 672H205A18 18 0 0 1 187 654Z" fill="url(#pool)"/>
+    <rect x="187" y="333" width="532" height="339" rx="18" fill="url(#bloom)"/>
+  </g>
+</svg>

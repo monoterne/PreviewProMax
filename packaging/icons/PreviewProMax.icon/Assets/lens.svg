@@ -1,4 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs><linearGradient id="rim" x2=".8" y2="1"><stop stop-color="#fff"/><stop offset=".3" stop-color="#e7f1fa"/><stop offset=".52" stop-color="#819bb7"/><stop offset=".75" stop-color="#e0eaf6"/><stop offset="1" stop-color="#a0b5cd"/></linearGradient><linearGradient id="lens" x2=".7" y2="1"><stop stop-color="#e6f8ff" stop-opacity=".52"/><stop offset="1" stop-color="#70c3f2" stop-opacity=".2"/></linearGradient></defs>
-  <circle cx="651" cy="607" r="144" fill="url(#lens)" stroke="url(#rim)" stroke-width="26"/>
-  <circle cx="651" cy="607" r="130" fill="none" stroke="#29496b" stroke-opacity=".55" stroke-width="4"/>
-  <path d="M551 583a105 105 0 0 1 86-80" fill="none" stroke="#fff" stroke-opacity=".8" stroke-width="9" stroke-linecap="round"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="rim" x1=".27" y1=".06" x2=".79" y2=".97">
+      <stop stop-color="#fff"/>
+      <stop offset=".19" stop-color="#dfefff"/>
+      <stop offset=".44" stop-color="#7596c9"/>
+      <stop offset=".7" stop-color="#b9ddff"/>
+      <stop offset=".89" stop-color="#fff"/>
+      <stop offset="1" stop-color="#8fadd4"/>
+    </linearGradient>
+    <radialGradient id="lens" cx=".52" cy=".44" r=".59">
+      <stop stop-color="#adfaff" stop-opacity=".03"/>
+      <stop offset=".58" stop-color="#9aceff" stop-opacity=".11"/>
+      <stop offset=".84" stop-color="#8bd9ff" stop-opacity=".36"/>
+      <stop offset="1" stop-color="#eaffff" stop-opacity=".85"/>
+    </radialGradient>
+    <linearGradient id="glint" x1=".12" y1=".07" x2=".74" y2=".77">
+      <stop stop-color="#fff" stop-opacity=".75"/>
+      <stop offset=".52" stop-color="#fff" stop-opacity=".23"/>
+      <stop offset="1" stop-color="#e2f5ff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <circle cx="651" cy="607" r="145" fill="url(#lens)" stroke="url(#rim)" stroke-width="24"/>
+  <circle cx="651" cy="607" r="133" fill="none" stroke="#1b3567" stroke-opacity=".46" stroke-width="4"/>
+  <path fill="url(#glint)" d="M531 622A121 121 0 0 1 741 526Q625 495 531 622Z"/>
+  <path fill="none" stroke="#fff" stroke-opacity=".87" stroke-width="9" stroke-linecap="round" d="M551 583A105 105 0 0 1 637 503"/>
+</svg>

@@ -1,3 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs><linearGradient id="handle" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#485365"/><stop offset=".45" stop-color="#232e40"/><stop offset="1" stop-color="#111a28"/></linearGradient></defs>
-  <path d="m751 716 92 97" stroke="#c3d5e8" stroke-width="62" stroke-linecap="round"/>
-  <path d="m763 728 81 86" stroke="url(#handle)" stroke-width="49" stroke-linecap="round"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="grip" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#122344"/>
+      <stop offset=".42" stop-color="#152e51"/>
+      <stop offset=".55" stop-color="#536888"/>
+      <stop offset="1" stop-color="#1b3257"/>
+    </linearGradient>
+  </defs>
+  <path d="M768 734 843 813" fill="none" stroke="#bfd8f1" stroke-width="62" stroke-linecap="round"/>
+  <path d="M768 734 844 814" fill="none" stroke="url(#grip)" stroke-width="49" stroke-linecap="round"/>
+</svg>
