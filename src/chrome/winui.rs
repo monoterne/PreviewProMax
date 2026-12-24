@@ -223,8 +223,9 @@ impl Toolbar {
         }
         let (ready, result) = async_channel::bounded(1);
         let (commands, receiver) = async_channel::unbounded();
+        let parent = raw.hwnd.get();
         open(Request {
-            parent: raw.hwnd.get(),
+            parent,
             ready,
             commands,
         });
@@ -237,6 +238,13 @@ impl Toolbar {
                 last: Cell::new(None),
             };
             let _ = viewer.update_in(cx, |v, w, cx| {
+                // keep parent repaints out of the winui child
+                // safety: the viewer still owns this window on the gpui thread
+                unsafe {
+                    let hwnd = parent as HWND;
+                    let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                    SetWindowLongW(hwnd, GWL_STYLE, (style | WS_CLIPCHILDREN) as i32);
+                }
                 v.native_toolbar = Some(toolbar);
                 super::listen_for_commands(receiver, w, cx);
                 cx.notify();
@@ -419,6 +427,7 @@ struct Layout {
 
 const MARGIN: f32 = 10.;
 const BUTTON_HEIGHT: f32 = 34.;
+const BUTTON_TOP: f32 = (HEIGHT - BUTTON_HEIGHT) / 2.;
 
 impl Layout {
     fn for_window(v: &Viewer, w: &Window) -> Self {
@@ -525,9 +534,12 @@ impl Layout {
         unreachable!("unknown toolbar button {target}")
     }
 
+    fn visible_groups(&self) -> impl Iterator<Item = &Group> {
+        self.groups.iter().filter(|g| g.width > 0.)
+    }
+
     // limit the child window to buttons so the filename and gaps stay draggable
     fn clip_groups(self, hwnd: HWND) {
-        let top = (HEIGHT - BUTTON_HEIGHT) / 2.;
         // safety: combining copies temporary regions and windows takes ownership only on
         // success
         unsafe {
@@ -535,12 +547,12 @@ impl Layout {
             if region.is_null() {
                 return;
             }
-            for area in self.groups.iter().filter(|g| g.width > 0.) {
+            for area in self.visible_groups() {
                 let part = CreateRoundRectRgn(
                     self.px(area.x),
-                    self.px(top),
+                    self.px(BUTTON_TOP),
                     self.px(area.x + area.width) + 1,
-                    self.px(top + BUTTON_HEIGHT) + 1,
+                    self.px(BUTTON_TOP + BUTTON_HEIGHT) + 1,
                     self.px(8.),
                     self.px(8.),
                 );
@@ -612,9 +624,20 @@ impl State {
     fn controls(self, cx: &ViewContext<Bar>, first: &ElementRef<Button>) -> View {
         let theme = Theme::new(self.dark);
         let color = |hex: u32| Color::rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
+        let foreground = color(theme.text);
         let mut tint = color(theme.viewer);
         if crate::appearance::acrylic() {
             tint.a = if self.dark { 237 } else { 220 };
+        }
+        // winui fades the fill but switches the border immediately
+        let mut feedback = ResourceOverrides::new();
+        if !crate::appearance::high_contrast() {
+            let overlay = |a| Color { a, ..foreground };
+            feedback = feedback
+                .set("ButtonBorderThemeThickness", Thickness::uniform(0.))
+                .set("SubtleButtonBackground", overlay(0))
+                .set("SubtleButtonBackgroundPointerOver", overlay(20))
+                .set("SubtleButtonBackgroundPressed", overlay(32));
         }
         let mut groups = Vec::<View>::new();
         let mut focus_set = false;
@@ -647,7 +670,7 @@ impl State {
                 } else if selected {
                     color(theme.accent).into()
                 } else {
-                    color(theme.text).into()
+                    foreground.into()
                 };
                 let content: View = match value {
                     Some(text) => TextBlock::new()
@@ -663,6 +686,7 @@ impl State {
                         .into(),
                 };
                 let mut button = Button::new()
+                    .resource_overrides(feedback.clone())
                     .style(ButtonStyle::Subtle)
                     .width(self.layout.button_width(name) as f64)
                     .height(BUTTON_HEIGHT as f64)
@@ -674,16 +698,18 @@ impl State {
                     .automation_id(name)
                     .automation_name(&description)
                     .on_click(cx.message(Message::Command(name)));
-                if selected && enabled {
-                    button = button.background(color(theme.soft));
-                } else if matches!(name, "pageNumber" | "fitWidth") {
-                    button = button.background(color(theme.panel));
-                }
                 if enabled && !focus_set {
                     button = button.element_ref(first);
                     focus_set = true;
                 }
-                buttons.push(button.tooltip(help(name, description)));
+                // keep selection and field colors beneath the native hover and press states
+                let mut base = Border::new().corner_radius(4.);
+                if selected && enabled {
+                    base = base.background(color(theme.soft));
+                } else if matches!(name, "pageNumber" | "fitWidth") {
+                    base = base.background(color(theme.panel));
+                }
+                buttons.push(base.content(button.tooltip(help(name, description))).into());
             }
             groups.push(
                 StackPanel::new()
@@ -739,6 +765,16 @@ pub(super) fn caption(v: &Viewer, t: Theme, w: &Window, cx: &Context<Viewer>) ->
         .flex_shrink_0()
         .bg(t.toolbar_surface())
         .child(caption::drag_area())
+        // keep the caption hit test out of the native button groups
+        .children(layout.visible_groups().map(|area| {
+            div()
+                .absolute()
+                .left(px(MARGIN + area.x))
+                .top(px(layout.top() + BUTTON_TOP))
+                .w(px(area.width))
+                .h(px(BUTTON_HEIGHT))
+                .occlude()
+        }))
         .children(layout.groups.windows(2).filter_map(|pair| {
             let [a, b] = [pair[0], pair[1]];
             let space = b.x - a.x - a.width;

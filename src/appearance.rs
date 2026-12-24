@@ -9,18 +9,24 @@ pub struct Appearance {
 impl Global for Appearance {}
 
 #[cfg(windows)]
+pub(crate) fn high_contrast() -> bool {
+    use windows::UI::ViewManagement::AccessibilitySettings;
+    AccessibilitySettings::new()
+        .and_then(|s| s.HighContrast())
+        .unwrap_or(true)
+}
+
+#[cfg(windows)]
 pub(crate) fn acrylic() -> bool {
     use std::sync::LazyLock;
-    use windows::UI::ViewManagement::{AccessibilitySettings, UISettings};
+    use windows::UI::ViewManagement::UISettings;
     // match d3d and winui materials because transparent swap chains require directcomposition
     static ENABLED: LazyLock<bool> = LazyLock::new(|| {
         std::env::var_os("GPUI_DISABLE_DIRECT_COMPOSITION").is_none()
             && UISettings::new()
                 .and_then(|s| s.AdvancedEffectsEnabled())
                 .unwrap_or(false)
-            && !AccessibilitySettings::new()
-                .and_then(|s| s.HighContrast())
-                .unwrap_or(true)
+            && !high_contrast()
     });
     *ENABLED
 }
