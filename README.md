@@ -9,8 +9,6 @@ A desktop PDF viewer for macOS, Windows, and Linux built with [GPUI Kit](https:/
 
 ## Install and update
 
-These channels install the latest published release. To try the native rewrite before release, [build from source](#build).
-
 **macOS** (Apple Silicon, macOS 15 or later for the native viewer)
 
 ```sh
