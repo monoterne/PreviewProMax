@@ -104,6 +104,12 @@ On macOS and Windows, click **+** after the last tab to add a tab or the overlap
 
 On the native macOS and Windows toolbars, click the page count to jump to a page or the zoom percentage to fit the page width. On Windows, press `F6` to focus the WinUI toolbar, use `Tab` or `Shift+Tab` to move between controls and press `Escape` to return to the PDF.
 
+Click **Drawing tools** or press `A` to open the toolbar below the tabs. Pick a tool to start, then switch tools directly. Click the active tool again or choose the arrow to return to text selection. **Done**, `X` or `Escape` closes the toolbar. Each tab remembers its tool, colors and line width while it stays open.
+
+Pencil starts in red and Highlighter starts in yellow. Drag across text with Highlighter, Underline or Strikethrough to mark several passages in a row. To mark just one passage, select the text first and then choose a text tool or a highlight color.
+
+With focus in the drawing toolbar, use the arrow keys to move between controls and `Enter` or `Space` to activate one. On macOS, the **Markup** menu also lists the tools.
+
 Use Command (⌘) for Mod on macOS and Ctrl on Windows and Linux.
 
 | Action | Shortcut |
@@ -129,11 +135,12 @@ Use Command (⌘) for Mod on macOS and Ctrl on Windows and Linux.
 | Pencil | P |
 | Rectangle | R |
 | Circle | C |
-| Show or hide Highlighter options | M |
+| Highlighter | M |
 | Eraser | E |
 | Tool color (red / green / blue / yellow / pink / black / white) | 1 / 2 / 3 / 4 / 5 / 6 / 7 |
 | Drawing line width (thin / medium / thick) | 8 / 9 / 0 |
-| Stop drawing | X |
+| Close Drawing Tools | X or Escape |
+| Undo / redo | Mod+Z / Mod+Shift+Z |
 | Highlight yellow | Shift+Y |
 | Highlight green | Shift+G |
 | Highlight blue | Shift+B |

@@ -3,12 +3,29 @@ use crate::{
     i18n::tr,
     sidebar,
     storage::SavedWindow,
-    viewer::{Operation, Popup, Selection, Tab, Tool, Viewer},
+    viewer::{Operation, Selection, Tab, Tool, Viewer},
 };
 use gpui::{prelude::*, *};
 
+pub const TOOL_KEYS: &[(&str, &str)] = &[
+    ("a", "drawingTools"),
+    ("p", "pencil"),
+    ("m", "highlighter"),
+    ("r", "rectangle"),
+    ("c", "circle"),
+    ("e", "eraser"),
+    ("u", "underline"),
+    ("s", "strikethrough"),
+    ("x", "doneDrawing"),
+];
 pub const SWATCHES: [&str; 7] = ["red", "green", "blue", "yellow", "pink", "black", "white"];
-pub const WIDTHS: [&str; 3] = ["thin", "medium", "thick"];
+pub const HIGHLIGHT_KEYS: [(&str, usize); 4] = [
+    ("shift-y", 3),
+    ("shift-g", 1),
+    ("shift-b", 2),
+    ("shift-p", 4),
+];
+pub const WIDTHS: [(&str, f32); 3] = [("thin", 2.), ("medium", 4.), ("thick", 8.)];
 
 impl Viewer {
     pub(crate) fn has_native_toolbar(&self) -> bool {
@@ -54,7 +71,6 @@ impl Viewer {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.popup = None;
         self.jump(page, pos, cx);
         if self.number.read(cx).edited() {
             self.reset_number(w, cx);
@@ -152,27 +168,66 @@ impl Viewer {
         }
         self.changed(cx);
     }
-    fn stop_drawing(&mut self) {
-        self.tool = None;
+    pub(crate) fn has_selection(&self) -> bool {
+        self.selection.is_some() && self.selecting.is_none()
+    }
+
+    pub(crate) fn uses_ink(&self) -> bool {
+        matches!(self.tab().tools.active, Some(Tool::Select | Tool::Draw(_)))
+            && !self.has_selection()
+    }
+
+    pub(crate) fn uses_highlighter(&self) -> bool {
+        self.tab().tools.active == Some(Tool::Highlight) || self.has_selection()
+    }
+
+    fn set_tool(&mut self, tool: Option<Tool>) {
         self.stroke = None;
+        if self.selecting.take().is_some() || matches!(tool, Some(Tool::Draw(_) | Tool::Erase)) {
+            self.selection = None;
+        }
+        self.tab_mut().tools.active = tool;
     }
-    fn show_highlighter(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.stop_drawing();
-        self.popup = Some(Popup::Markup);
-        let current = COLORS
-            .iter()
-            .position(|&c| Some(c) == self.color)
-            .unwrap_or(0);
-        w.focus(&self.swatches[current], cx);
+
+    fn tool_button(&self, tool: Tool) -> &FocusHandle {
+        let i = Tool::ALL.iter().position(|&t| t == tool).unwrap();
+        &self.tool_buttons[i]
     }
-    fn markup(&mut self, style: Option<Style>, w: &mut Window, cx: &mut Context<Self>) {
+
+    fn choose_tool(&mut self, tool: Tool, w: &mut Window, cx: &mut Context<Self>) {
+        let tools = &self.tab().tools;
+        if self.has_selection()
+            && let Some(style) = tool.style(tools.highlight)
+        {
+            self.set_tool(tools.active.map(|_| Tool::Select));
+            self.markup(Some(style), w, cx);
+        } else {
+            self.set_tool(Some(if tools.active == Some(tool) {
+                Tool::Select
+            } else {
+                tool
+            }));
+        }
+        if self.drawing_focus.contains_focused(w, cx) {
+            w.focus(self.tool_button(tool), cx);
+        } else {
+            w.focus(&self.focus, cx);
+        }
+    }
+
+    pub(crate) fn highlight_with(&mut self, color: u32, w: &mut Window, cx: &mut Context<Self>) {
+        self.tab_mut().tools.highlight = color;
+        if self.tab().tools.active != Some(Tool::Highlight) || self.has_selection() {
+            self.choose_tool(Tool::Highlight, w, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn markup(&mut self, style: Option<Style>, w: &mut Window, cx: &mut Context<Self>) {
         let Some(sel) = self.selection.take() else {
             self.message(tr("selectTextFirst"), w, cx);
             return;
         };
-        if self.popup.take().is_some() {
-            w.focus(self.tools_return_focus(), cx);
-        }
         let tab = self.tab();
         if style.is_none()
             && sel.start == (1, 0)
@@ -230,12 +285,6 @@ impl Viewer {
                 _ => {}
             }
             return;
-        }
-        if matches!(
-            name,
-            "toggleSidebar" | "pages" | "contents" | "find" | "pageNumber"
-        ) {
-            self.popup = None;
         }
         let doc = self.tab().info.is_some();
         if !self.command_available(name) {
@@ -334,53 +383,27 @@ impl Viewer {
                 tab.pending_hit = None;
                 tab.state.rotation = (tab.state.rotation + 90) % 360;
             }
-            "drawingTools" if self.popup.is_some() => {
-                self.popup = None;
-                w.focus(self.tools_return_focus(), cx);
+            "drawingTools" if self.tab().tools.active.is_none() => {
+                self.set_tool(Some(Tool::Select));
+                w.focus(self.tool_button(Tool::Draw(Shape::Pencil)), cx);
             }
-            "drawingTools" => {
-                self.popup = Some(Popup::Drawing);
-                w.focus(&self.first_tool, cx);
-            }
-            "highlighter" if self.popup == Some(Popup::Markup) => {
-                self.popup = Some(Popup::Drawing);
-                w.focus(&self.highlighter, cx);
-            }
-            "highlighter" => {
-                self.show_highlighter(w, cx);
-            }
-            "lineWidth" => {
-                self.popup = Some(Popup::Width);
-                let i = if self.width == 2. {
-                    0
-                } else if self.width == 4. {
-                    1
-                } else {
-                    2
-                };
-                w.focus(&self.widths[i], cx);
-            }
-            "pencil" | "rectangle" | "circle" | "eraser" | "doneDrawing" => {
-                let tool = match name {
-                    "pencil" => Some(Tool::Draw(Shape::Pencil)),
-                    "rectangle" => Some(Tool::Draw(Shape::Rectangle)),
-                    "circle" => Some(Tool::Draw(Shape::Circle)),
-                    "eraser" => Some(Tool::Erase),
-                    _ => None,
-                };
-                self.stroke = None;
-                self.tool = if self.tool == tool { None } else { tool };
-                self.popup = None;
-                w.focus(&self.focus, cx);
-            }
-            "resetColor" => {
-                self.color = None;
-                self.popup = None;
-                w.focus(self.tools_return_focus(), cx);
+            "drawingTools" | "doneDrawing" => {
+                self.set_tool(None);
+                w.focus(
+                    if name == "drawingTools" {
+                        self.tools_return_focus()
+                    } else {
+                        &self.focus
+                    },
+                    cx,
+                );
             }
             "undo" | "redo" => {
                 // mouse-up must not commit a new edit after history changed
                 self.stroke = None;
+                if self.selecting.take().is_some() {
+                    self.selection = None;
+                }
                 let operation = if name == "undo" {
                     Operation::Undo
                 } else {
@@ -398,26 +421,22 @@ impl Viewer {
                     }
                 }
             }
-            "underline" => self.markup(Some(Style::Underline), w, cx),
-            "strikethrough" => self.markup(Some(Style::Strike), w, cx),
             "removeMarkup" => self.markup(None, w, cx),
-            _ if SWATCHES.contains(&name) => {
-                let color = COLORS[SWATCHES.iter().position(|v| *v == name).unwrap()];
-                self.color = Some(color);
-                if self.popup == Some(Popup::Markup) {
-                    self.markup(Some(Style::Highlight(color)), w, cx);
+            _ if let Some(tool) = Tool::ALL.into_iter().find(|t| t.name() == name) => {
+                self.choose_tool(tool, w, cx);
+            }
+            _ if let Some(i) = SWATCHES.iter().position(|&v| v == name) => {
+                if self.uses_highlighter() {
+                    return self.highlight_with(COLORS[i], w, cx);
+                }
+                if self.uses_ink() {
+                    self.tab_mut().tools.ink = COLORS[i];
                 }
             }
-            _ if WIDTHS.contains(&name) => {
-                self.width = match name {
-                    "thin" => 2.,
-                    "medium" => 4.,
-                    _ => 8.,
-                };
-                if self.popup == Some(Popup::Width) {
-                    self.popup = Some(Popup::Drawing);
-                    w.focus(&self.width_button, cx);
-                }
+            _ if self.uses_ink()
+                && let Some(&(_, width)) = WIDTHS.iter().find(|(key, _)| *key == name) =>
+            {
+                self.tab_mut().tools.width = width;
             }
             _ => return,
         }
@@ -485,23 +504,12 @@ impl Viewer {
             cx.stop_propagation();
         }
         if k == "tab" && !m.control {
-            if m.shift && self.popup.is_some() && self.first_tool.is_focused(w) {
-                w.focus(self.tools_return_focus(), cx);
-            } else if m.shift {
+            if m.shift {
                 w.focus_prev(cx)
             } else {
                 w.focus_next(cx)
             }
             self.reveal_focused_link(w, cx);
-            if self.popup.is_some() && !self.palette_focus.contains_focused(w, cx) {
-                // resume toolbar tab order after the deferred panel's last control
-                if !m.shift {
-                    w.focus(self.tools_return_focus(), cx);
-                    w.focus_next(cx);
-                }
-                self.popup = None;
-                cx.notify();
-            }
             return;
         }
         if k == "tab" && m.control {
@@ -510,21 +518,20 @@ impl Viewer {
             return;
         }
         if k == "escape" {
-            if self.popup.take().is_some() {
-                w.focus(self.tools_return_focus(), cx);
-                cx.notify();
-                return;
-            }
             if search {
                 self.command("pages", w, cx);
             } else if number {
                 self.reset_number(w, cx);
             } else {
                 self.tab_mut().pending_hit = None;
-                self.tool = None;
+                let in_toolbar = self.drawing_focus.contains_focused(w, cx);
+                self.set_tool(None);
                 self.selection = None;
-                self.selecting = None;
-                self.stroke = None;
+                if in_toolbar {
+                    w.focus(self.tools_return_focus(), cx);
+                    cx.notify();
+                    return;
+                }
             }
             w.focus(&self.focus, cx);
             cx.notify();
@@ -554,17 +561,33 @@ impl Viewer {
         }
         if !self.focus.is_focused(w) && matches!(k, "left" | "right" | "up" | "down" | "space") {
             if self.tools_button.is_focused(w) && matches!(k, "up" | "down") {
-                self.popup = Some(Popup::Drawing);
+                if self.tab().tools.active.is_none() {
+                    self.set_tool(Some(Tool::Select));
+                }
                 w.focus(
                     if k == "up" {
                         &self.done_tool
                     } else {
-                        &self.first_tool
+                        &self.tool_buttons[0]
                     },
                     cx,
                 );
                 cx.stop_propagation();
                 cx.notify();
+            } else if self.drawing_focus.contains_focused(w, cx) && k != "space" {
+                let first = &self.tool_buttons[0];
+                if matches!(k, "left" | "up") {
+                    if first.is_focused(w) {
+                        w.focus(&self.done_tool, cx);
+                    } else {
+                        w.focus_prev(cx);
+                    }
+                } else if self.done_tool.is_focused(w) {
+                    w.focus(first, cx);
+                } else {
+                    w.focus_next(cx);
+                }
+                cx.stop_propagation();
             }
             return;
         }
@@ -583,17 +606,12 @@ impl Viewer {
             match k {
                 "r" => "rotatePages",
                 "backspace" => "removeMarkup",
-                "b" | "g" | "y" | "p" if self.tab().info.is_some() => {
-                    self.stop_drawing();
-                    let color = COLORS[match k {
-                        "b" => 2,
-                        "g" => 1,
-                        "p" => 4,
-                        _ => 3,
-                    }];
-                    self.color = Some(color);
-                    self.markup(Some(Style::Highlight(color)), w, cx);
-                    self.changed(cx);
+                _ if self.tab().info.is_some()
+                    && let Some(&(_, i)) = HIGHLIGHT_KEYS
+                        .iter()
+                        .find(|(key, _)| key.strip_prefix("shift-") == Some(k)) =>
+                {
+                    self.highlight_with(COLORS[i], w, cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -611,15 +629,7 @@ impl Viewer {
                 "d" => "darkMode",
                 "i" => "invertImages",
                 "l" => "lightPages",
-                "a" => "drawingTools",
-                "p" => "pencil",
-                "r" => "rectangle",
-                "c" => "circle",
-                "e" => "eraser",
-                "x" => "doneDrawing",
-                "m" => "highlighter",
-                "u" => "underline",
-                "s" => "strikethrough",
+                _ if let Some(&(_, name)) = TOOL_KEYS.iter().find(|(key, _)| *key == k) => name,
                 "up" | "down" | "space" if self.tab().info.is_some() => {
                     let dy = match k {
                         "up" => -48.,
@@ -637,9 +647,9 @@ impl Viewer {
                     self.go(usize::MAX, None, w, cx);
                     return;
                 }
-                _ if self.tool.is_some() || self.popup.is_some() => match k.parse::<usize>() {
+                _ if self.tab().tools.active.is_some() => match k.parse::<usize>() {
                     Ok(n @ 1..=7) => SWATCHES[n - 1],
-                    Ok(n @ (0 | 8 | 9)) => WIDTHS[(n + 2) % 10],
+                    Ok(n @ (0 | 8 | 9)) => WIDTHS[(n + 2) % 10].0,
                     _ => return,
                 },
                 _ => return,

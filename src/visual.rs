@@ -218,29 +218,6 @@ impl Capture {
     }
 
     fn panels(&mut self, root: &Path) -> Result<()> {
-        self.command("pages")?;
-        self.command("drawingTools")?;
-        self.capture("tools")?;
-        self.command("red")?;
-        let selected = self.capture("swatches")?;
-        // the palette ends directly below the drawing button
-        let red = crate::annotations::COLORS[0];
-        let right = (0..self.width)
-            .rev()
-            .find(|&x| self.pixel(&selected, [x as f32, 24.]) == red)
-            .expect("toolbar color preview") as f32
-            + 38.;
-        for offset in [218., 171., 124.] {
-            assert_eq!(self.pixel(&selected, [right - offset, 85.]), red);
-        }
-        assert_eq!(
-            self.pixel(&selected, [right - 77., 85.]),
-            crate::annotations::highlight_color(red)
-        );
-        assert_ne!(self.pixel(&selected, [right - 30., 85.]), red);
-        self.command("highlighter")?;
-        self.capture("markup")?;
-        self.command("drawingTools")?;
         self.command("contents")?;
         self.capture("contents")?;
         self.command("pages")?;
@@ -314,6 +291,50 @@ fn viewer() -> Result<()> {
 }
 
 #[test]
+fn drawing_bar_shows_ink_and_highlight_swatches() -> Result<()> {
+    use crate::annotations::{COLORS, highlight_color};
+    fs::create_dir_all(".tmp/visual")?;
+    for width in [480, 860, 1320] {
+        for dark in [false, true] {
+            let root = tempfile::tempdir()?;
+            fs::write(root.path().join("1.pdf"), smoke::PDF)?;
+            let mut capture = Capture::open(root.path(), width, 1, dark)?;
+            capture.wait(|v| v.tab().image(1, false).is_some())?;
+            let top = capture
+                .window
+                .update(&mut capture.app, |v, _, _| v.top as u32)?;
+            for (name, command) in [("tools", "pencil"), ("markup", "highlighter")] {
+                capture.command(command)?;
+                let frame = capture.capture(name)?;
+                let bottom = capture
+                    .window
+                    .update(&mut capture.app, |v, _, _| v.top as u32)?;
+                let painted = |color| {
+                    (top..bottom).any(|y| {
+                        (0..width)
+                            .filter(|&x| capture.pixel(&frame, [x as f32, y as f32]) == color)
+                            .count()
+                            >= 10
+                    })
+                };
+                assert!(painted(Theme::new(dark).accent));
+                for color in COLORS {
+                    assert!(
+                        painted(if command == "highlighter" {
+                            highlight_color(color)
+                        } else {
+                            color
+                        }),
+                        "{name} at {width}: {color:x}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn text_fills_keep_the_ink_crisp_on_both_papers() -> Result<()> {
     use crate::{
         annotations::{COLORS, highlight_color},
@@ -376,7 +397,6 @@ fn text_fills_keep_the_ink_crisp_on_both_papers() -> Result<()> {
         let mut samples = Vec::new();
         for (line, swatch) in [3, 1, 2, 4, 0, 5, 6].into_iter().enumerate() {
             let rect = select(&mut capture, line)?;
-            capture.command("highlighter")?;
             capture.command(crate::controls::SWATCHES[swatch])?;
             samples.push((rect, swatch));
         }
@@ -607,7 +627,7 @@ fn switching_tabs_paints_cached_pages_and_animates_the_selection() -> Result<()>
 }
 
 #[test]
-fn palette_opens_with_short_motion_and_respects_reduce_motion() -> Result<()> {
+fn drawing_bar_opens_with_short_motion_and_respects_reduce_motion() -> Result<()> {
     let dir = tempfile::tempdir()?;
     fs::write(dir.path().join("1.pdf"), smoke::PDF)?;
     let mut capture = Capture::open(dir.path(), 1320, 1, true)?;
@@ -617,8 +637,8 @@ fn palette_opens_with_short_motion_and_respects_reduce_motion() -> Result<()> {
     })?;
     let animate = capture.app.update(|cx| crate::chrome::motion_enabled(cx));
     let different_pixels = |a: &RgbaImage, b: &RgbaImage| {
-        (44..370)
-            .flat_map(|y| (780..1060).map(move |x| (x, y)))
+        (86..129)
+            .flat_map(|y| (180..1120).map(move |x| (x, y)))
             .filter(|&(x, y)| a.get_pixel(x, y) != b.get_pixel(x, y))
             .count()
     };

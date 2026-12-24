@@ -1,5 +1,6 @@
 #[cfg(any(windows, target_os = "linux"))]
 mod caption;
+mod drawing;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 #[cfg(any(target_os = "linux", test))]
@@ -8,12 +9,10 @@ pub(crate) mod prompt;
 pub(crate) mod winui;
 
 use crate::{
-    annotations::{COLORS, Shape, highlight_color},
-    controls::{SWATCHES, WIDTHS},
     i18n::{plural, tr},
     icons::icon,
     menus,
-    viewer::{Popup, Tool, Viewer},
+    viewer::{Tool, Viewer},
 };
 use gpui::component::{
     ActiveTheme, Disableable, Selectable, Sizable, Size as ControlSize, StyleSized,
@@ -26,13 +25,12 @@ use gpui::component::{
 use gpui::{prelude::*, *};
 #[cfg(target_os = "macos")]
 use std::sync::LazyLock;
-use std::time::Duration;
 
 #[cfg(any(windows, target_os = "linux"))]
 const CAPTION_BUTTON_WIDTH: f32 = 46.;
 #[cfg(windows)]
 pub(crate) const WINDOW_CONTROLS_WIDTH: f32 = 3. * CAPTION_BUTTON_WIDTH;
-#[cfg(all(not(windows), any(not(target_os = "linux"), test)))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) const WINDOW_CONTROLS_WIDTH: f32 = 0.;
 
 #[derive(Clone, Copy)]
@@ -286,20 +284,6 @@ pub(crate) fn selection_spring(target: f32) -> SpringAnimation<f32> {
         .with_epsilon(0.004)
 }
 
-fn keycap(label: &'static str, t: Theme) -> Div {
-    row()
-        .justify_center()
-        .text_size(px(10.))
-        .min_w(px(16.))
-        .h(px(16.))
-        .px(px(3.))
-        .rounded_sm()
-        .bg(rgb(t.subtle))
-        .text_color(rgb(t.muted))
-        .border_1()
-        .border_color(rgb(t.strong))
-        .child(label)
-}
 fn hint(action: &str) -> &'static str {
     match action {
         "pages" => "T",
@@ -397,9 +381,6 @@ pub(super) fn listen_for_commands(
                     if v.modal.is_some() {
                         return;
                     }
-                    if name != "drawingTools" {
-                        v.popup = None;
-                    }
                     w.focus(&v.focus, cx);
                     v.commit_number(w, cx);
                     v.command(name, w, cx);
@@ -422,6 +403,7 @@ pub(crate) fn action(
 ) -> Button {
     let title = tr(label_key(name));
     Button::new(id)
+        .debug_selector(|| id.into())
         .ghost()
         .accessibility_label(title)
         .tab_stop(enabled)
@@ -515,50 +497,17 @@ impl Viewer {
     }
 
     fn tool_name(&self) -> Option<&'static str> {
-        Some(match self.tool? {
-            Tool::Draw(Shape::Pencil) => "pencil",
-            Tool::Draw(Shape::Circle) => "circle",
-            Tool::Draw(Shape::Rectangle) => "rectangle",
-            Tool::Erase => "eraser",
-        })
+        self.tab().tools.active.map(Tool::name)
     }
 
-    fn drawing_control(&self, button: Button, t: Theme, cx: &mut Context<Self>) -> Div {
-        let label = self
-            .tool_name()
-            .map(|name| tr("activeDrawingTool").replace("{tool}", tr(name)))
-            .unwrap_or_else(|| tr("drawingTools").into());
-        let control = row().relative().child(
-            button
-                .track_focus(&self.tools_button)
-                .accessibility_label(label.clone())
-                .tooltip(help("drawingTools", label)),
-        );
-        self.with_palette(control, t, cx)
-    }
-
-    fn with_palette(&self, control: Div, t: Theme, cx: &mut Context<Self>) -> Div {
-        if self.popup.is_none() || self.modal.is_some() {
-            return control;
-        }
-        // treat the toggle and panel as one palette and pass outside clicks through
-        let bounds = std::rc::Rc::new(std::cell::Cell::new(None));
-        let panel = bounds.clone();
-        control
-            .child(deferred(self.popup(t, cx)))
-            .on_children_prepainted(move |children, _, _| {
-                panel.set(children.last().copied());
-            })
-            .on_mouse_down_out(cx.listener(move |v, e: &MouseDownEvent, w, cx| {
-                if !bounds.get().is_some_and(|b| b.contains(&e.position)) {
-                    v.popup = None;
-                    w.focus(&v.focus, cx);
-                    cx.notify();
-                }
-            }))
-    }
-
-    fn toolbar(&self, width: f32, t: Theme, w: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn toolbar(
+        &self,
+        width: f32,
+        height: f32,
+        t: Theme,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let tab = self.tab();
         let doc = tab.info.is_some();
         let narrow = width <= 800.;
@@ -581,15 +530,22 @@ impl Viewer {
         } else {
             padding
         };
-        let tool = self.tool_name().unwrap_or("pencil");
+        let tool = self.tool_name();
         let mut control = |name, symbol, selected: bool, enabled: bool, cx: &mut Context<Self>| {
             let icon = glyph(symbol, selected, cx);
             let el = icon_action(name, enabled, cx).selected(selected);
             let el = match name {
                 "toggleSidebar" | "find" => el.aria_expanded(selected),
-                "drawingTools" => el
-                    .aria_expanded(self.popup.is_some())
-                    .toggled(self.tool.is_some()),
+                "drawingTools" => {
+                    let label = tool
+                        .map(|name| tr("activeDrawingTool").replace("{tool}", tr(name)))
+                        .unwrap_or_else(|| tr("drawingTools").into());
+                    el.track_focus(&self.tools_button)
+                        .accessibility_label(label.clone())
+                        .tooltip(help(name, label))
+                        .aria_expanded(selected)
+                        .toggled(selected)
+                }
                 "darkMode" | "lightPages" | "invertImages" => el.toggled(selected),
                 _ => return el.child(icon),
             };
@@ -618,51 +574,19 @@ impl Viewer {
                 surface.child(transform(icon, scale))
             })
         };
-        let color_name = COLORS
-            .iter()
-            .position(|&c| Some(c) == self.color)
-            .map(|i| SWATCHES[i])
-            .unwrap_or("noColor");
-        let swatch = row()
-            .id("color-preview")
-            .role(Role::Image)
-            .aria_label(tr("toolColor"))
-            .aria_description(tr(color_name))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .size(px(32.))
-            .flex_shrink_0()
-            .rounded_full()
-            .border_1()
-            .border_color(rgb(t.strong))
-            .justify_center()
-            .bg(rgb(self.color.map_or(t.panel, |color| {
-                if self.tool.is_none() && matches!(self.popup, None | Some(Popup::Markup)) {
-                    highlight_color(color)
-                } else {
-                    color
-                }
-            })))
-            .when(self.color.is_none(), |el| {
-                el.border_color(rgb(t.border))
-                    .child(icon("noColor").text_color(rgb(t.muted)).size(px(24.)))
-            });
         let title_width = if narrow {
-            width - left - 350. - caption_width
+            width - left - 314. - caption_width
         } else {
             width / 2. - left - 215.
         };
-        // eight buttons, seven gaps and navigation clearance
-        let right = padding + 8. * 32. + 7. * 4. + 8. + caption_width;
+        // seven buttons, six gaps and navigation clearance
+        let right = padding + 7. * 32. + 6. * 4. + 8. + caption_width;
         let shift = if narrow {
             0.
         } else {
             (right + 158. - width / 2.).max(0.)
         };
-        let bar = row()
-            .relative()
-            .w_full()
-            .h(px(self.top - GPUI_TAB_BAR_HEIGHT))
-            .flex_shrink_0();
+        let bar = row().relative().w_full().h(px(height)).flex_shrink_0();
         #[cfg(any(windows, target_os = "linux"))]
         let bar = bar.when(client_caption, |el| el.child(caption::drag_area()));
         let mut bar = bar
@@ -692,26 +616,27 @@ impl Viewer {
                     .top(px(8.))
                     .when(client_caption, |el| el.occlude())
                     .when(doc, |el| {
-                        el.child(swatch)
-                            .child(self.drawing_control(
-                                control(
-                                    "drawingTools",
-                                    tool,
-                                    self.popup.is_some() || self.tool.is_some(),
-                                    true,
-                                    cx,
-                                ),
-                                t,
-                                cx,
-                            ))
-                            .child(control(
-                                "find",
-                                "search",
-                                tab.state.sidebar && tab.state.panel == "search",
-                                true,
-                                cx,
-                            ))
-                            .child(control("rotatePages", "rotate", false, true, cx))
+                        el.child(control(
+                            "drawingTools",
+                            "drawingTools",
+                            tool.is_some(),
+                            true,
+                            cx,
+                        ))
+                        .child(control(
+                            "find",
+                            "search",
+                            tab.state.sidebar && tab.state.panel == "search",
+                            true,
+                            cx,
+                        ))
+                        .child(control(
+                            "rotatePages",
+                            "rotate",
+                            false,
+                            true,
+                            cx,
+                        ))
                     })
                     .child(control("darkMode", "moon", self.dark, true, cx))
                     .child(control(
@@ -1110,235 +1035,6 @@ impl Viewer {
             .child(body)
             .into_any_element()
     }
-    fn popup(&self, t: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let markup = self.popup == Some(Popup::Markup);
-        let mut panel = stack()
-            .id("popup")
-            .track_scroll(&self.palette_scroll)
-            .track_focus(&self.palette_focus)
-            .max_h(px((self.top + self.view[1] - 56.).max(60.)))
-            .overflow_y_scroll()
-            .occlude()
-            .absolute()
-            .top(px(40.))
-            .right_0()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .bg(rgb(t.panel))
-            .rounded(cx.theme().radius_lg)
-            .p(px(8.))
-            .border_1()
-            .border_color(rgb(t.border))
-            .shadow(t.panel_shadow())
-            .w(px(248.))
-            .gap(px(8.));
-        let mut tools = row().gap(px(4.)).mb(px(4.));
-        for (name, symbol) in [
-            ("pencil", "pencil"),
-            ("rectangle", "rectangle"),
-            ("circle", "circle"),
-            ("highlighter", "highlight"),
-            ("eraser", "eraser"),
-        ] {
-            let active = self.tool_name() == Some(name) || (name == "highlighter" && markup);
-            let mut dot = div().size(px(8.)).rounded_full();
-            if let Some(color) = self.color
-                && name != "eraser"
-            {
-                let color = if name == "highlighter" {
-                    highlight_color(color)
-                } else {
-                    color
-                };
-                dot = dot.bg(rgb(color)).border_1().border_color(rgb(t.muted));
-            }
-            tools = tools.child(
-                row().flex_1().justify_center().child(
-                    action(name, name, true, cx)
-                        .p_0()
-                        .w(px(36.))
-                        .h(px(54.))
-                        .selected(active)
-                        .when(name == "pencil", |el| el.track_focus(&self.first_tool))
-                        .when(name == "highlighter", |el| {
-                            el.track_focus(&self.highlighter).aria_expanded(markup)
-                        })
-                        .when(name != "highlighter", |el| {
-                            el.toggled(self.tool_name() == Some(name))
-                        })
-                        .child(
-                            stack()
-                                .items_center()
-                                .gap_0p5()
-                                .child(
-                                    icon(symbol)
-                                        .text_color(rgb(if active { t.accent } else { t.text }))
-                                        .size(px(18.)),
-                                )
-                                .child(dot)
-                                .child(keycap(hint(name), t)),
-                        ),
-                ),
-            );
-        }
-        panel = panel.child(tools);
-        if markup {
-            for name in ["underline", "strikethrough", "removeMarkup"] {
-                panel = panel.child(
-                    action(name, name, true, cx).child(
-                        row()
-                            .w_full()
-                            .justify_between()
-                            .child(tr(name))
-                            .child(keycap(hint(name), t)),
-                    ),
-                );
-            }
-        }
-        let edits = self.edits();
-        panel = panel.child(
-            row()
-                .justify_between()
-                .child(
-                    div()
-                        .pl(px(4.))
-                        .text_size(px(12.))
-                        .text_color(rgb(t.muted))
-                        .child(tr("color")),
-                )
-                .child(
-                    row()
-                        .child(
-                            icon_action("undo", edits.is_some_and(|e| e.can_undo()), cx)
-                                .child(glyph("undo", false, cx))
-                                .when(edits.is_some_and(|e| e.can_undo()), |el| {
-                                    el.track_focus(&self.undo_button)
-                                })
-                                .size(px(24.)),
-                        )
-                        .child(
-                            icon_action("redo", edits.is_some_and(|e| e.can_redo()), cx)
-                                .child(glyph("redo", false, cx))
-                                .when(edits.is_some_and(|e| e.can_redo()), |el| {
-                                    el.track_focus(&self.redo_button)
-                                })
-                                .size(px(24.)),
-                        ),
-                ),
-        );
-        let mut colors = row().justify_center();
-        for (i, name) in SWATCHES.iter().enumerate() {
-            let color = COLORS[i];
-            colors = colors.child(
-                stack()
-                    .items_center()
-                    .gap(px(2.))
-                    .child(
-                        action(name, name, true, cx)
-                            .track_focus(&self.swatches[i])
-                            .toggled(self.color == Some(color))
-                            .with_size(ControlSize::Small)
-                            .p_0()
-                            .size_6()
-                            .rounded(px(12.))
-                            .when(self.color == Some(color), |el| {
-                                el.border_2().border_color(cx.theme().ring)
-                            })
-                            .child(
-                                div()
-                                    .size(px(18.))
-                                    .rounded_full()
-                                    .bg(rgb(if markup {
-                                        highlight_color(color)
-                                    } else {
-                                        color
-                                    }))
-                                    .border_1()
-                                    .border_color(rgb(t.strong)),
-                            ),
-                    )
-                    .child(keycap(["1", "2", "3", "4", "5", "6", "7"][i], t)),
-            );
-        }
-        panel = panel.child(
-            colors.child(
-                icon_action("resetColor", true, cx)
-                    .child(glyph("noColor", false, cx))
-                    .with_size(ControlSize::Small)
-                    .size_6()
-                    .mb(px(18.)),
-            ),
-        );
-        if !markup {
-            panel = panel.child(
-                row()
-                    .justify_between()
-                    .text_color(rgb(t.muted))
-                    .text_size(px(12.))
-                    .px(px(4.))
-                    .child(tr("lineWidth"))
-                    .child(row().children(["8", "9", "0"].into_iter().map(|n| keycap(n, t)))),
-            );
-            if self.popup == Some(Popup::Width) {
-                for (i, name) in WIDTHS.into_iter().enumerate() {
-                    panel = panel.child(
-                        action(name, name, true, cx)
-                            .track_focus(&self.widths[i])
-                            .with_size(ControlSize::Small)
-                            .h_7()
-                            .label(tr(name)),
-                    );
-                }
-            } else {
-                let name = if self.width == 2. {
-                    "thin"
-                } else if self.width == 4. {
-                    "medium"
-                } else {
-                    "thick"
-                };
-                panel = panel.child(
-                    action("lineWidth", "lineWidth", true, cx)
-                        .track_focus(&self.width_button)
-                        .mx_1()
-                        .with_variant(ButtonVariant::Default)
-                        .child(
-                            row()
-                                .w_full()
-                                .justify_between()
-                                .child(tr(name))
-                                .child(icon("chevrons").size(px(12.)).text_color(rgb(t.text))),
-                        ),
-                );
-            }
-            panel = panel.child(
-                action("doneDrawing", "doneDrawing", true, cx)
-                    .track_focus(&self.done_tool)
-                    .mt_1()
-                    .child(
-                        row()
-                            .w_full()
-                            .justify_between()
-                            .child(tr("doneDrawing"))
-                            .child(keycap("X", t)),
-                    ),
-            );
-        }
-        if t.motion {
-            panel
-                .with_animation(
-                    "palette-appear",
-                    Animation::new(Duration::from_millis(145)).with_easing(ease_out_quint()),
-                    |panel, progress| {
-                        panel
-                            .top(px(35. + 5. * progress))
-                            .opacity(0.82 + 0.18 * progress)
-                    },
-                )
-                .into_any_element()
-        } else {
-            panel.into_any_element()
-        }
-    }
     fn dialog(&self, t: Theme, wrong: bool, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         row()
             .id("prompt")
@@ -1446,7 +1142,8 @@ impl Render for Viewer {
             } else {
                 48.
             });
-        self.top = toolbar_height + tab_bar_height;
+        let drawing = self.tab().tools.active;
+        self.top = toolbar_height + tab_bar_height + drawing.map_or(0., |_| drawing::height(width));
         self.side = if self.tab().info.is_none() || !self.tab().state.sidebar {
             0.
         } else if width <= 960. {
@@ -1455,15 +1152,6 @@ impl Render for Viewer {
             224.
         };
         self.view = [(width - self.side).max(1.), (height - self.top).max(1.)];
-        if self.popup.is_none() {
-            self.palette_scroll.set_offset(Point::default());
-        } else if keyboard_focus_changed(w, cx) {
-            if self.done_tool.is_focused(w) || self.widths.iter().any(|f| f.is_focused(w)) {
-                self.palette_scroll.scroll_to_bottom();
-            } else {
-                self.palette_scroll.set_offset(Point::default());
-            }
-        }
         let mut root = stack()
             .id("root")
             .relative()
@@ -1536,12 +1224,18 @@ impl Render for Viewer {
                     );
                 }
             } else {
-                root = root.child(self.toolbar(width, t, w, cx).bg(t.toolbar_surface()));
+                root = root.child(
+                    self.toolbar(width, toolbar_height, t, w, cx)
+                        .bg(t.toolbar_surface()),
+                );
             }
             root = root.child(
                 self.tab_bar(width, tab_bar_height, t, w, cx)
                     .bg(rgb(t.viewer)),
             );
+            if let Some(tool) = drawing {
+                root = root.child(self.drawing_bar(tool, width, t, cx));
+            }
             let (side, view) = (self.side, self.view);
             let mut content = row().w_full().h(px(view[1])).gap(px(0.)).overflow_hidden();
             if self.tab().info.is_some() {
@@ -1565,50 +1259,40 @@ impl Render for Viewer {
         if let Some(top) = native_height
             && self.modal.is_none()
             && let Some(info) = &self.tab().info
+            && self.number.read(cx).focus_handle.is_focused(w)
         {
-            if self.popup.is_some() {
-                #[cfg(windows)]
-                let right =
-                    (width - self.native_toolbar.as_ref().unwrap().center("drawingTools") - 124.)
-                        .max(12.);
-                #[cfg(target_os = "macos")]
-                let right = 12.;
-                let anchor = div().absolute().top(px(top - 36.)).right(px(right));
-                root = root.child(self.with_palette(anchor, t, cx));
-            } else if self.number.read(cx).focus_handle.is_focused(w) {
-                let page_input = row()
-                    .id("page-field")
-                    .role(Role::TextInput)
-                    .aria_label(tr("pageNumber"))
-                    .occlude()
-                    .p(px(8.))
-                    .gap(px(8.))
-                    .bg(rgb(t.panel))
-                    .rounded(cx.theme().radius_lg)
-                    .shadow(t.panel_shadow())
-                    .on_mouse_down_out(cx.listener(|v, _, w, cx| w.focus(&v.focus, cx)))
-                    .child(tr("pageNumber"))
-                    .child(
-                        field(ControlSize::Small, true, cx)
-                            .w(px(52.))
-                            .px_1()
-                            .child(self.number.clone()),
-                    )
-                    .child(format!("/ {}", info.pages.len()));
-                #[cfg(windows)]
-                let shift = self.native_toolbar.as_ref().unwrap().center("pageNumber") - width / 2.;
-                #[cfg(target_os = "macos")]
-                let shift = 0.;
-                root = root.child(
-                    row()
-                        .absolute()
-                        .top(px(top + 4.))
-                        .left(px(shift))
-                        .w_full()
-                        .justify_center()
-                        .child(page_input),
-                );
-            }
+            let page_input = row()
+                .id("page-field")
+                .role(Role::TextInput)
+                .aria_label(tr("pageNumber"))
+                .occlude()
+                .p(px(8.))
+                .gap(px(8.))
+                .bg(rgb(t.panel))
+                .rounded(cx.theme().radius_lg)
+                .shadow(t.panel_shadow())
+                .on_mouse_down_out(cx.listener(|v, _, w, cx| w.focus(&v.focus, cx)))
+                .child(tr("pageNumber"))
+                .child(
+                    field(ControlSize::Small, true, cx)
+                        .w(px(52.))
+                        .px_1()
+                        .child(self.number.clone()),
+                )
+                .child(format!("/ {}", info.pages.len()));
+            #[cfg(windows)]
+            let shift = self.native_toolbar.as_ref().unwrap().center("pageNumber") - width / 2.;
+            #[cfg(target_os = "macos")]
+            let shift = 0.;
+            root = root.child(
+                row()
+                    .absolute()
+                    .top(px(top + 4.))
+                    .left(px(shift))
+                    .w_full()
+                    .justify_center()
+                    .child(page_input),
+            );
         }
         #[cfg(target_os = "linux")]
         if !w.is_fullscreen()
@@ -1666,6 +1350,14 @@ impl Render for Viewer {
             );
         }
         self.test_frame(w, cx);
+        #[cfg(target_os = "macos")]
+        if self.tab().info.is_some()
+            && self.modal.is_none()
+            && !self.number.read(cx).focus_handle.is_focused(w)
+            && !self.search.read(cx).focus_handle.is_focused(w)
+        {
+            root = menus::bind_drawing(root, self, cx);
+        }
         menus::bind(root, cx)
     }
 }

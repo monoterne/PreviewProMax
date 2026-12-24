@@ -1,10 +1,9 @@
 //! test gpui focus, input and rendering with a real worker and isolated files, preferences and
 //! clipboard
-use super::{Duration, SavedWindow, Shape, Storage, Viewer};
+use super::{Duration, SavedWindow, Shape, Storage, Tool, Viewer};
 use crate::{
     annotations::{COLORS, Style},
     appearance::Appearance,
-    chrome::WINDOW_CONTROLS_WIDTH,
     menus,
     smoke::PDF,
 };
@@ -238,7 +237,7 @@ fn find_focus_wrapping_and_tab_restoration(cx: &mut TestAppContext) {
     primary(cx, "f");
     assert!(view.read_with(cx, |v, _| v.tab().saved_state().results_view.is_none()));
     type_target_query(&view, cx);
-    assert!(view.read_with(cx, |v, _| v.tool.is_none() && v.popup.is_none()));
+    assert!(view.read_with(cx, |v, _| v.tab().tools.active.is_none()));
     cx.simulate_keystrokes("enter");
     assert_eq!(view.read_with(cx, |v, _| v.tab().state.selected), Some(0));
     for key in ["f3", "alt-f3", "ctrl-f3", "cmd-f3"] {
@@ -301,6 +300,140 @@ fn drag(cx: &mut VisualTestContext, a: Point<Pixels>, b: Point<Pixels>) {
     cx.simulate_mouse_up(b, MouseButton::Left, Modifiers::none());
 }
 
+fn glyph(view: &Entity<Viewer>, cx: &VisualTestContext, i: usize) -> Point<Pixels> {
+    let [l, t, r, b] = view.read_with(cx, |v, _| v.tab().text[&1].glyphs[i].rect);
+    location(view, cx, [(l + r) / 2., (t + b) / 2.])
+}
+
+#[gpui::test]
+fn text_tools_apply_on_release_and_stay_ready_for_another_drag(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    click_button(cx, "drawingTools");
+    click_button(cx, "highlighter");
+    let [a, b, c, d] = [0, 3, 6, 10].map(|i| glyph(&view, cx, i));
+    cx.simulate_click(a, Modifiers::none());
+    cx.simulate_mouse_down(a, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(b, MouseButton::Left, Modifiers::none());
+    view.read_with(cx, |v, _| {
+        assert!(v.selection.is_some());
+        assert!(v.edits().unwrap().markup().is_empty());
+    });
+    cx.simulate_mouse_up(b, MouseButton::Left, Modifiers::none());
+    click_button(cx, "green");
+    drag(cx, d, c);
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.tab().tools.active, Some(Tool::Highlight));
+        assert!(v.selection.is_none() && v.toast.is_none());
+        let marks = v.edits().unwrap().markup();
+        assert_eq!(marks.len(), 2);
+        assert_eq!(marks[0].range, Some(0..4));
+        assert_eq!(marks[0].style, Style::Highlight(COLORS[3]));
+        assert_eq!(marks[1].range, Some(6..11));
+        assert_eq!(marks[1].style, Style::Highlight(COLORS[1]));
+    });
+    click_button(cx, "undo");
+    assert_eq!(
+        view.read_with(cx, |v, _| v.edits().unwrap().markup().len()),
+        1
+    );
+    for (name, style) in [
+        ("underline", Style::Underline),
+        ("strikethrough", Style::Strike),
+    ] {
+        click_button(cx, name);
+        drag(cx, c, d);
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.edits().unwrap().markup().last().unwrap().style, style);
+            assert!(v.selection.is_none());
+        });
+    }
+    click_button(cx, "selectText");
+    drag(cx, c, d);
+    click_button(cx, "removeMarkup");
+    assert_eq!(
+        view.read_with(cx, |v, _| v.edits().unwrap().markup().len()),
+        1
+    );
+}
+
+#[gpui::test]
+fn selected_text_accepts_one_shot_highlights_without_arming_a_tool(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    let [a, b] = [0, 3].map(|i| glyph(&view, cx, i));
+    drag(cx, a, b);
+    cx.simulate_keystrokes("m");
+    view.read_with(cx, |v, _| {
+        assert!(v.tab().tools.active.is_none());
+        assert_eq!(
+            v.edits().unwrap().markup()[0].style,
+            Style::Highlight(COLORS[3])
+        );
+    });
+    drag(cx, a, b);
+    click_button(cx, "drawingTools");
+    click_button(cx, "pink");
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.tab().tools.active, Some(Tool::Select));
+        assert_eq!(
+            v.edits().unwrap().markup()[0].style,
+            Style::Highlight(COLORS[4])
+        );
+        assert_eq!(v.tab().tools.ink, COLORS[0]);
+    });
+}
+
+#[gpui::test]
+fn changing_tools_cancels_the_unfinished_gesture(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    cx.simulate_keystrokes("m");
+    let [a, b] = [0, 3].map(|i| glyph(&view, cx, i));
+    for command in ["p", "m", "escape"] {
+        cx.simulate_mouse_down(a, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(b, MouseButton::Left, Modifiers::none());
+        cx.simulate_keystrokes(command);
+        cx.simulate_mouse_up(b, MouseButton::Left, Modifiers::none());
+        view.read_with(cx, |v, _| {
+            assert!(v.selection.is_none() && v.selecting.is_none() && v.stroke.is_none());
+            assert!(v.edits().unwrap().drawings().is_empty());
+            assert!(v.edits().unwrap().markup().is_empty());
+        });
+    }
+}
+
+#[gpui::test]
+fn tools_and_colors_belong_to_each_tab(cx: &mut TestAppContext) {
+    let (dir, view, cx) = mount(cx);
+    cx.simulate_keystrokes("p 3 0 m 5");
+    view.update_in(cx, |v, w, cx| {
+        v.open_paths(vec![dir.path().join("viewer.pdf")], w, cx)
+    });
+    wait(&view, cx, "second tab", |v| {
+        v.active == 1 && v.tab().info.is_some()
+    });
+    view.read_with(cx, |v, _| {
+        let tools = &v.tab().tools;
+        assert!(tools.active.is_none());
+        assert_eq!(
+            (tools.ink, tools.width, tools.highlight),
+            (COLORS[0], 4., COLORS[3])
+        );
+    });
+    cx.simulate_keystrokes("r 2 ctrl-tab");
+    view.read_with(cx, |v, _| {
+        let tools = &v.tab().tools;
+        assert_eq!(tools.active, Some(Tool::Highlight));
+        assert_eq!(
+            (tools.ink, tools.width, tools.highlight),
+            (COLORS[2], 8., COLORS[4])
+        );
+    });
+    cx.simulate_keystrokes("ctrl-tab");
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.tab().tools.active, Some(Tool::Draw(Shape::Rectangle)));
+        assert_eq!(v.tab().tools.ink, COLORS[1]);
+    });
+}
+
 #[gpui::test]
 fn mouse_selection_and_drawing_history_follow_the_document(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
@@ -316,13 +449,7 @@ fn mouse_selection_and_drawing_history_follow_the_document(cx: &mut TestAppConte
         assert_eq!(ink[0].color, COLORS[0]);
         assert_eq!(ink[0].width, 2.);
     });
-    let centers = view.read_with(cx, |v, _| {
-        [0, 5].map(|i| {
-            let [x0, y0, x1, y1] = v.tab().text[&1].glyphs[i].rect;
-            [(x0 + x1) / 2., (y0 + y1) / 2.]
-        })
-    });
-    let [a, b] = centers.map(|p| location(&view, cx, p));
+    let [a, b] = [0, 5].map(|i| glyph(&view, cx, i));
     drag(cx, a, b);
     primary(cx, "c");
     assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "Page 1");
@@ -433,7 +560,7 @@ fn invalid_files_and_canceled_passwords_keep_the_active_pdf(cx: &mut TestAppCont
     view.update_in(cx, |v, w, cx| {
         assert!(v.search.read(cx).focus_handle.is_focused(w));
         assert_eq!(v.search.read(cx).content, "abe");
-        assert!(v.tool.is_none());
+        assert!(v.tab().tools.active.is_none());
         v.open_paths(vec![encrypted.clone()], w, cx);
     });
     wait(&view, cx, "password prompt", |v| v.modal == Some(false));
@@ -484,7 +611,7 @@ fn palette_width_shapes_and_eraser_on_rotated_paper(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("r");
     for (index, expected) in COLORS.iter().enumerate() {
         cx.simulate_keystrokes(&(index + 1).to_string());
-        assert_eq!(view.read_with(cx, |v, _| v.color), Some(*expected));
+        assert_eq!(view.read_with(cx, |v, _| v.tab().tools.ink), *expected);
     }
     let a = location(&view, cx, [0.35, 0.15]);
     let b = location(&view, cx, [0.55, 0.35]);
@@ -533,10 +660,14 @@ fn palette_width_shapes_and_eraser_on_rotated_paper(cx: &mut TestAppContext) {
 
 // send key release explicitly to activate buttons after simulated presses
 pub(crate) fn enter(cx: &mut VisualTestContext) {
+    activate_button(cx, "enter");
+}
+
+fn activate_button(cx: &mut VisualTestContext, key: &'static str) {
     cx.run_until_parked();
-    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes(key);
     cx.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        keystroke: gpui::Keystroke::parse(key).unwrap(),
     });
     cx.run_until_parked();
 }
@@ -738,7 +869,9 @@ fn restore_tracks_the_original_slot_when_files_are_missing(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn later_navigation_cancels_pending_find_and_tabs_disarm_tools(cx: &mut TestAppContext) {
+fn later_navigation_cancels_pending_find_and_new_tabs_start_in_reading_mode(
+    cx: &mut TestAppContext,
+) {
     let (_dir, view, cx) = mount(cx);
     view.update_in(cx, |v, w, cx| {
         v.tab_mut().searching = true;
@@ -754,10 +887,10 @@ fn later_navigation_cancels_pending_find_and_tabs_disarm_tools(cx: &mut TestAppC
         v.move_hit(1, w, cx);
     });
     cx.simulate_keystrokes("e");
-    assert!(view.read_with(cx, |v, _| v.tool.is_some()));
+    assert!(view.read_with(cx, |v, _| v.tab().tools.active.is_some()));
     primary(cx, "t");
     view.read_with(cx, |v, _| {
-        assert!(v.tool.is_none());
+        assert!(v.tab().tools.active.is_none());
         assert!(v.tabs[0].pending_hit.is_none());
     });
 }
@@ -848,50 +981,86 @@ fn blank_paper_and_cancelled_link_click_do_nothing(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 12);
 }
 
-#[gpui::test]
-fn dismiss_palette_and_activate_the_clicked_control(cx: &mut TestAppContext) {
-    let (_dir, view, cx) = mount(cx);
-    let dark = view.read_with(cx, |v, _| v.dark);
-    cx.simulate_keystrokes("a");
-    cx.simulate_click(
-        point(px(820. - WINDOW_CONTROLS_WIDTH), px(24.)),
-        Modifiers::none(),
-    );
-    view.read_with(cx, |v, _| {
-        assert!(v.popup.is_none());
-        assert_ne!(v.dark, dark);
-    });
-    cx.simulate_keystrokes("a");
-    cx.simulate_click(
-        point(px(712. - WINDOW_CONTROLS_WIDTH), px(24.)),
-        Modifiers::none(),
-    );
-    assert!(view.read_with(cx, |v, _| v.popup.is_none()));
+fn click_button(cx: &mut VisualTestContext, name: &'static str) {
+    let bounds = cx
+        .debug_bounds(name)
+        .unwrap_or_else(|| panic!("missing {name}"));
+    cx.simulate_click(bounds.center(), Modifiers::none());
 }
 
 #[gpui::test]
-fn toolbar_drawing_button_accepts_clicks_at_all_widths(cx: &mut TestAppContext) {
+fn drawing_bar_stays_open_across_edits_and_navigation(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
-    let widths = if cfg!(windows) {
-        [680., 740., 801., 820., 960.]
-    } else {
-        [480., 640., 801., 820., 960.]
-    };
-    for width in widths.into_iter().chain([961., 1320.]) {
-        cx.simulate_resize(size(px(width), px(760.)));
-        let padding = if width <= 960. { 12. } else { 16. };
-        let right = width - padding - WINDOW_CONTROLS_WIDTH - 6. * 36.;
-        cx.simulate_click(point(px(right - 16.), px(24.)), Modifiers::none());
-        assert!(
-            view.read_with(cx, |v, _| v.popup.is_some()),
-            "toolbar width {width}"
-        );
-        let left = right - 248.;
-        cx.simulate_click(point(px(left + 25.), px(167.)), Modifiers::none());
-        assert_eq!(view.read_with(cx, |v, _| v.color), Some(COLORS[0]));
-        cx.simulate_click(point(px(left + 53.), px(167.)), Modifiers::none());
-        assert_eq!(view.read_with(cx, |v, _| v.color), Some(COLORS[1]));
-        cx.simulate_keystrokes("escape");
+    let dark = view.read_with(cx, |v, _| v.dark);
+    click_button(cx, "drawingTools");
+    click_button(cx, "pencil");
+    let pt = location(&view, cx, [0.3, 0.2]);
+    cx.simulate_click(pt, Modifiers::none());
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.edits().unwrap().drawings()[0].color, COLORS[0]);
+        assert_eq!(v.tab().tools.active, Some(Tool::Draw(Shape::Pencil)));
+    });
+    click_button(cx, "darkMode");
+    click_button(cx, "nextPage");
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.tab().state.page, 2);
+        assert_ne!(v.dark, dark);
+        assert_eq!(v.tab().tools.active, Some(Tool::Draw(Shape::Pencil)));
+    });
+    click_button(cx, "eraser");
+    assert_eq!(
+        view.read_with(cx, |v, _| v.tab().tools.active),
+        Some(Tool::Erase)
+    );
+    click_button(cx, "drawingTools");
+    assert!(view.read_with(cx, |v, _| v.tab().tools.active.is_none()));
+}
+
+#[gpui::test]
+fn drawing_controls_fit_and_accept_clicks_at_all_widths(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = mount(cx);
+    for width in [480., 560., 680., 801., 859., 860., 960., 1060., 1320.] {
+        if cfg!(windows) && width < 680. {
+            continue;
+        }
+        cx.simulate_resize(size(px(width), px(320.)));
+        let top = view.read_with(cx, |v, _| v.top);
+        click_button(cx, "drawingTools");
+        let bottom = view.read_with(cx, |v, _| v.top);
+        for id in [
+            "selectText",
+            "pencil",
+            "highlighter",
+            "removeMarkup",
+            "red",
+            "white",
+            "thick",
+            "doneDrawing",
+        ] {
+            let b = cx.debug_bounds(id).unwrap();
+            assert!(
+                b.left() >= px(0.)
+                    && b.right() <= px(width)
+                    && b.top() >= px(top)
+                    && b.bottom() <= px(bottom),
+                "{id} at {width}: {b:?}"
+            );
+        }
+        click_button(cx, "pencil");
+        click_button(cx, "green");
+        click_button(cx, "thick");
+        click_button(cx, "highlighter");
+        click_button(cx, "blue");
+        view.read_with(cx, |v, _| {
+            let tools = &v.tab().tools;
+            assert_eq!(tools.active, Some(Tool::Highlight));
+            assert_eq!(
+                (tools.ink, tools.width, tools.highlight),
+                (COLORS[1], 8., COLORS[2])
+            );
+        });
+        click_button(cx, "doneDrawing");
+        assert!(view.read_with(cx, |v, _| v.tab().tools.active.is_none()));
     }
 }
 
@@ -1082,33 +1251,36 @@ fn late_copy_after_deactivation_does_not_replace_the_clipboard(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn palette_opens_on_the_keyboard_target_and_disarms_eraser(cx: &mut TestAppContext) {
+fn arrows_switch_tools_and_escape_returns_to_the_toolbar(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
     cx.simulate_keystrokes("a");
     enter(cx);
-    assert!(view.read_with(cx, |v, _| v.tool == Some(super::Tool::Draw(Shape::Pencil))));
-    cx.simulate_keystrokes("3 e m");
-    view.update_in(cx, |v, w, _| {
-        assert!(v.tool.is_none());
-        assert!(v.swatches[2].is_focused(w));
+    assert_eq!(
+        view.read_with(cx, |v, _| v.tab().tools.active),
+        Some(Tool::Draw(Shape::Pencil))
+    );
+    cx.simulate_keystrokes("3 right");
+    activate_button(cx, "space");
+    view.read_with(cx, |v, _| {
+        let tools = &v.tab().tools;
+        assert_eq!(tools.active, Some(Tool::Highlight));
+        assert_eq!((tools.ink, tools.highlight), (COLORS[2], COLORS[3]));
+    });
+    cx.simulate_keystrokes("2 e m");
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.tab().tools.active, Some(Tool::Highlight));
+        assert_eq!(v.tab().tools.highlight, COLORS[1]);
     });
     cx.simulate_keystrokes("m");
-    view.update_in(cx, |v, w, _| {
-        assert!(v.popup == Some(super::Popup::Drawing));
-        assert!(v.highlighter.is_focused(w));
-    });
+    assert_eq!(
+        view.read_with(cx, |v, _| v.tab().tools.active),
+        Some(Tool::Select)
+    );
     cx.simulate_keystrokes("escape");
     view.update_in(cx, |v, w, _| {
-        assert!(v.popup.is_none());
+        assert!(v.tab().tools.active.is_none());
         assert!(v.tools_button.is_focused(w));
     });
-    cx.simulate_keystrokes("a shift-tab");
-    assert!(view.read_with(cx, |v, _| v.popup.is_none()));
-    cx.simulate_click(
-        point(px(676. - WINDOW_CONTROLS_WIDTH), px(24.)),
-        Modifiers::none(),
-    );
-    assert!(view.read_with(cx, |v, _| v.popup.is_none()));
 }
 
 #[gpui::test]
@@ -1201,15 +1373,15 @@ fn find_and_page_entry_follow_the_last_requested_destination(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn tab_from_done_drawing_continues_to_find(cx: &mut TestAppContext) {
+fn tab_can_leave_drawing_controls_without_closing_them(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
     cx.simulate_keystrokes("a escape up tab");
-    enter(cx);
     view.update_in(cx, |v, w, cx| {
-        assert!(v.popup.is_none());
-        assert_eq!(v.tab().state.panel, "search");
-        assert!(v.search.read(cx).focus_handle.is_focused(w));
+        assert_eq!(v.tab().tools.active, Some(Tool::Select));
+        assert!(!v.drawing_focus.contains_focused(w, cx));
     });
+    cx.simulate_keystrokes("shift-tab");
+    view.update_in(cx, |v, w, _| assert!(v.done_tool.is_focused(w)));
 }
 
 #[gpui::test]
@@ -1296,15 +1468,14 @@ fn same_tab_keeps_selection_and_highlight_shortcut_disarms_eraser(cx: &mut TestA
     cx.simulate_click(pt, Modifiers::none());
     cx.simulate_keystrokes("e shift-y");
     view.read_with(cx, |v, _| {
-        assert!(v.popup.is_none() && v.tool.is_none());
-        assert_eq!(v.color, Some(COLORS[3]));
+        assert_eq!(v.tab().tools.active, Some(Tool::Highlight));
+        assert_eq!(v.tab().tools.highlight, COLORS[3]);
+        assert_eq!(v.tab().tools.ink, COLORS[0]);
     });
-    cx.simulate_keystrokes("m");
-    assert!(view.read_with(cx, |v, _| v.popup == Some(super::Popup::Markup)));
     cx.simulate_keystrokes("escape");
     cx.simulate_click(pt, Modifiers::none());
     view.read_with(cx, |v, _| {
-        assert!(v.tool.is_none());
+        assert!(v.tab().tools.active.is_none());
         assert_eq!(v.edits().unwrap().drawings().len(), 1);
     });
 }
@@ -1329,16 +1500,16 @@ fn blank_tab_only_visits_available_toolbar_controls(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn shortcuts_survive_palette_undo_and_color_reset(cx: &mut TestAppContext) {
+fn shortcuts_survive_drawing_undo_and_redo(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
     cx.simulate_keystrokes("p 1");
     let pt = location(&view, cx, [0.3, 0.2]);
     cx.simulate_click(pt, Modifiers::none());
-    cx.simulate_keystrokes("a tab tab tab tab tab");
+    cx.simulate_keystrokes("a up left");
     enter(cx);
     view.update_in(cx, |v, w, cx| {
         assert!(v.edits().unwrap().drawings().is_empty());
-        assert!(v.palette_focus.contains_focused(w, cx));
+        assert!(v.drawing_focus.contains_focused(w, cx));
         assert!(v.redo_button.is_focused(w));
     });
     enter(cx);
@@ -1346,15 +1517,7 @@ fn shortcuts_survive_palette_undo_and_color_reset(cx: &mut TestAppContext) {
         assert_eq!(v.edits().unwrap().drawings().len(), 1);
         assert!(v.undo_button.is_focused(w));
     });
-    cx.simulate_keystrokes("escape m");
-    // focus starts on the first of seven swatches, followed by reset
-    cx.simulate_keystrokes("tab tab tab tab tab tab tab");
-    enter(cx);
-    view.update_in(cx, |v, w, _| {
-        assert!(v.color.is_none() && v.popup.is_none());
-        assert!(v.tools_button.is_focused(w));
-    });
-    cx.simulate_keystrokes("escape right");
+    cx.simulate_keystrokes("escape escape right");
     assert_eq!(view.read_with(cx, |v, _| v.tab().state.page), 2);
 }
 
@@ -1382,29 +1545,19 @@ fn scrolling_the_focused_result_away_keeps_shortcuts(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn keyboard_focus_reveals_done_drawing_in_a_short_window(cx: &mut TestAppContext) {
+fn arrows_wrap_in_the_drawing_bar_in_a_short_window(cx: &mut TestAppContext) {
     let (_dir, view, cx) = mount(cx);
     cx.simulate_resize(size(px(480.), px(320.)));
-    cx.simulate_keystrokes("a");
-    view.update_in(cx, |v, w, cx| v.command("lineWidth", w, cx));
-    cx.run_until_parked();
-    cx.simulate_keystrokes("tab tab");
+    cx.simulate_keystrokes("a left left");
     view.update_in(cx, |v, w, _| {
         assert!(v.done_tool.is_focused(w));
-        let panel = &v.palette_scroll;
-        let done = panel.bounds_for_item(panel.children_count() - 1).unwrap();
-        assert!(done.bottom() + panel.offset().y <= panel.bounds().bottom());
+        assert!(v.view[1] > 100.);
     });
-    for _ in 0..16 {
-        cx.simulate_keystrokes("shift-tab");
-        if view.update_in(cx, |v, w, _| v.first_tool.is_focused(w)) {
-            break;
-        }
-    }
-    view.update_in(cx, |v, w, _| {
-        assert!(v.first_tool.is_focused(w));
-        assert_eq!(v.palette_scroll.offset().y, px(0.));
-    });
+    cx.simulate_keystrokes("right");
+    view.update_in(cx, |v, w, _| assert!(v.tool_buttons[0].is_focused(w)));
+    cx.simulate_keystrokes("left");
+    enter(cx);
+    assert!(view.read_with(cx, |v, _| v.tab().tools.active.is_none()));
 }
 
 #[gpui::test]
@@ -1520,7 +1673,7 @@ fn palette_arrow_keys_and_field_shortcuts_move_focus_without_scrolling(cx: &mut 
     let (_dir, view, cx) = mount(cx);
     cx.simulate_keystrokes("a escape right down");
     view.update_in(cx, |v, w, _| {
-        assert!(v.first_tool.is_focused(w));
+        assert!(v.tool_buttons[0].is_focused(w));
         assert_eq!(v.tab().state.top, 0.);
     });
     cx.simulate_keystrokes("escape up");
@@ -1528,13 +1681,13 @@ fn palette_arrow_keys_and_field_shortcuts_move_focus_without_scrolling(cx: &mut 
     primary(cx, "f");
     cx.simulate_keystrokes("t a r g e t escape");
     view.read_with(cx, |v, _| {
-        assert!(v.popup.is_none());
+        assert_eq!(v.tab().tools.active, Some(Tool::Select));
         assert_eq!(v.tab().state.panel, "pages");
         assert_eq!(v.tab().state.query, "target");
     });
     cx.simulate_keystrokes("e a g");
     view.update_in(cx, |v, w, cx| {
-        assert!(v.popup.is_none());
+        assert!(v.tab().tools.active.is_none());
         assert!(v.number.read(cx).focus_handle.is_focused(w));
     });
 }

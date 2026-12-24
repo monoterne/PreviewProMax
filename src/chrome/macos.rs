@@ -74,7 +74,6 @@ struct State {
     dark: bool,
     dark_paper: bool,
     invert: bool,
-    drawing: bool,
     tool: Option<&'static str>,
 }
 
@@ -280,7 +279,6 @@ impl Toolbar {
             dark: v.dark,
             dark_paper: v.dark_paper,
             invert: v.invert,
-            drawing: v.popup.is_some() || v.tool.is_some(),
             tool: v.tool_name(),
         };
         let last = self.ivars().last.get();
@@ -320,19 +318,18 @@ impl Toolbar {
                 "fitWidth" if last.is_none_or(|s| s.zoom != state.zoom) => {
                     set_value(&item, name, format!("{:.0}%", state.zoom * 100.));
                 }
-                "drawingTools"
-                    if last.is_none_or(|s| s.drawing != state.drawing || s.tool != state.tool) =>
-                {
+                "drawingTools" if last.is_none_or(|s| s.tool != state.tool) => {
                     let label = state
                         .tool
                         .map(|tool| tr("activeDrawingTool").replace("{tool}", tr(tool)))
                         .unwrap_or_else(|| tr(name).to_string());
-                    let symbol = if state.drawing {
+                    let symbol = if state.tool.is_some() {
                         "pencil.tip.crop.circle.fill"
                     } else {
                         "pencil.tip.crop.circle"
                     };
                     set_symbol(&item, symbol, &label);
+                    item.setLabel(&NSString::from_str(&label));
                     item.setToolTip(Some(&help(name, &label)));
                 }
                 "darkMode" | "lightPages" | "invertImages" if appearance_changed => {

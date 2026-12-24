@@ -3,7 +3,7 @@ use edits::History;
 pub use edits::Operation;
 
 use crate::{
-    annotations::{Annotations, Drawing, Shape},
+    annotations::{Annotations, COLORS, Drawing, Shape, Style},
     appearance::Appearance,
     i18n::{plural, tr},
     input::TextInput,
@@ -84,6 +84,7 @@ pub struct Tab {
     pub(crate) password_required: bool,
     pub(crate) last_active: usize,
     pub state: SavedTab,
+    pub tools: DrawingTools,
     pub displayed: Vec<crate::pages::DisplayedPage>,
     pub displayed_viewport: [f32; 2],
     pub holding: bool,
@@ -202,17 +203,70 @@ impl Tab {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
+    Select,
     Draw(Shape),
     Erase,
+    Highlight,
+    Underline,
+    Strike,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Popup {
-    Drawing,
-    Markup,
-    Width,
+
+impl Tool {
+    pub const ALL: [Self; 8] = [
+        Self::Select,
+        Self::Draw(Shape::Pencil),
+        Self::Highlight,
+        Self::Draw(Shape::Rectangle),
+        Self::Draw(Shape::Circle),
+        Self::Erase,
+        Self::Underline,
+        Self::Strike,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Select => "selectText",
+            Self::Draw(Shape::Pencil) => "pencil",
+            Self::Draw(Shape::Rectangle) => "rectangle",
+            Self::Draw(Shape::Circle) => "circle",
+            Self::Erase => "eraser",
+            Self::Highlight => "highlighter",
+            Self::Underline => "underline",
+            Self::Strike => "strikethrough",
+        }
+    }
+
+    pub fn style(self, highlight: u32) -> Option<Style> {
+        match self {
+            Self::Highlight => Some(Style::Highlight(highlight)),
+            Self::Underline => Some(Style::Underline),
+            Self::Strike => Some(Style::Strike),
+            _ => None,
+        }
+    }
 }
+
+pub struct DrawingTools {
+    // closing the toolbar always disarms its tool
+    pub active: Option<Tool>,
+    pub ink: u32,
+    pub highlight: u32,
+    pub width: f32,
+}
+
+impl Default for DrawingTools {
+    fn default() -> Self {
+        Self {
+            active: None,
+            ink: COLORS[0],
+            highlight: COLORS[3],
+            width: 4.,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Selection {
     pub start: (usize, usize),
@@ -279,17 +333,12 @@ pub struct Viewer {
     pub tab_focus: FocusHandle,
     pub(crate) x11_keys: Option<HashSet<String>>,
     pub recent_scroll: ScrollHandle,
-    pub palette_scroll: ScrollHandle,
-    pub palette_focus: FocusHandle,
+    pub drawing_focus: FocusHandle,
     pub tools_button: FocusHandle,
-    pub first_tool: FocusHandle,
+    pub tool_buttons: [FocusHandle; Tool::ALL.len()],
     pub done_tool: FocusHandle,
     pub undo_button: FocusHandle,
     pub redo_button: FocusHandle,
-    pub highlighter: FocusHandle,
-    pub swatches: [FocusHandle; 7],
-    pub widths: [FocusHandle; 3],
-    pub width_button: FocusHandle,
     pub tab_cursor: usize,
     pub cancel_focus: FocusHandle,
     pub submit_focus: FocusHandle,
@@ -299,10 +348,6 @@ pub struct Viewer {
     pub dark: bool,
     pub dark_paper: bool,
     pub invert: bool,
-    pub tool: Option<Tool>,
-    pub color: Option<u32>,
-    pub width: f32,
-    pub popup: Option<Popup>,
     pub selection: Option<Selection>,
     pub selecting: Option<crate::pages::TextDrag>,
     pub stroke: Option<crate::pages::Stroke>,
@@ -367,8 +412,6 @@ impl Viewer {
         cx.on_focus_lost(w, |v, w, cx| {
             if v.modal.is_some() {
                 w.focus(&v.password.read(cx).focus_handle.clone(), cx);
-            } else if v.popup.is_some() {
-                w.focus(&v.first_tool, cx);
             } else {
                 w.focus(
                     w.focus_lost_restore_target(cx).as_ref().unwrap_or(&v.focus),
@@ -432,17 +475,12 @@ impl Viewer {
             tab_focus: cx.focus_handle().tab_stop(true),
             x11_keys: (cx.compositor_name() == "X11").then(HashSet::new),
             recent_scroll: ScrollHandle::new(),
-            palette_scroll: ScrollHandle::new(),
-            palette_focus: cx.focus_handle(),
+            drawing_focus: cx.focus_handle(),
             tools_button: cx.focus_handle().tab_stop(true),
-            first_tool: cx.focus_handle().tab_stop(true),
+            tool_buttons: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             done_tool: cx.focus_handle().tab_stop(true),
             undo_button: cx.focus_handle().tab_stop(true),
             redo_button: cx.focus_handle().tab_stop(true),
-            highlighter: cx.focus_handle().tab_stop(true),
-            swatches: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
-            widths: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
-            width_button: cx.focus_handle().tab_stop(true),
             tab_cursor: 0,
             cancel_focus: cx.focus_handle().tab_stop(true),
             submit_focus: cx.focus_handle().tab_stop(true),
@@ -457,10 +495,6 @@ impl Viewer {
             dark: false,
             dark_paper: false,
             invert: true,
-            tool: None,
-            color: None,
-            width: 4.,
-            popup: None,
             selection: None,
             selecting: None,
             stroke: None,
@@ -671,12 +705,10 @@ impl Viewer {
             engine.pause(false);
         }
         self.tab_cursor = index;
-        self.tool = None;
         self.reveal_tab = true;
         self.selection = None;
         self.selecting = None;
         self.stroke = None;
-        self.popup = None;
         self.sync(w, cx);
         let tab = &mut self.tabs[index];
         if let Some(history) = tab
@@ -927,13 +959,8 @@ impl Viewer {
                         }
                     }
                     if self.before_password.is_none() {
-                        self.before_password = if self.popup.is_some() {
-                            Some(self.tools_return_focus().clone())
-                        } else {
-                            w.focused(cx)
-                        };
+                        self.before_password = w.focused(cx);
                     }
-                    self.popup = None;
                     self.stroke = None;
                     self.selecting = None;
                     self.modal = Some(wrong);

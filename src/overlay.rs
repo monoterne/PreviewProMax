@@ -132,6 +132,7 @@ pub struct PageContent<'a> {
     pub annotations: Option<&'a Annotations>,
     pub stroke: Option<&'a Drawing>,
     pub selection: &'a [[f32; 4]],
+    pub highlight: Option<u32>,
     pub hits: &'a [Hit],
     pub selected: Option<usize>,
 }
@@ -146,6 +147,7 @@ impl PageContent<'_> {
             annotations,
             stroke,
             selection,
+            highlight,
             hits,
             selected,
         } = self;
@@ -184,7 +186,10 @@ impl PageContent<'_> {
             fills.extend(hit.rects.iter().map(|r| (*r, color, false)));
         }
         let blue = if dark { 0x2458a6 } else { 0x9acaff };
-        fills.extend(selection.iter().map(|r| (*r, blue, dark)));
+        let (fill_color, white) = highlight
+            .map(|color| (highlight_color(color), color == COLORS[5]))
+            .unwrap_or((blue, dark));
+        fills.extend(selection.iter().map(|r| (*r, fill_color, white)));
         let drawings: Vec<_> = annotations
             .into_iter()
             .flat_map(Annotations::drawings)

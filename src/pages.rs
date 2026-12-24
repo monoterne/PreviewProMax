@@ -310,17 +310,12 @@ impl Viewer {
         }
         let page = frame.page;
         w.focus(&self.focus, cx);
-        self.popup = None;
         self.selection = None;
         self.selecting = None;
         let pos = self.normalized(page, self.local(e.position));
         let tab = self.tab();
-        match self.tool {
+        match tab.tools.active {
             Some(Tool::Draw(kind)) => {
-                let Some(color) = self.color else {
-                    self.message(tr("chooseDrawingColor"), w, cx);
-                    return;
-                };
                 let points = if kind == Shape::Pencil {
                     vec![pos]
                 } else {
@@ -331,8 +326,8 @@ impl Viewer {
                     drawing: Drawing {
                         page,
                         kind,
-                        width: self.width,
-                        color,
+                        width: tab.tools.width,
+                        color: tab.tools.ink,
                         points,
                     },
                 });
@@ -341,7 +336,7 @@ impl Viewer {
                 let size = tab.info.as_ref().unwrap().pages[page - 1].map(|s| s * tab.state.zoom);
                 self.edit(Operation::Erase(page, pos, size), w, cx);
             }
-            None => {
+            _ => {
                 if let Some(text) = tab.text.get(&page)
                     && let Some(i) = text.nearest(pos)
                 {
@@ -381,6 +376,7 @@ impl Viewer {
                             start: (page, a),
                             end: (page, b),
                         });
+                        self.apply_text_tool(w, cx);
                     }
                 }
             }
@@ -470,10 +466,20 @@ impl Viewer {
             }));
         }
     }
+    fn apply_text_tool(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let tools = &self.tab().tools;
+        if self.selection.is_some()
+            && let Some(style) = tools.active.and_then(|tool| tool.style(tools.highlight))
+        {
+            self.markup(Some(style), w, cx);
+        }
+    }
+
     fn finish_drag(&mut self, e: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(drag) = self.selecting.take() {
             if drag.position.is_some() {
                 self.extend_selection(drag.start, e.position);
+                self.apply_text_tool(w, cx);
             }
             cx.notify();
         }
@@ -537,7 +543,6 @@ impl Viewer {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|v, _, w, cx| {
-                    v.popup = None;
                     v.selection = None;
                     w.focus(&v.focus, cx);
                     cx.notify();
@@ -587,11 +592,7 @@ impl Viewer {
                 let t = v.tab();
                 // keep the original pinch anchor across reversals and scroll limits
                 let anchor = pinch.update(cx, |fixed, _| {
-                    if !inside
-                        || v.modal.is_some()
-                        || v.popup.is_some()
-                        || e.phase == TouchPhase::Cancelled
-                    {
+                    if !inside || v.modal.is_some() || e.phase == TouchPhase::Cancelled {
                         *fixed = None;
                         return None;
                     }
@@ -627,23 +628,28 @@ impl Viewer {
                         cx.listener(move |v, e, w, cx| v.press(frame, e, w, cx)),
                     )
                 });
+            let drawing = matches!(t.tools.active, Some(Tool::Draw(_) | Tool::Erase));
             if let Some(image) = &displayed.image {
-                page = page.child(
-                    PageContent {
-                        page: n,
-                        rotation: displayed.rotation,
-                        dark,
-                        image,
-                        annotations: self.edits(),
-                        stroke: self.stroke.as_ref().map(|s| &s.drawing),
-                        selection: &displayed.selection,
-                        hits: &t.hits,
-                        selected: displayed.selected,
-                    }
-                    .render(),
-                );
+                page = page
+                    .when(drawing, |el| el.cursor(CursorStyle::Crosshair))
+                    .child(
+                        PageContent {
+                            page: n,
+                            rotation: displayed.rotation,
+                            dark,
+                            image,
+                            annotations: self.edits(),
+                            stroke: self.stroke.as_ref().map(|s| &s.drawing),
+                            selection: &displayed.selection,
+                            highlight: (selecting && t.tools.active == Some(Tool::Highlight))
+                                .then_some(t.tools.highlight),
+                            hits: &t.hits,
+                            selected: displayed.selected,
+                        }
+                        .render(),
+                    );
                 if !t.holding
-                    && self.tool.is_none()
+                    && !drawing
                     && let Some(text) = t.text.get(&n)
                 {
                     page = page.child(text_cursor(text, displayed.rotation));
@@ -652,7 +658,7 @@ impl Viewer {
                 page = page.child(tr("unableToRenderPage"));
             }
             if !t.holding
-                && self.tool.is_none()
+                && matches!(t.tools.active, None | Some(Tool::Select))
                 && let Some(links) = t.links.get(&n)
             {
                 for (i, link) in links.iter().enumerate() {
@@ -851,7 +857,7 @@ mod tests {
             if i == 1 {
                 cx.simulate_keystrokes("a");
                 cx.simulate_mouse_move(position, None, Modifiers::none());
-                assert!(view.read_with(cx, |v, _| v.popup.is_some()));
+                assert!(view.read_with(cx, |v, _| v.tab().tools.active.is_some()));
             }
             let path = copy(name);
             cx.simulate_event(enter(path.clone()));
@@ -918,11 +924,11 @@ mod tests {
         assert!((next - zoom * 1.2).abs() < 0.001);
 
         cx.simulate_keystrokes("a");
-        assert!(view.read_with(cx, |v, _| v.popup.is_some()));
+        assert!(view.read_with(cx, |v, _| v.tab().tools.active.is_some()));
         cx.simulate_event(pinch.clone());
-        assert_eq!(view.read_with(cx, |v, _| v.tab().state.zoom), next);
+        let next = next * 1.2;
+        assert!((view.read_with(cx, |v, _| v.tab().state.zoom) - next).abs() < 0.001);
         view.update(cx, |v, cx| {
-            v.popup = None;
             v.modal = Some(false);
             cx.notify();
         });

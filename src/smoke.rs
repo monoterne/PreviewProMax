@@ -37,7 +37,10 @@ pub fn engine() -> Result<()> {
     Ok(())
 }
 
-use crate::viewer::Viewer;
+use crate::{
+    annotations::Shape,
+    viewer::{Tool, Viewer},
+};
 use gpui::{App, Context, Window};
 
 // keep ui tests laying out the window while display sleep suspends presentation
@@ -72,7 +75,12 @@ impl Viewer {
         let ready = match self.test_step {
             0 => tab.image(1, false).is_some() && tab.image(1, true).is_some(),
             1 => tab.image(24, false).is_some() && tab.hits.len() == 72,
-            2 => tab.image(1, false).is_some() && tab.state.selected == Some(0),
+            2 => {
+                tab.image(1, false).is_some()
+                    && tab.state.selected == Some(0)
+                    && tab.tools.active == Some(Tool::Draw(Shape::Pencil))
+            }
+            3 => tab.tools.active == Some(Tool::Highlight),
             _ => false,
         };
         if !ready {
@@ -151,7 +159,9 @@ impl Viewer {
             };
             let keys: &[&str] = match step {
                 1 => &["end", find],
-                2 => &["escape", "d", "shift-r"],
+                2 => &["escape", "d", "shift-r", "p"],
+                3 => &["m"],
+                4 => &["x"],
                 _ => &[],
             };
             let dark = cx.global::<crate::appearance::Appearance>().dark;
@@ -167,7 +177,8 @@ impl Viewer {
                     assert_eq!(v.tab().state.rotation, 90);
                     v.move_hit(1, w, cx);
                 }
-                3 => {
+                4 => {
+                    assert!(v.tab().tools.active.is_none());
                     let marker = v.test.as_ref().unwrap();
                     if let Err(e) = std::fs::OpenOptions::new()
                         .create_new(true)

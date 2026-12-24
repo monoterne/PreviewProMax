@@ -601,7 +601,7 @@ impl State {
                 button.selected = match name {
                     "toggleSidebar" => tab.state.sidebar && tab.info.is_some(),
                     "fitWidth" => tab.state.fit,
-                    "drawingTools" => v.popup.is_some() || v.tool.is_some(),
+                    "drawingTools" => tab.tools.active.is_some(),
                     "find" => tab.state.sidebar && tab.state.panel == "search",
                     "darkMode" => v.dark,
                     "lightPages" => v.dark && !v.dark_paper,

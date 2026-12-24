@@ -23,6 +23,26 @@ actions!(
     ]
 );
 
+#[cfg(target_os = "macos")]
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = viewer, no_json)]
+struct DrawingCommand(&'static str);
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = viewer, no_json)]
+struct ToolColor(&'static str);
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = viewer, no_json)]
+struct LineWidth(&'static str);
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = viewer, no_json)]
+struct HighlightColor(u32);
+
 // share explicit shortcut modifiers with native menus
 macro_rules! primary {
     ($key:literal) => {
@@ -87,7 +107,12 @@ fn shortcut(
 
 #[cfg(target_os = "macos")]
 fn macos(cx: &mut App) {
-    use crate::i18n::tr;
+    use crate::{
+        annotations::COLORS,
+        controls::{HIGHLIGHT_KEYS, SWATCHES, TOOL_KEYS, WIDTHS},
+        i18n::tr,
+        viewer::Tool,
+    };
     use gpui::{Menu, MenuItem as Item, OsAction, SystemMenuType};
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSApplication;
@@ -107,6 +132,46 @@ fn macos(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, Some(MENU)),
         KeyBinding::new("cmd-m", Minimize, Some(MENU)),
         KeyBinding::new("ctrl-cmd-f", Fullscreen, Some(MENU)),
+    ]);
+    cx.bind_keys(
+        TOOL_KEYS
+            .iter()
+            .map(|&(key, name)| KeyBinding::new(key, DrawingCommand(name), Some(MENU))),
+    );
+    cx.bind_keys([KeyBinding::new(
+        "shift-backspace",
+        DrawingCommand("removeMarkup"),
+        Some(MENU),
+    )]);
+    let mut colors = Vec::new();
+    for (key, name) in ["1", "2", "3", "4", "5", "6", "7"]
+        .into_iter()
+        .zip(SWATCHES)
+    {
+        cx.bind_keys([KeyBinding::new(key, ToolColor(name), Some(MENU))]);
+        colors.push(Item::action(tr(name), ToolColor(name)));
+    }
+    colors.push(Item::separator());
+    for (key, i) in HIGHLIGHT_KEYS {
+        let label = format!("{} · {}", tr("highlighter"), tr(SWATCHES[i]));
+        cx.bind_keys([KeyBinding::new(key, HighlightColor(COLORS[i]), Some(MENU))]);
+        colors.push(Item::action(label, HighlightColor(COLORS[i])));
+    }
+    let mut widths = Vec::new();
+    for (key, (name, _)) in ["8", "9", "0"].into_iter().zip(WIDTHS) {
+        cx.bind_keys([KeyBinding::new(key, LineWidth(name), Some(MENU))]);
+        widths.push(Item::action(tr(name), LineWidth(name)));
+    }
+    let command = |name| Item::action(tr(name), DrawingCommand(name));
+    let mut drawing = vec![command("drawingTools"), Item::separator()];
+    drawing.extend(Tool::ALL.map(|tool| command(tool.name())));
+    drawing.extend([
+        command("removeMarkup"),
+        Item::separator(),
+        Item::submenu(Menu::new(tr("toolColor")).items(colors)),
+        Item::submenu(Menu::new(tr("lineWidth")).items(widths)),
+        Item::separator(),
+        command("doneDrawing"),
     ]);
     cx.set_menus([
         Menu::new(crate::TITLE).items([
@@ -140,12 +205,31 @@ fn macos(cx: &mut App) {
             Item::separator(),
             Item::action(tr("menu.find"), Find),
         ]),
+        Menu::new(tr("menu.markup")).items(drawing),
         Menu::new(tr("menu.window")).items([
             Item::action(tr("menu.minimize"), Minimize),
             Item::action(tr("menu.maximize"), Zoom),
             Item::action(tr("menu.fullscreen"), Fullscreen),
         ]),
     ]);
+}
+
+#[cfg(target_os = "macos")]
+pub fn bind_drawing(
+    root: Stateful<Div>,
+    viewer: &Viewer,
+    cx: &mut Context<Viewer>,
+) -> Stateful<Div> {
+    root.on_action(cx.listener(|v, action: &DrawingCommand, w, cx| v.command(action.0, w, cx)))
+        .on_action(
+            cx.listener(|v, action: &HighlightColor, w, cx| v.highlight_with(action.0, w, cx)),
+        )
+        .when(viewer.uses_ink() || viewer.uses_highlighter(), |el| {
+            el.on_action(cx.listener(|v, action: &ToolColor, w, cx| v.command(action.0, w, cx)))
+        })
+        .when(viewer.uses_ink(), |el| {
+            el.on_action(cx.listener(|v, action: &LineWidth, w, cx| v.command(action.0, w, cx)))
+        })
 }
 
 pub fn bind(root: Stateful<Div>, cx: &mut Context<Viewer>) -> Stateful<Div> {
@@ -186,6 +270,49 @@ mod tests {
     use super::*;
     use crate::viewer::tests::mount;
     use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn markup_menu_uses_the_toolbar_commands_and_shortcuts(cx: &mut TestAppContext) {
+        use crate::viewer::Tool;
+        let (_dir, view, cx) = mount(cx);
+        cx.update(|w, cx| {
+            let menus = cx.get_menus().unwrap();
+            let markup = menus.iter().find(|menu| menu.name == crate::i18n::tr("menu.markup")).unwrap();
+            for &(key, name) in crate::controls::TOOL_KEYS {
+                assert!(markup.items.iter().any(|item| matches!(
+                    item,
+                    gpui::OwnedMenuItem::Action { action, .. }
+                        if action.as_any().downcast_ref::<DrawingCommand>().is_some_and(|command| command.0 == name)
+                            && w.is_action_available(action.as_ref(), cx)
+                )));
+                assert_eq!(crate::chrome::help(name, "").trim(), key.to_ascii_uppercase());
+            }
+        });
+        cx.dispatch_action(DrawingCommand("highlighter"));
+        assert_eq!(
+            view.read_with(cx, |v, _| v.tab().tools.active),
+            Some(Tool::Highlight)
+        );
+        cx.dispatch_action(ToolColor("green"));
+        assert_eq!(
+            view.read_with(cx, |v, _| v.tab().tools.highlight),
+            crate::annotations::COLORS[1]
+        );
+        cx.update(|w, cx| assert!(!w.is_action_available(&LineWidth("thin"), cx)));
+        cx.dispatch_action(DrawingCommand("pencil"));
+        cx.dispatch_action(LineWidth("thin"));
+        assert_eq!(view.read_with(cx, |v, _| v.tab().tools.width), 2.);
+        cx.dispatch_action(DrawingCommand("doneDrawing"));
+        assert!(view.read_with(cx, |v, _| v.tab().tools.active.is_none()));
+        cx.dispatch_action(Find);
+        cx.update(|w, cx| assert!(!w.is_action_available(&DrawingCommand("pencil"), cx)));
+        cx.simulate_keystrokes("p m r c e u s x");
+        assert_eq!(
+            view.read_with(cx, |v, _| v.tab().state.query.clone()),
+            "pmrceusx"
+        );
+    }
 
     #[cfg(target_os = "macos")]
     #[gpui::test]
@@ -294,7 +421,7 @@ mod tests {
         view.read_with(cx, |v, _| {
             assert_eq!(v.tab().state.query, "dliavbg");
             assert_eq!(v.dark, dark);
-            assert!(v.popup.is_none());
+            assert!(v.tab().tools.active.is_none());
         });
         cx.simulate_keystrokes("escape b g 3 enter right pageup left pagedown");
         view.read_with(cx, |v, _| {
@@ -310,10 +437,10 @@ mod tests {
         view.read_with(cx, |v, _| {
             assert!(v.tab().state.fit);
             assert_eq!(v.tab().state.rotation, 90);
-            assert!(v.popup.is_some());
+            assert!(v.tab().tools.active.is_some());
         });
         cx.simulate_keystrokes("escape d");
-        assert!(view.read_with(cx, |v, _| v.popup.is_none() && v.dark != dark));
+        assert!(view.read_with(cx, |v, _| v.tab().tools.active.is_none() && v.dark != dark));
     }
 
     #[gpui::test]
