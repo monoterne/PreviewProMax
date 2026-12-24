@@ -20,9 +20,20 @@ brew install --cask monoterne/preview-pro-max/preview-pro-max
 
 To update, run `brew upgrade --cask preview-pro-max`.
 
+> [!IMPORTANT]
+> The macOS app uses an ad hoc signature and ships without Apple Developer ID signing or notarization. Gatekeeper may block it on first launch. After trying to open it, go to **System Settings → Privacy & Security** and select **Open Anyway** if you trust the download. See [Apple's Gatekeeper instructions](https://support.apple.com/en-us/102445).
+
+The following Terminal command removes the app's quarantine attribute. Use it for copies installed through Homebrew or downloaded from [GitHub Releases](https://github.com/monoterne/PreviewProMax/releases).
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/Preview Pro Max.app"
+```
+
+Use the app's actual path if you installed it outside `/Applications`, then open it again.
+
 **Windows** (x64 and ARM64)
 
-Follow the [WinGet source setup](https://github.com/monoterne/preview-pro-max-winget#preview-pro-max-winget-source) to trust the signing certificate and add the source. WinGet selects the installer for your PC.
+WinGet uses the project's self-signed certificate to verify the source index and selects the installer for your PC. To verify the certificate fingerprint and add the source, follow the [WinGet source setup](https://github.com/monoterne/preview-pro-max-winget#preview-pro-max-winget-source).
 
 ```powershell
 winget install --id Monoterne.PreviewProMax --exact --source preview-pro-max
@@ -30,9 +41,11 @@ winget install --id Monoterne.PreviewProMax --exact --source preview-pro-max
 
 To update, run `winget upgrade --id Monoterne.PreviewProMax --exact --source preview-pro-max`.
 
+The Windows installers are unsigned, so Microsoft Defender SmartScreen may show **Windows protected your PC**. If you trust the installer you obtained from the project's releases, select **More info → Run anyway** if offered. See [Microsoft's SmartScreen guidance](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation).
+
 **Linux**
 
-Flatpak is available for x86-64 and ARM64.
+Flatpak is available for x86-64 and ARM64. It verifies releases with the GPG key included in the [project's Flatpak remote configuration](https://raw.githubusercontent.com/monoterne/preview-pro-max-flatpak/main/preview-pro-max.flatpakrepo).
 
 ```sh
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
